@@ -198,6 +198,46 @@ function windows() {
   const device = lib.func(
     "int EnumDisplayDevicesW(const void *, uint32_t, void *, uint32_t)",
   );
+  let cachedElevated;
+  function isElevated() {
+    if (cachedElevated !== undefined) return cachedElevated;
+    let token = null;
+    let closeHandle = null;
+    try {
+      const k32 = ffi.load("kernel32.dll");
+      const adv = ffi.load("advapi32.dll");
+      const getCurrentProcess = k32.func("void *GetCurrentProcess()");
+      closeHandle = k32.func("int CloseHandle(void *)");
+      const openProcessToken = adv.func(
+        "int OpenProcessToken(void *, uint32, _Out_ void **)",
+      );
+      const getTokenInfo = adv.func(
+        "int GetTokenInformation(void *, int, _Out_ uint32 *, uint32, _Out_ uint32 *)",
+      );
+      const outToken = [null];
+      if (
+        !openProcessToken(getCurrentProcess(), 0x0008, outToken) ||
+        !outToken[0]
+      ) {
+        return (cachedElevated = null);
+      }
+      token = outToken[0];
+      const elevation = [0];
+      const retLen = [0];
+      if (!getTokenInfo(token, 20, elevation, 4, retLen)) {
+        return (cachedElevated = null);
+      }
+      return (cachedElevated = elevation[0] !== 0);
+    } catch {
+      return (cachedElevated = null);
+    } finally {
+      if (token && closeHandle) {
+        try {
+          closeHandle(token);
+        } catch {}
+      }
+    }
+  }
   // Page Up through the arrows and Delete share scan codes with the keypad.
   // Without the extended flag, Num Lock makes Windows release Shift around them.
   const extended = new Set([33, 34, 35, 36, 37, 38, 39, 40, 46]);
@@ -230,6 +270,7 @@ function windows() {
   return {
     active,
     focus,
+    isElevated,
     typing: () => windowsTyping(held),
     enterHeld: () => held(13) < 0,
     // The number Windows gives the main display, or null if that's unclear.
@@ -306,6 +347,11 @@ function windows() {
 const driver = mac ? quartz() : windows();
 driver.eventTag = EVENT_TAG;
 driver.eventTagHex = EVENT_TAG.toString(16).padStart(16, "0");
+driver.isElevated =
+  typeof driver.isElevated === "function"
+    ? driver.isElevated
+    : () =>
+        typeof process.geteuid === "function" ? process.geteuid() === 0 : null;
 driver.press = (value) => {
   const chord = normalizeShortcut(value).split("+");
   const modifiers = {

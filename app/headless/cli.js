@@ -66,13 +66,26 @@ function parse(argv) {
         model: { type: "string" },
         json: { type: "boolean", default: false },
         slow: { type: "boolean", default: false },
+        "stdin-json": { type: "boolean" },
+        external: { type: "boolean" },
         help: { type: "boolean", short: "h", default: false },
       },
     });
   } catch (e) {
     throw usageError(e.message);
   }
-  return { ...parsed.values, request: parsed.positionals.join(" ").trim() };
+  const { "stdin-json": stdinJson, external, ...values } = parsed.values;
+  const request = parsed.positionals.join(" ").trim();
+  if (stdinJson && request)
+    throw usageError(
+      "--stdin-json cannot be combined with a positional request.",
+    );
+  return {
+    ...values,
+    ...(stdinJson ? { stdinJson: true } : {}),
+    ...(external ? { external: true } : {}),
+    request,
+  };
 }
 
 function selectProvider(options, env = process.env, table = providers) {
@@ -167,6 +180,7 @@ function createSession({
   provider,
   emit,
   slow = false,
+  external = false,
   driver = defaultDriver(),
   createScreen = require("./capture").createScreen,
   createRunner = require("./runner").createRunner,
@@ -275,7 +289,7 @@ function createSession({
       }
     },
     act(steps, localOnly) {
-      const work = perform(steps, localOnly);
+      const work = perform(steps, Boolean(localOnly) && !external);
       acting = work.catch(() => {});
       return work;
     },
@@ -446,6 +460,7 @@ async function main({
       provider,
       emit,
       slow: options.slow,
+      external: Boolean(options.external),
       acquireLock: acquireActingLock,
       ...deps,
       // When stdin is the terminal too, don't let it read the answer.
@@ -463,7 +478,7 @@ async function main({
     stderr.write(e.message + "\n");
     return 1;
   }
-  const oneShot = !!options.request;
+  const oneShot = !options.stdinJson && !!options.request;
   input = oneShot
     ? null
     : createInterface({ input: stdin, terminal: false, crlfDelay: Infinity });
@@ -485,8 +500,27 @@ async function main({
   try {
     for await (const line of input ?? [options.request]) {
       if (exiting) break;
-      const text = line.trim();
-      if (!text) continue;
+      const raw = line.trim();
+      if (!raw) continue;
+      let text;
+      if (options.stdinJson) {
+        let parsed;
+        try {
+          parsed = JSON.parse(raw);
+        } catch {
+          stderr.write("Invalid JSON line on stdin.\n");
+          code = 2;
+          continue;
+        }
+        if (typeof parsed !== "string" || !parsed.trim()) {
+          stderr.write("Expected a non-empty JSON string on stdin.\n");
+          code = 2;
+          continue;
+        }
+        text = parsed.trim();
+      } else {
+        text = raw;
+      }
       const result = await session.run(text);
       if (!result.ok)
         code = result.exit ?? (result.cancelled && oneShot ? 130 : 1);

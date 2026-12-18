@@ -98,6 +98,7 @@ class Updates {
     arch = process.arch,
     progress = () => {},
     engine = () => require("electron-updater").autoUpdater,
+    allowInstall = true,
   }) {
     Object.assign(this, {
       tr,
@@ -112,6 +113,7 @@ class Updates {
       arch,
       engine,
       progress,
+      allowInstall: Boolean(allowInstall),
     });
     this.current = app.getVersion();
   }
@@ -120,7 +122,7 @@ class Updates {
   schedule(choice) {
     clearTimeout(this.launchTimer);
     clearInterval(this.timer);
-    this.enabled = choice === true && this.app.isPackaged;
+    this.enabled = choice === true && this.app.isPackaged && this.allowInstall;
     if (!this.enabled) return;
     this.launchTimer = setTimeout(() => this.check(false), 30000);
     this.timer = setInterval(() => this.check(false), day);
@@ -128,7 +130,12 @@ class Updates {
     this.timer.unref();
   }
   shouldTell(choice) {
-    return typeof choice !== "boolean" && this.app.isPackaged && !this.later;
+    return (
+      this.allowInstall &&
+      typeof choice !== "boolean" &&
+      this.app.isPackaged &&
+      !this.later
+    );
   }
   async latest() {
     const response = await this.request(catalog, {
@@ -193,6 +200,7 @@ class Updates {
       }
       if (!this.ready) {
         const canInstall =
+          this.allowInstall &&
           this.app.isPackaged &&
           update.automatic &&
           (this.platform !== "linux" || !!process.env.APPIMAGE);
@@ -256,6 +264,9 @@ class Updates {
       await this.shell.openExternal(github);
   }
   async download(update) {
+    if (!this.allowInstall) {
+      throw Error("Automatic updates are disabled in this build.");
+    }
     if (!this.updater) {
       const engine = (this.updater = this.engine());
       engine.autoDownload = false;

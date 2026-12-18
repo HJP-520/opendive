@@ -382,11 +382,18 @@ const tool = {
     },
   },
 };
-function validate(steps) {
+function validate(steps, { requireEffect = false } = {}) {
   if (!Array.isArray(steps) || !steps.length || steps.length > maxSteps)
     throw Error(`Expected 1–${maxSteps} actions`);
   for (const s of steps) {
     if (!s || !actions.includes(s.action)) throw Error("Unsupported action");
+    if (
+      requireEffect
+        ? typeof s.effect !== "string" || !effects.includes(s.effect)
+        : s.effect !== undefined &&
+          (typeof s.effect !== "string" || !effects.includes(s.effect))
+    )
+      throw Error("Invalid effect");
     const { action: a, x, y, w, h } = s;
     if (
       ["open", "type", "press", "label", "hold", "release"].includes(a) &&

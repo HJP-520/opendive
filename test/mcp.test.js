@@ -2,6 +2,7 @@ const Module = require("node:module");
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
 
@@ -13,7 +14,12 @@ Module._load = function (request, ...rest) {
 };
 
 const { createMcpBridge } = require("../app/mcp-bridge");
-const { createMcpServer, TOOLS } = require("../app/headless/mcp");
+const {
+  createMcpServer,
+  TOOLS,
+  buildCliEnv,
+  runCliProcess,
+} = require("../app/headless/mcp");
 
 test("the MCP server loads without Electron", () => {
   assert.equal(TOOLS.length, 10);
@@ -472,4 +478,347 @@ test("MCP JSON-RPC server handles protocol lifecycle, GUI launch/send, direct ac
     mimeType: "image/jpeg",
     data: "/9j/4AAQ",
   });
+});
+
+function rawHttpRequest({
+  port,
+  hostHeader,
+  method = "GET",
+  route = "/status",
+  token,
+}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        host: "127.0.0.1",
+        port,
+        path: route,
+        method,
+        headers: {
+          Host: hostHeader,
+          ...(token ? { Authorization: "Bearer " + token } : {}),
+        },
+      },
+      (res) => {
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () =>
+          resolve({
+            status: res.statusCode,
+            body: JSON.parse(Buffer.concat(chunks).toString("utf8")),
+          }),
+        );
+      },
+    );
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+test("MCP bridge rejects bad Origin/Host, requires effect, and supports dryRun and observe params", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "opensky-mcp-sec-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const observeCalls = [];
+  const actCalls = [];
+  let busy = true;
+  const bridge = createMcpBridge({
+    userDataDir: dir,
+    state: () => ({
+      busy,
+      configured: true,
+      provider: "opencode",
+      model: "hy4-flash",
+      version: "0.9.0",
+      pid: process.pid,
+      elevated: false,
+    }),
+    submit: async () => {},
+    act: async (steps, opts) => {
+      actCalls.push({ steps, opts });
+      if (opts?.dryRun) {
+        return {
+          ok: true,
+          kind: "dry_run",
+          dryRun: true,
+          executed: false,
+          preApproved: false,
+          text: "Dry run validated 1 step(s).",
+          steps: [
+            { index: 0, step: steps[0], needsReview: true, wouldAsk: false },
+          ],
+        };
+      }
+      return { ok: true, kind: "done", text: "Executed" };
+    },
+    halt: () => {},
+    observe: async (opts) => {
+      observeCalls.push(opts);
+      if (!opts.includeImage) return { activeApp: "Notepad" };
+      if (opts.region) {
+        return {
+          activeApp: "LCEDA",
+          region: opts.region,
+          imageDataUrl: "data:image/png;base64,iVBORw==",
+        };
+      }
+      return {
+        activeApp: "LCEDA",
+        imageDataUrl: "data:image/jpeg;base64,/9j/4AAQ",
+      };
+    },
+  });
+  t.after(() => bridge.close());
+
+  const addr = await bridge.start();
+  const info = JSON.parse(
+    fs.readFileSync(path.join(dir, "mcp-bridge.json"), "utf8"),
+  );
+
+  const badOrigin = await fetch(`http://127.0.0.1:${addr.port}/status`, {
+    headers: {
+      Origin: "https://evil.example",
+      Authorization: "Bearer " + info.token,
+    },
+  });
+  assert.equal(badOrigin.status, 403);
+
+  const badHost = await rawHttpRequest({
+    port: addr.port,
+    hostHeader: "evil.example:" + addr.port,
+    token: info.token,
+  });
+  assert.equal(badHost.status, 403);
+
+  const missingEffect = await fetch(`http://127.0.0.1:${addr.port}/act`, {
+    method: "POST",
+    headers: {
+      Authorization: "Bearer " + info.token,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ steps: [{ action: "click", x: 10, y: 20 }] }),
+  });
+  assert.equal(missingEffect.status, 400);
+
+  const dryRes = await fetch(`http://127.0.0.1:${addr.port}/act`, {
+    method: "POST",
+    headers: {
+      Authorization: "Bearer " + info.token,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      dryRun: true,
+      steps: [{ action: "click", x: 100, y: 200, effect: "none" }],
+    }),
+  });
+  assert.equal(dryRes.status, 200);
+  const dryData = await dryRes.json();
+  assert.equal(dryData.dryRun, true);
+  assert.equal(dryData.executed, false);
+  assert.equal(dryData.preApproved, false);
+  assert.equal(actCalls[0].opts.dryRun, true);
+
+  const metaRes = await fetch(
+    `http://127.0.0.1:${addr.port}/observe?image=false`,
+    { headers: { Authorization: "Bearer " + info.token } },
+  );
+  assert.equal(metaRes.status, 200);
+  const metaJson = await metaRes.json();
+  assert.equal(metaJson.activeApp, "Notepad");
+  assert.equal(metaJson.imageDataUrl, undefined);
+  assert.deepEqual(observeCalls[0], { includeImage: false, region: null });
+
+  const regionRes = await fetch(
+    `http://127.0.0.1:${addr.port}/observe?x=10&y=20&w=100&h=80`,
+    { headers: { Authorization: "Bearer " + info.token } },
+  );
+  assert.equal(regionRes.status, 200);
+  const regionJson = await regionRes.json();
+  assert.deepEqual(regionJson.region, { x: 10, y: 20, w: 100, h: 80 });
+  assert.deepEqual(observeCalls[1], {
+    includeImage: true,
+    region: { x: 10, y: 20, w: 100, h: 80 },
+  });
+
+  const badRegion = await fetch(
+    `http://127.0.0.1:${addr.port}/observe?image=false&x=10&y=20&w=100&h=80`,
+    { headers: { Authorization: "Bearer " + info.token } },
+  );
+  assert.equal(badRegion.status, 400);
+
+  const outOfBounds = await fetch(
+    `http://127.0.0.1:${addr.port}/observe?x=950&y=0&w=100&h=10`,
+    { headers: { Authorization: "Bearer " + info.token } },
+  );
+  assert.equal(outOfBounds.status, 400);
+});
+
+test("MCP server exposes dryRun, region observe, cli exclusivity, elevated status, and scoped env", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "opensky-mcp-ext-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const bridgeFile = path.join(dir, "mcp-bridge.json");
+  let bridge = null;
+  t.after(() => bridge?.close());
+
+  bridge = createMcpBridge({
+    userDataDir: dir,
+    state: () => ({
+      busy: false,
+      configured: true,
+      provider: "opencode",
+      model: "hy4-flash",
+      version: "0.9.0",
+      pid: process.pid,
+      elevated: true,
+    }),
+    submit: async () => {},
+    act: async (steps, opts) => ({
+      ok: true,
+      kind: opts.dryRun ? "dry_run" : "done",
+      dryRun: Boolean(opts.dryRun),
+      executed: !opts.dryRun,
+      preApproved: false,
+      steps,
+    }),
+    halt: () => {},
+    observe: async ({ includeImage, region }) => ({
+      activeApp: "LCEDA",
+      ...(region ? { region } : {}),
+      ...(includeImage
+        ? {
+            imageDataUrl: region
+              ? "data:image/png;base64,iVBORw=="
+              : "data:image/jpeg;base64,/9j/4AAQ",
+          }
+        : {}),
+    }),
+  });
+  await bridge.start();
+
+  const server = createMcpServer({
+    env: { OPENCODE_API_KEY: "oc_sk_only" },
+    platform: "win32",
+    bridgeFile,
+  });
+
+  const statusRes = await server.handleMessage({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "tools/call",
+    params: { name: "opensky_status", arguments: {} },
+  });
+  assert.equal(
+    JSON.parse(statusRes.result.content[0].text).guiState.elevated,
+    true,
+  );
+
+  const dryAct = await server.handleMessage({
+    jsonrpc: "2.0",
+    id: 2,
+    method: "tools/call",
+    params: {
+      name: "opensky_act",
+      arguments: {
+        dryRun: true,
+        includeImage: true,
+        steps: [{ action: "click", x: 100, y: 200, effect: "none" }],
+      },
+    },
+  });
+  const dryBody = JSON.parse(dryAct.result.content[0].text);
+  assert.equal(dryBody.dryRun, true);
+  assert.equal(dryBody.executed, false);
+  assert.equal(dryAct.result.content.length, 1);
+
+  const obsMeta = await server.handleMessage({
+    jsonrpc: "2.0",
+    id: 3,
+    method: "tools/call",
+    params: {
+      name: "opensky_observe",
+      arguments: { includeImage: false },
+    },
+  });
+  assert.equal(obsMeta.result.content.length, 1);
+  assert.equal(JSON.parse(obsMeta.result.content[0].text).activeApp, "LCEDA");
+
+  const obsRegion = await server.handleMessage({
+    jsonrpc: "2.0",
+    id: 4,
+    method: "tools/call",
+    params: {
+      name: "opensky_observe",
+      arguments: { region: { x: 100, y: 200, w: 50, h: 60 } },
+    },
+  });
+  assert.equal(obsRegion.result.content[1].mimeType, "image/png");
+
+  const obsBad = await server.handleMessage({
+    jsonrpc: "2.0",
+    id: 5,
+    method: "tools/call",
+    params: {
+      name: "opensky_observe",
+      arguments: {
+        includeImage: false,
+        region: { x: 10, y: 10, w: 20, h: 20 },
+      },
+    },
+  });
+  assert.equal(obsBad.result.isError, true);
+
+  const bothCli = await server.handleMessage({
+    jsonrpc: "2.0",
+    id: 6,
+    method: "tools/call",
+    params: {
+      name: "opensky_cli_run",
+      arguments: { text: "scroll down", requests: ["open downloads"] },
+    },
+  });
+  assert.equal(bothCli.result.isError, true);
+
+  const filtered = buildCliEnv(
+    {
+      Path: "C:\\Windows",
+      OPENCODE_API_KEY: "oc_sk_kept",
+      OPENROUTER_API_KEY: "sk_or_dropped",
+      SECRET_TOKEN: "dropped",
+    },
+    "opencode",
+  );
+  assert.equal(filtered.Path, "C:\\Windows");
+  assert.equal(filtered.OPENCODE_API_KEY, "oc_sk_kept");
+  assert.equal(filtered.OPENROUTER_API_KEY, undefined);
+  assert.equal(filtered.SECRET_TOKEN, undefined);
+
+  const cliEcho = path.join(dir, "echo-cli.js");
+  fs.writeFileSync(
+    cliEcho,
+    [
+      "const fs = require('node:fs');",
+      "const raw = fs.readFileSync(0, 'utf8');",
+      "const lines = raw.split(/\\r?\\n/).filter(Boolean).map((l) => JSON.parse(l));",
+      "console.log(JSON.stringify({ type: 'done', argv: process.argv.slice(2), lines, leaked: Boolean(process.env.SECRET_TOKEN), hasKey: Boolean(process.env.OPENCODE_API_KEY) }));",
+    ].join("\n"),
+  );
+  const cliResult = await runCliProcess(
+    {
+      requests: ["--help", "中文\n换行"],
+      provider: "opencode",
+      cliPath: cliEcho,
+    },
+    {
+      ...process.env,
+      OPENCODE_API_KEY: "oc_sk_kept",
+      SECRET_TOKEN: "should_not_leak",
+    },
+  );
+  assert.equal(cliResult.ok, true);
+  assert.equal(cliResult.results[0].leaked, false);
+  assert.equal(cliResult.results[0].hasKey, true);
+  assert.ok(cliResult.results[0].argv.includes("--stdin-json"));
+  assert.ok(cliResult.results[0].argv.includes("--external"));
+  assert.ok(!cliResult.results[0].argv.includes("--help"));
+  assert.deepEqual(cliResult.results[0].lines, ["--help", "中文\n换行"]);
 });

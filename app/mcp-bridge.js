@@ -21,6 +21,44 @@ function validBearer(header, expected) {
   );
 }
 
+function validHost(header, port) {
+  if (typeof header !== "string") return false;
+  const normalized = header.trim().toLowerCase();
+  return (
+    normalized === `127.0.0.1:${port}` ||
+    normalized === `localhost:${port}` ||
+    normalized === `[::1]:${port}`
+  );
+}
+
+function parseObserveRegion(searchParams) {
+  const keys = ["x", "y", "w", "h"];
+  const present = keys.filter((k) => searchParams.has(k));
+  if (!present.length) return null;
+  if (present.length !== keys.length) {
+    throw Object.assign(Error("Invalid region."), { status: 400 });
+  }
+  const region = {};
+  for (const key of keys) {
+    const val = Number(searchParams.get(key));
+    if (!Number.isFinite(val)) {
+      throw Object.assign(Error("Invalid region."), { status: 400 });
+    }
+    region[key] = val;
+  }
+  if (
+    region.x < 0 ||
+    region.y < 0 ||
+    region.w <= 0 ||
+    region.h <= 0 ||
+    region.x + region.w > 1000 ||
+    region.y + region.h > 1000
+  ) {
+    throw Object.assign(Error("Invalid region."), { status: 400 });
+  }
+  return region;
+}
+
 function readJson(req) {
   return new Promise((resolve, reject) => {
     const chunks = [];
@@ -83,6 +121,7 @@ function createMcpBridge({
   const token = crypto.randomBytes(32).toString("hex");
   const filePath = userDataDir ? path.join(userDataDir, "mcp-bridge.json") : "";
   let server = null;
+  let listenPort = 0;
   let nextTaskId = 1;
   const tasks = new Map();
   let activeTask = null;
@@ -209,6 +248,12 @@ function createMcpBridge({
   }
 
   async function handleRequest(req, res) {
+    if (req.headers.origin !== undefined) {
+      return sendJson(res, 403, { ok: false, error: "Forbidden origin." });
+    }
+    if (listenPort > 0 && !validHost(req.headers.host, listenPort)) {
+      return sendJson(res, 403, { ok: false, error: "Forbidden host." });
+    }
     if (!validBearer(req.headers.authorization, token)) {
       return sendJson(res, 401, { ok: false, error: "Unauthorized" });
     }
@@ -250,8 +295,24 @@ function createMcpBridge({
           error: "Screen observation is unavailable.",
         });
       }
+      const includeImage = url.searchParams.get("image") !== "false";
+      let region = null;
       try {
-        const snapshot = await observe();
+        region = parseObserveRegion(url.searchParams);
+      } catch (error) {
+        return sendJson(res, error.status || 400, {
+          ok: false,
+          error: error.message,
+        });
+      }
+      if (region && !includeImage) {
+        return sendJson(res, 400, {
+          ok: false,
+          error: "region requires image=true.",
+        });
+      }
+      try {
+        const snapshot = await observe({ includeImage, region });
         return sendJson(res, 200, { ok: true, ...state(), ...snapshot });
       } catch (error) {
         return sendJson(res, 500, { ok: false, error: error.message });
@@ -417,12 +478,35 @@ function createMcpBridge({
         });
       }
       try {
-        validate(body.steps);
+        validate(body.steps, { requireEffect: true });
       } catch (error) {
         return sendJson(res, 400, {
           ok: false,
           error: error?.message || "Invalid steps.",
         });
+      }
+      if (Boolean(body.dryRun)) {
+        try {
+          const preview = await act(body.steps, {
+            includeImage: false,
+            dryRun: true,
+          });
+          return sendJson(res, 200, {
+            ok: true,
+            ...preview,
+            dryRun: true,
+            executed: false,
+            preApproved: false,
+          });
+        } catch (error) {
+          return sendJson(res, 400, {
+            ok: false,
+            dryRun: true,
+            executed: false,
+            preApproved: false,
+            error: error?.message || "Dry run failed.",
+          });
+        }
       }
       const current = state();
       if (current.busy || activeTask) {
@@ -437,7 +521,10 @@ function createMcpBridge({
       const pendingPromise = waitMs > 0 ? waitTask(task, waitMs) : null;
 
       Promise.resolve(
-        act(body.steps, { includeImage: Boolean(body.includeImage) }),
+        act(body.steps, {
+          includeImage: Boolean(body.includeImage),
+          dryRun: false,
+        }),
       )
         .then((resPayload) => {
           const { imageDataUrl, activeApp, bounds, cursor, ...rest } =
@@ -500,6 +587,7 @@ function createMcpBridge({
       server.listen(0, "127.0.0.1", resolve);
     });
     const addr = server.address();
+    listenPort = addr.port;
     if (filePath) {
       fs.mkdirSync(path.dirname(filePath), { recursive: true });
       fs.writeFileSync(
@@ -535,6 +623,7 @@ function createMcpBridge({
       } catch {}
       server = null;
     }
+    listenPort = 0;
   }
 
   return { start, close, notifyEnd, filePath };

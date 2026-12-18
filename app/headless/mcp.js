@@ -18,6 +18,43 @@ const ENV_FLAGS = [
   "OPENSKY_OLLAMA_PORT",
 ];
 
+const SYSTEM_ENV_ALLOWLIST = new Set([
+  "PATH",
+  "PATHEXT",
+  "SYSTEMROOT",
+  "COMSPEC",
+  "WINDIR",
+  "TEMP",
+  "TMP",
+  "USERPROFILE",
+  "HOME",
+  "APPDATA",
+  "LOCALAPPDATA",
+  "PROGRAMFILES",
+  "PROGRAMFILES(X86)",
+  "PROGRAMDATA",
+  "XDG_CONFIG_HOME",
+  "XDG_RUNTIME_DIR",
+  "DISPLAY",
+  "WAYLAND_DISPLAY",
+  "DBUS_SESSION_BUS_ADDRESS",
+  "HYPRLAND_INSTANCE_SIGNATURE",
+  "LANG",
+  "LC_ALL",
+  "TZ",
+  "NODE_EXTRA_CA_CERTS",
+  "OPENSKY_MODEL",
+]);
+
+const PROVIDER_ENV_KEYS = {
+  openrouter: ["OPENROUTER_API_KEY"],
+  vercel: ["AI_GATEWAY_API_KEY"],
+  opencode: ["OPENCODE_API_KEY"],
+  custom: ["OPENSKY_CUSTOM_BASE_URL", "OPENSKY_CUSTOM_API_KEY"],
+  ollama: ["OPENSKY_OLLAMA_PORT"],
+  chatgpt: [],
+};
+
 function defaultGuiPath(platform = process.platform, env = process.env) {
   if (env.OPENSKY_GUI_PATH) return env.OPENSKY_GUI_PATH;
   if (platform === "win32") {
@@ -132,6 +169,23 @@ function envSummary(env = process.env) {
   );
 }
 
+function buildCliEnv(env = process.env, provider) {
+  const providerKeys = new Set(
+    provider && Object.hasOwn(PROVIDER_ENV_KEYS, provider)
+      ? PROVIDER_ENV_KEYS[provider]
+      : ENV_FLAGS,
+  );
+  const out = {};
+  for (const [key, value] of Object.entries(env || {})) {
+    if (value === undefined) continue;
+    const upper = key.toUpperCase();
+    if (SYSTEM_ENV_ALLOWLIST.has(upper) || providerKeys.has(upper)) {
+      out[key] = value;
+    }
+  }
+  return out;
+}
+
 function runCliProcess(
   {
     requests,
@@ -144,15 +198,13 @@ function runCliProcess(
   env = process.env,
 ) {
   return new Promise((resolve) => {
-    const args = [cliPath, "--json"];
+    const args = [cliPath, "--json", "--stdin-json", "--external"];
     if (provider) args.push("--provider", provider);
     if (model) args.push("--model", model);
     if (slow) args.push("--slow");
-    const single = requests.length === 1;
-    if (single) args.push(requests[0]);
 
     const child = spawn(process.execPath, args, {
-      env,
+      env: buildCliEnv(env, provider),
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     });
@@ -211,11 +263,7 @@ function runCliProcess(
       });
     });
 
-    if (single) {
-      child.stdin.end();
-    } else {
-      child.stdin.end(requests.join("\n") + "\n");
-    }
+    child.stdin.end(requests.map((r) => JSON.stringify(r)).join("\n") + "\n");
   });
 }
 
@@ -295,6 +343,11 @@ const TOOLS = [
           type: "boolean",
           description:
             "Include a post-execution JPEG desktop screenshot in the MCP response (default false).",
+        },
+        dryRun: {
+          type: "boolean",
+          description:
+            "Validate and analyze steps (normalized values, coordinate mapping, approval requirements, warnings) without capturing the screen, sending input, or pre-approving actions (default false).",
         },
       },
       required: ["steps"],
@@ -417,6 +470,19 @@ const TOOLS = [
           type: "boolean",
           description:
             "Include the JPEG desktop screenshot as an MCP image content block (default true).",
+        },
+        region: {
+          type: "object",
+          description:
+            "Optional normalized crop region (0-1000) to capture a PNG zoom without replacing the full-screen guard baseline. Requires includeImage=true.",
+          required: ["x", "y", "w", "h"],
+          properties: {
+            x: { type: "number", minimum: 0, maximum: 1000 },
+            y: { type: "number", minimum: 0, maximum: 1000 },
+            w: { type: "number", minimum: 0, maximum: 1000 },
+            h: { type: "number", minimum: 0, maximum: 1000 },
+          },
+          additionalProperties: false,
         },
       },
       additionalProperties: false,
@@ -571,6 +637,7 @@ function createHandlers({
       autoLaunch = true,
       waitMs = 30000,
       includeImage = false,
+      dryRun = false,
     } = {}) {
       if (!Array.isArray(steps) || !steps.length) {
         throw Error("steps must be a non-empty array.");
@@ -580,16 +647,22 @@ function createHandlers({
         typeof waitMs === "number" && Number.isFinite(waitMs)
           ? Math.max(0, Math.min(300000, waitMs))
           : 30000;
+      const wantImage = Boolean(includeImage) && !dryRun;
       const res = await requestBridge(
         bridge.info,
         "POST",
         "/act",
-        { steps, waitMs: timeout, includeImage: Boolean(includeImage) },
+        {
+          steps,
+          waitMs: timeout,
+          includeImage: wantImage,
+          dryRun: Boolean(dryRun),
+        },
         timeout + 5000,
       );
       return extractImageResult(
         { launched, httpStatus: res.status, ...res.data },
-        Boolean(includeImage),
+        wantImage,
       );
     },
     async opensky_task_status({ taskId, autoLaunch = false } = {}) {
@@ -631,9 +704,14 @@ function createHandlers({
       slow = false,
       timeoutMs = 90000,
     } = {}) {
+      const hasText = typeof text === "string" && text.trim().length > 0;
+      const hasRequests = Array.isArray(requests) && requests.length > 0;
+      if (hasText && hasRequests) {
+        throw Error("Provide either text or requests, not both.");
+      }
       const list = Array.isArray(requests)
         ? requests.map((s) => String(s).trim()).filter(Boolean)
-        : typeof text === "string" && text.trim()
+        : hasText
           ? [text.trim()]
           : [];
       if (!list.length) {
@@ -666,15 +744,42 @@ function createHandlers({
       }
       return { ok: true, method: "noop", stopped: false };
     },
-    async opensky_observe({ autoLaunch = false, includeImage = true } = {}) {
+    async opensky_observe({
+      autoLaunch = false,
+      includeImage = true,
+      region = null,
+    } = {}) {
+      if (region != null) {
+        if (!includeImage) {
+          throw Error("region requires includeImage=true.");
+        }
+        if (
+          typeof region !== "object" ||
+          Array.isArray(region) ||
+          ![region.x, region.y, region.w, region.h].every((n) =>
+            Number.isFinite(n),
+          ) ||
+          region.x < 0 ||
+          region.y < 0 ||
+          region.w <= 0 ||
+          region.h <= 0 ||
+          region.x + region.w > 1000 ||
+          region.y + region.h > 1000
+        ) {
+          throw Error("Invalid observe region.");
+        }
+      }
+      const query = new URLSearchParams();
+      if (!includeImage) query.set("image", "false");
+      if (region) {
+        query.set("x", String(region.x));
+        query.set("y", String(region.y));
+        query.set("w", String(region.w));
+        query.set("h", String(region.h));
+      }
+      const route = query.size ? `/observe?${query.toString()}` : "/observe";
       const { bridge, launched } = await ensureBridge(autoLaunch);
-      const res = await requestBridge(
-        bridge.info,
-        "GET",
-        "/observe",
-        null,
-        15000,
-      );
+      const res = await requestBridge(bridge.info, "GET", route, null, 15000);
       const data = res.data || {};
       if (res.status !== 200 || data.ok === false) {
         return { ok: false, launched, httpStatus: res.status, ...data };
@@ -844,8 +949,10 @@ function createMcpServer(options = {}) {
 
 module.exports = {
   TOOLS,
+  buildCliEnv,
   createHandlers,
   createMcpServer,
   defaultBridgeFile,
   defaultGuiPath,
+  runCliProcess,
 };

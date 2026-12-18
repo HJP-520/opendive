@@ -99,6 +99,7 @@ const { permissions, requestMicrophone, OldAccess } = require("./permissions");
 const { compact, BarBounds } = require("./bar-bounds");
 const { Visibility, letGo, mail, watchActiveWindow } = require("./visibility");
 const { Guard, needsReview, mutates } = require("./controls/guard");
+const { cost } = require("./controls/cost");
 const { acquireActingLock } = require("./acting-lock");
 const { createHookMonitor } = require("./win-hooks");
 const { Answer } = require("./controls/answer");
@@ -281,6 +282,7 @@ const trace = (text, values) => {
 };
 // The request as it was typed or heard, so nobody has to repeat it.
 let request = "",
+  requestExternal = false,
   acted = false,
   pendingInspects = [];
 function problem(message) {
@@ -461,11 +463,14 @@ const permissionState = () =>
     driver.gnome,
   );
 const login = new Login({ app });
+// Personal local fork: keep manual release viewing, disable automatic install
+// so upstream releases never overwrite local customizations.
 const updates = new Updates({
   tr,
   app,
   shell,
   Notification,
+  allowInstall: false,
   busy: () => busy || voice,
   beforeRestart: () => stop(),
   // The bar asks, so the answer is one of its two buttons.
@@ -1356,9 +1361,19 @@ async function runBatch(steps, localOnly, resolveStep) {
   if (executing === epoch || reviewing())
     throw Error("Paused · Another action is pending.");
   const token = (executing = epoch);
-  const lock = steps.some((s) => mutates(s)) ? acquireActingLock() : null;
-  winHooks.start();
+  const mutating = steps.some((s) => mutates(s));
+  let lock = null;
   try {
+    if (mutating) lock = acquireActingLock();
+    winHooks.start();
+    if (mutating && process.platform === "win32" && !waylandOnly) {
+      const hookReady = winHooks.waitReady
+        ? await winHooks.waitReady(1000)
+        : true;
+      if (token !== epoch) throw Error("Cancelled");
+      if (!hookReady)
+        throw Error(tr("Paused · Input monitor stopped. Ask again."));
+    }
     return await execute(steps, localOnly, resolveStep);
   } finally {
     lock?.release();
@@ -2166,6 +2181,7 @@ ipcMain.on("command", (event, input) => {
   if (!input.trim()) return;
   if (waylandOnly) return waylandCommand(event, input);
   request = input;
+  requestExternal = false;
   return run(input);
 });
 // Buttons in the bar only name a step. They never carry a request or approve.
@@ -2196,9 +2212,10 @@ ipcMain.on("next", (event, act) => {
       ? request
       : "Carry on with this request. Part of it may already be done, so look at the screen first: " +
           request,
+    { external: requestExternal },
   );
 });
-async function run(input) {
+async function run(input, { external = false } = {}) {
   if (isCancelCommand(input, config.language)) {
     const wasActive =
       busy || voice || pausedTask || reviewing() || numbers.active;
@@ -2268,10 +2285,16 @@ async function run(input) {
     } else if (step) {
       if (!["label", "open", "record"].includes(step.action)) await delay(35);
       if (token !== epoch) return;
+      if (external && step.action !== "numbers" && needsReview(step)) {
+        if (!reviewing() && visibility?.park()) {
+          await delay(55);
+          if (token !== epoch) return;
+        }
+      }
       const result =
         step.action === "numbers"
           ? await navigate(step.command)
-          : await act([step], true);
+          : await act([step], !external);
       if (token === epoch) {
         shortcuts.completed(step);
         const done = tr("Done");
@@ -2453,6 +2476,99 @@ else
         showBar: show,
         remember,
       });
+      async function previewSteps(rawSteps) {
+        const cloned = Array.isArray(rawSteps)
+          ? rawSteps.map((s) => (s && typeof s === "object" ? { ...s } : s))
+          : rawSteps;
+        const steps = validate(cloned, { requireEffect: true });
+        const appInfo = await Promise.resolve(frontApp?.()).catch(() => null);
+        const display = compositor ? null : primary();
+        const bounds = compositor
+          ? await driver.monitor().catch(() => null)
+          : display?.bounds || null;
+        const scaleFactor = display?.scaleFactor ?? 1;
+        const elevated =
+          driver.isElevated?.() ??
+          (typeof process.geteuid === "function"
+            ? process.geteuid() === 0
+            : null);
+        const mapPoint = (nx, ny) => {
+          if (!Number.isFinite(nx) || !Number.isFinite(ny) || !bounds)
+            return null;
+          const dip = {
+            x:
+              bounds.x +
+              Math.min(
+                bounds.width - 1,
+                Math.round((nx * bounds.width) / 1000),
+              ),
+            y:
+              bounds.y +
+              Math.min(
+                bounds.height - 1,
+                Math.round((ny * bounds.height) / 1000),
+              ),
+          };
+          let screenPoint = dip;
+          try {
+            screenPoint =
+              mac || compositor ? dip : screen.dipToScreenPoint(dip);
+          } catch {}
+          return {
+            normalized: { x: nx, y: ny },
+            dip,
+            screen: screenPoint,
+          };
+        };
+        const analyzed = steps.map((step, index) => {
+          const review = needsReview(step);
+          const kind = review ? cost(step, { app: appInfo }) : null;
+          const wouldAsk = review ? guard.asks(step, null, kind) : false;
+          const unsupported =
+            driver.gnome && step.action === "scroll" && Boolean(step.dx)
+              ? "Horizontal scroll is not supported on GNOME."
+              : null;
+          const coordinates = mapPoint(step.x, step.y);
+          const endCoordinates =
+            step.action === "drag" ? mapPoint(step.x2, step.y2) : null;
+          const warnings = [];
+          if (step.action.includes("click") || step.action === "drag") {
+            warnings.push(
+              "Live UIA control lookup and target pixel checks only run during real execution.",
+            );
+          }
+          if (step.action === "inspect") {
+            warnings.push(
+              "inspect queues a zoom only for internal AI turns; use opensky_observe with region for MCP.",
+            );
+          }
+          return {
+            index,
+            step,
+            needsReview: review,
+            cost: kind,
+            wouldAsk,
+            ...(unsupported ? { unsupported } : {}),
+            ...(coordinates ? { coordinates } : {}),
+            ...(endCoordinates ? { endCoordinates } : {}),
+            ...(warnings.length ? { warnings } : {}),
+          };
+        });
+        return {
+          ok: true,
+          kind: "dry_run",
+          dryRun: true,
+          executed: false,
+          preApproved: false,
+          text: `Dry run validated ${analyzed.length} step(s).`,
+          reviewMode: reviewMode(),
+          activeApp: appInfo?.name || "",
+          elevated,
+          bounds,
+          scaleFactor,
+          steps: analyzed,
+        };
+      }
       mcpBridge = createMcpBridge({
         userDataDir: app.getPath("userData"),
         state: () => ({
@@ -2463,13 +2579,20 @@ else
           model: modelSettings(config, providerEnv)[provider()],
           version: app.getVersion(),
           pid: process.pid,
+          elevated:
+            driver.isElevated?.() ??
+            (typeof process.geteuid === "function"
+              ? process.geteuid() === 0
+              : null),
         }),
         submit: (text) => {
           request = text;
-          return run(text);
+          requestExternal = true;
+          return run(text, { external: true });
         },
-        act: async (steps, { includeImage = false } = {}) => {
-          validate(steps);
+        act: async (steps, { includeImage = false, dryRun = false } = {}) => {
+          if (dryRun) return previewSteps(steps);
+          validate(steps, { requireEffect: true });
           if (busy || reviewing() || executing === epoch)
             throw Error("Paused · Another action is pending.");
           const priorObservation =
@@ -2506,11 +2629,22 @@ else
             let snapshotPayload = {};
             if (includeImage) {
               const snap = await desktopState();
-              const imageDataUrl = guard.takeFrame() || (await media("frame"));
+              if (token !== epoch)
+                return { ok: false, kind: "stopped", text: "Stopped" };
+              let imageDataUrl = guard.takeFrame();
+              if (!imageDataUrl) {
+                imageDataUrl = await media("frame");
+                if (token !== epoch)
+                  return { ok: false, kind: "stopped", text: "Stopped" };
+              }
               snapshotPayload = { ...snap, imageDataUrl };
             }
+            if (token !== epoch)
+              return { ok: false, kind: "stopped", text: "Stopped" };
             const unverified = guard.unverified || guard.unverifiedClick;
             const notice = unverified ? unsure(tr) : null;
+            if (token !== epoch)
+              return { ok: false, kind: "stopped", text: "Stopped" };
             finish(result || tr("Done"), acted ? "done" : "reply");
             return {
               ok: !unverified,
@@ -2536,11 +2670,16 @@ else
           }
         },
         halt: () => stop("", { cancelNote: true }),
-        observe: async () => {
+        observe: async ({ includeImage = true, region = null } = {}) => {
           const snapshot = await desktopState();
+          if (!includeImage) return snapshot;
           const shouldRestore = visibility?.park();
           if (shouldRestore) await delay(55);
           try {
+            if (region) {
+              const imageDataUrl = await media("crop", region);
+              return { ...snapshot, region, imageDataUrl };
+            }
             const imageDataUrl = await media("frame");
             if (!busy && !reviewing()) {
               await guard.observe(imageDataUrl, false).catch(() => {});

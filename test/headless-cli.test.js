@@ -1723,3 +1723,55 @@ function harness({
   run.stderr = err.text;
   return run;
 }
+
+test("parse handles --stdin-json and --external and rejects positional mixing", () => {
+  assert.deepEqual(parse(["--stdin-json", "--external"]), {
+    json: false,
+    slow: false,
+    help: false,
+    stdinJson: true,
+    external: true,
+    request: "",
+  });
+  assert.throws(() => parse(["--stdin-json", "open downloads"]), { exit: 2 });
+});
+
+test("CLI --stdin-json decodes special strings and --external requires approval on shortcuts", async () => {
+  const prompts = [];
+  const run = harness({
+    argv: ["--provider", "fake", "--json", "--stdin-json", "--external"],
+    stdin:
+      JSON.stringify("-help\n第2行") +
+      "\n" +
+      JSON.stringify("scroll down") +
+      "\n",
+    ask(client, text) {
+      prompts.push(text);
+      client.done("ok");
+    },
+    approve: async () => {
+      throw Object.assign(Error("Cancelled"), { why: "cancel" });
+    },
+  });
+  const code = await run.code;
+  assert.equal(code, 0);
+  assert.deepEqual(prompts, ["-help\n第2行"]);
+  assert.equal(run.acts.length, 1);
+  assert.equal(run.acts[0][0].action, "scroll");
+
+  const approved2 = [];
+  const run2 = harness({
+    argv: ["--provider", "fake", "--json", "--stdin-json", "--external"],
+    stdin: JSON.stringify("press enter") + "\n",
+    approve: async (steps) => {
+      approved2.push(steps);
+      throw Object.assign(Error("Cancelled"), { why: "cancel" });
+    },
+  });
+  const code2 = await run2.code;
+  assert.equal(code2, 1);
+  assert.equal(approved2.length, 1);
+  assert.equal(approved2[0][0].action, "press");
+  assert.equal(approved2[0][0].text, "enter");
+  assert.equal(run2.acts.length, 0);
+});

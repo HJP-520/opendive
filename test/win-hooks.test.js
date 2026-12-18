@@ -1,10 +1,14 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
 const {
   SLOT,
   classifyKeyboard,
   classifyMouse,
   isDoubleEscape,
+  createHookMonitor,
 } = require("../app/win-hooks");
 
 test("classifyKeyboard and classifyMouse ignore agent EVENT_TAG and exclude mouse moves from userInput", () => {
@@ -58,5 +62,61 @@ test("31-bit tags are ignored by classifiers while native driver tag fits positi
     const driver = require("../app/native");
     assert.equal(typeof driver.eventTag, "bigint");
     assert.ok(driver.eventTag > 0n && driver.eventTag <= 0x7fffffffn);
+    const elev = driver.isElevated();
+    assert.ok(typeof elev === "boolean" || elev === null);
   }
+});
+
+test("createHookMonitor tracks ready state, failure state, and rapid stop/start", async (t) => {
+  const disabled = createHookMonitor({ enabled: false });
+  assert.equal(await disabled.waitReady(50), true);
+  assert.equal(disabled.ready(), false);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "opensky-hook-test-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const readyWorker = path.join(dir, "ready-worker.js");
+  fs.writeFileSync(
+    readyWorker,
+    [
+      "const { workerData } = require('node:worker_threads');",
+      "const slots = new Int32Array(workerData.sab);",
+      "setTimeout(() => { Atomics.store(slots, 1, 1); }, 20);",
+      "setTimeout(() => {}, 5000);",
+    ].join("\n"),
+  );
+  const monitor = createHookMonitor({
+    enabled: true,
+    workerPath: readyWorker,
+  });
+  t.after(() => monitor.stop());
+  monitor.start();
+  monitor.stop();
+  monitor.start();
+  assert.equal(await monitor.waitReady(1500), true);
+  assert.equal(monitor.ready(), true);
+  assert.equal(monitor.failed(), false);
+  monitor.stop();
+
+  const failWorker = path.join(dir, "fail-worker.js");
+  fs.writeFileSync(
+    failWorker,
+    [
+      "const { workerData } = require('node:worker_threads');",
+      "const slots = new Int32Array(workerData.sab);",
+      "Atomics.store(slots, 1, -1);",
+      "process.exit(1);",
+    ].join("\n"),
+  );
+  let failCalls = 0;
+  const failing = createHookMonitor({
+    enabled: true,
+    workerPath: failWorker,
+    onFailed: () => failCalls++,
+  });
+  t.after(() => failing.stop());
+  failing.start();
+  assert.equal(await failing.waitReady(1000), false);
+  assert.equal(failing.failed(), true);
+  assert.ok(failCalls >= 1);
 });

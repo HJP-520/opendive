@@ -1,5 +1,6 @@
 const path = require("node:path");
 const { Worker } = require("node:worker_threads");
+const { setTimeout: delay } = require("node:timers/promises");
 
 const WM_KEYDOWN = 0x0100;
 const WM_SYSKEYDOWN = 0x0104;
@@ -88,7 +89,6 @@ function createHookMonitor({
 
   let worker = null;
   let watcher = null;
-  let terminateTimer = null;
   let onExit = null;
   let lastEscapeDoubleSeq = 0;
   let reportedFail = false;
@@ -96,8 +96,6 @@ function createHookMonitor({
   function clearTimers() {
     clearInterval(watcher);
     watcher = null;
-    clearTimeout(terminateTimer);
-    terminateTimer = null;
     if (onExit) {
       process.off("exit", onExit);
       onExit = null;
@@ -183,6 +181,25 @@ function createHookMonitor({
     return enabled && Atomics.load(slots, SLOT.state) === -1;
   }
 
+  function ready() {
+    return enabled && Atomics.load(slots, SLOT.state) === 1;
+  }
+
+  async function waitReady(timeoutMs = 1000) {
+    if (!enabled) return true;
+    const initial = Atomics.load(slots, SLOT.state);
+    if (initial === 1) return true;
+    if (initial === -1 || !worker) return false;
+    const deadline = Date.now() + Math.max(0, timeoutMs);
+    while (Date.now() < deadline) {
+      await delay(10);
+      const state = Atomics.load(slots, SLOT.state);
+      if (state === 1) return true;
+      if (state === -1 || !worker) return false;
+    }
+    return Atomics.load(slots, SLOT.state) === 1;
+  }
+
   function stop() {
     clearTimers();
     const current = worker;
@@ -190,16 +207,16 @@ function createHookMonitor({
     if (!current) return;
     const tid = Atomics.load(slots, SLOT.threadId) >>> 0;
     if (tid > 0) postQuit(tid);
-    const timer = (terminateTimer = setTimeout(() => {
+    const timer = setTimeout(() => {
       try {
         current.terminate();
       } catch {}
-    }, 250));
+    }, 250);
     timer.unref?.();
     current.once("exit", () => clearTimeout(timer));
   }
 
-  return { start, stop, snapshot, userInputSince, failed };
+  return { start, stop, ready, waitReady, snapshot, userInputSince, failed };
 }
 
 module.exports = {

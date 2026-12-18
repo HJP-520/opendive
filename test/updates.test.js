@@ -331,3 +331,25 @@ test("an updater error while the restart prompt is open invalidates its confirma
   assert.ok(!events.includes("stop"));
   assert.ok(!events.includes("install"));
 });
+
+test("personal builds with allowInstall false never auto-schedule or download updates", async () => {
+  let openedUrl = "";
+  const { client, events } = fixture([true], {
+    allowInstall: false,
+    shell: {
+      openExternal: async (url) => {
+        openedUrl = url;
+      },
+    },
+  });
+  assert.equal(client.shouldTell(undefined), false);
+  client.schedule(true);
+  assert.equal(client.enabled, false);
+  await client.check();
+  assert.deepEqual(events, ["View release"]);
+  assert.equal(
+    openedUrl,
+    "https://github.com/saadkamal/opensky/releases/tag/v0.10.1",
+  );
+  await assert.rejects(client.download({ version: "0.10.1" }), /disabled/);
+});
