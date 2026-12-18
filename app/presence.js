@@ -52,6 +52,9 @@ class Presence {
       if (event.sender !== this.menu?.webContents) return;
       if (Number.isFinite(height)) this.place(Math.ceil(height));
     });
+    // Quitting closes every window. One that refuses would keep Opensky running
+    // where nobody can see it, and no update could be installed.
+    app.on("before-quit", () => (this.quitting = true));
     ipcMain.on("menu:choose", (event, id) => {
       if (event.sender !== this.menu?.webContents) return;
       this.menu.hide();
@@ -134,9 +137,6 @@ class Presence {
       event.preventDefault();
       this.choose("quit");
     });
-  }
-  quit() {
-    this.quitting = true;
   }
   setToolTip(text) {
     this.tip = text;

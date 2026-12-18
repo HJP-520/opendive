@@ -97,7 +97,7 @@ const { normalizeBaseUrl } = require("./gateway-url");
 const { Updates } = require("./updates");
 const { permissions, requestMicrophone, OldAccess } = require("./permissions");
 const { compact, BarBounds } = require("./bar-bounds");
-const { Visibility, watchActiveWindow } = require("./visibility");
+const { Visibility, letGo, mail, watchActiveWindow } = require("./visibility");
 const { Guard, needsReview, mutates } = require("./controls/guard");
 const { acquireActingLock } = require("./acting-lock");
 const { createHookMonitor } = require("./win-hooks");
@@ -253,8 +253,8 @@ let config = {},
   shortcut,
   barReady = false,
   startedAtLogin = false;
-const ui = (name, data) =>
-  bar && !bar.isDestroyed() && bar.webContents.send("ui", name, data);
+let toBar = (...message) => bar.webContents.send(...message);
+const ui = (name, data) => bar && !bar.isDestroyed() && toBar("ui", name, data);
 // What the menu says while something happens.
 let doingNow = "";
 const status = (text) => {
@@ -989,8 +989,7 @@ async function release() {
     if (driver.gnome) await driver.release();
     return;
   }
-  bar.blur();
-  if (previous) driver.focus?.(previous);
+  return letGo(bar, previous, driver.focus);
 }
 function watchEscape() {
   if (!globalShortcut.isRegistered("Escape"))
@@ -1464,15 +1463,19 @@ async function execute(steps, localOnly, resolveStep) {
         : await guard.before(s, check, { requireReview: !!resolveStep });
       if (token !== epoch) throw Error("Cancelled");
       if (before.reviewed) hookSnap = winHooks.snapshot();
+      let arrived = false;
       const verify = async () => {
         if (localOnly) return;
         if (token !== epoch) throw Error("Cancelled");
-        const feedback = await guard.after(s, index < steps.length - 1);
+        const feedback = await guard.after(s, index < steps.length - 1, {
+          arrived,
+          settle: true,
+        });
         if (feedback) result = [result, feedback].filter(Boolean).join(" ");
       };
       if (before.pressed) {
         if (!localOnly && steps[index + 1]?.action === "wait") {
-          pendingVerify = s;
+          pendingVerify = { step: s, arrived };
         } else {
           await delay(70);
           await verify();
@@ -1531,7 +1534,7 @@ async function execute(steps, localOnly, resolveStep) {
         if (!localOnly) await delay(220);
         batchWindow = null;
         if (!localOnly && steps[index + 1]?.action === "wait") {
-          pendingVerify = s;
+          pendingVerify = { step: s, arrived };
         } else {
           await verify();
           hadWaitSinceFrame = true;
@@ -1548,9 +1551,16 @@ async function execute(steps, localOnly, resolveStep) {
           const prev = pendingVerify;
           pendingVerify = null;
           if (!localOnly) {
-            const feedback = await guard.after(prev, index < steps.length - 1);
+            const feedback = await guard.after(
+              prev.step,
+              index < steps.length - 1,
+              {
+                arrived: prev.arrived,
+                settle: true,
+              },
+            );
             if (feedback) result = [result, feedback].filter(Boolean).join(" ");
-            hadWaitSinceFrame = prev.action === "open";
+            hadWaitSinceFrame = prev.step.action === "open";
             batchWindow = driver.active?.() ?? null;
             if (guard.unverified) break;
           }
@@ -1635,6 +1645,7 @@ async function execute(steps, localOnly, resolveStep) {
               : "left",
           a === "double_click" ? 2 : 1,
         );
+        if (targetPoint) arrived = true;
       }
       if (a === "drag") {
         const endPoint = {
@@ -1766,7 +1777,7 @@ async function execute(steps, localOnly, resolveStep) {
         distinctPoint &&
         (!batchWindow || (driver.active?.() ?? null) === batchWindow);
       if (!localOnly && next?.action === "wait" && mutates(s)) {
-        pendingVerify = s;
+        pendingVerify = { step: s, arrived };
       } else if (deferVerify) {
         await delay(config.slow ? 120 : 18);
       } else {
@@ -2030,28 +2041,19 @@ async function startListening(requested, automatic) {
   }
   if (requested !== epoch) return;
   const target = previous;
+  let forced = false;
   try {
-    await release();
+    forced = await release();
   } catch (e) {
     // Stop closes the GNOME session that release() was waiting for.
     if (requested === epoch) throw e;
   }
   if (requested !== epoch) return;
-  // Windows can leave the bar focused after blur and SetForegroundWindow.
-  // Yield once before listening; a later refocus must still interrupt the turn.
-  if (
-    process.platform === "win32" &&
-    !bar.isDestroyed() &&
-    bar.isVisible() &&
-    bar.isFocused()
-  ) {
-    bar.hide();
-    if (requested !== epoch || bar.isDestroyed()) return;
-    bar.showInactive();
-    if (!target || bar.isFocused() || driver.active() !== target) {
-      stop("Paused · Click the window you want to use, then try again.");
-      return;
-    }
+  // Windows wouldn't let go of the bar at first. Make sure that the window
+  // people came from has the keyboard. A later refocus still interrupts.
+  if (forced && (!target || bar.isFocused() || driver.active() !== target)) {
+    stop("Paused · Click the window you want to use, then try again.");
+    return;
   }
   voice = true;
   ui("busy", false);
@@ -2421,6 +2423,7 @@ else
       ...compact,
       ...(mac ? { type: "panel" } : type),
     });
+    toBar = mail(bar.webContents);
     visibility = new Visibility(bar);
     if (waylandOnly)
       bar.on("blur", () => {

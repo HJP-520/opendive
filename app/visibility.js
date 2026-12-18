@@ -53,4 +53,35 @@ function watchActiveWindow(win, onActive, intervalMs = 200) {
   return () => clearInterval(timer);
 }
 
-module.exports = { Visibility, watchActiveWindow };
+// Give the keyboard back to the window people came from. Windows can leave the
+// bar focused after both steps, and Opensky would take that for a takeover.
+function letGo(win, target, focus, platform = process.platform) {
+  if (!win || win.isDestroyed?.()) return false;
+  win.blur();
+  if (target) focus?.(target);
+  if (platform !== "win32" || !win.isVisible() || !win.isFocused())
+    return false;
+  win.hide();
+  win.showInactive();
+  if (target) focus?.(target);
+  return true;
+}
+
+// A window can be painted, and shown, before its scripts run. What the app says
+// until then waits here, or it would be lost.
+function mail(page) {
+  let waiting = [];
+  page.once("did-finish-load", () => {
+    const early = waiting;
+    waiting = null;
+    if (page.isDestroyed?.()) return;
+    for (const message of early) page.send(...message);
+  });
+  return (...message) => {
+    if (page.isDestroyed?.()) return;
+    if (waiting) waiting.push(message);
+    else page.send(...message);
+  };
+}
+
+module.exports = { Visibility, watchActiveWindow, letGo, mail };

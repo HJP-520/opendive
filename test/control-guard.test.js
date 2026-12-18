@@ -712,3 +712,75 @@ test("drag, hold, release, and middle_click count as mutating and reviewed", () 
     assert.equal(needsReview(step), true);
   }
 });
+
+test("after with arrived lets an unchanged click proceed to typing while blocking an identical retry", async () => {
+  const { guard } = setup({
+    snapshot: () => view(),
+    screen: ["before", "before", "before"],
+    reviewMode: reviewModes.none,
+  });
+  await guard.observe("before");
+  await guard.before(click, noop);
+  const feedback = await guard.after(click, true, { arrived: true });
+  assert.match(feedback, /No visible change/);
+  assert.equal(guard.unverified, false);
+  assert.equal(guard.unverifiedClick, false);
+  await assert.rejects(
+    guard.before(click, noop),
+    /That action had no visible effect/,
+  );
+  await guard.before({ action: "type", text: "hello" }, noop);
+});
+
+test("after with settle waits for click animation convergence using strict patch check on the clicked step", async () => {
+  const frames = [
+    "before",
+    "before",
+    "before",
+    "ring-1:w1",
+    "ring-final:w2",
+    "ring-final:w3",
+  ];
+  const delays = [];
+  const patchCalls = [];
+  const guard = new Guard({
+    bounds: () => bounds,
+    access: new Access(
+      {
+        snapshot: () => view(),
+        press: () => true,
+        matches: () => true,
+      },
+      120,
+    ),
+    read: async () => frames.shift() ?? "ring-final:w3",
+    patchMatches: (a, b, step, opts) => {
+      patchCalls.push({ a, b, action: step?.action, strict: opts?.strict });
+      return a.split(":")[0] === b.split(":")[0];
+    },
+    approve: async () => true,
+    delay: async (ms) => delays.push(ms),
+    reviewMode: reviewModes.none,
+  });
+  await guard.observe("before");
+  await guard.before(click, noop);
+  delays.length = 0;
+  patchCalls.length = 0;
+  const feedback = await guard.after(click, false, {
+    arrived: true,
+    settle: true,
+  });
+  assert.match(feedback, /screen changed/);
+  assert.equal(guard.unverified, false);
+  assert.equal(guard.takeFrame(), "ring-final:w3");
+  assert.deepEqual(delays, [65, 100, 100, 100]);
+  assert.ok(
+    patchCalls.some(
+      (c) =>
+        c.a === "ring-final:w2" &&
+        c.b === "ring-final:w3" &&
+        c.action === "click" &&
+        c.strict === true,
+    ),
+  );
+});

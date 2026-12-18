@@ -1,7 +1,12 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { setTimeout: delay } = require("node:timers/promises");
-const { Visibility, watchActiveWindow } = require("../app/visibility");
+const {
+  Visibility,
+  letGo,
+  mail,
+  watchActiveWindow,
+} = require("../app/visibility");
 
 function fakeWindow() {
   let destroyed = false;
@@ -27,6 +32,9 @@ function fakeWindow() {
     hide: () => {
       assertAlive();
       visible = false;
+    },
+    blur: () => {
+      assertAlive();
     },
     showInactive: () => {
       assertAlive();
@@ -149,4 +157,65 @@ test("watchActiveWindow cleanup stops polling immediately", async () => {
   stop();
   await delay(30);
   assert.equal(reads, 0);
+});
+
+test("letGo cycles hide/showInactive and re-focuses only when win32 keeps focus", () => {
+  const win = fakeWindow();
+  win.setFocused(true);
+  const focusedTargets = [];
+  const forced = letGo(
+    win,
+    "target-hwnd",
+    (t) => focusedTargets.push(t),
+    "win32",
+  );
+  assert.equal(forced, true);
+  assert.equal(win.isVisible(), true);
+  assert.deepEqual(focusedTargets, ["target-hwnd", "target-hwnd"]);
+
+  focusedTargets.length = 0;
+  win.setFocused(false);
+  assert.equal(
+    letGo(win, "target-hwnd", (t) => focusedTargets.push(t), "win32"),
+    false,
+  );
+  assert.deepEqual(focusedTargets, ["target-hwnd"]);
+
+  win.setFocused(true);
+  focusedTargets.length = 0;
+  assert.equal(
+    letGo(win, "target-hwnd", (t) => focusedTargets.push(t), "darwin"),
+    false,
+  );
+  assert.deepEqual(focusedTargets, ["target-hwnd"]);
+});
+
+test("mail queues messages until did-finish-load and skips after destroy", () => {
+  let handler = null;
+  let destroyed = false;
+  const sent = [];
+  const page = {
+    once: (event, fn) => {
+      if (event === "did-finish-load") handler = fn;
+    },
+    send: (...args) => sent.push(args),
+    isDestroyed: () => destroyed,
+  };
+  const send = mail(page);
+  send("ui", "busy", true);
+  send("ui", "status", "ok");
+  assert.deepEqual(sent, []);
+
+  handler();
+  assert.deepEqual(sent, [
+    ["ui", "busy", true],
+    ["ui", "status", "ok"],
+  ]);
+
+  send("ui", "ready", 1);
+  assert.equal(sent.length, 3);
+
+  destroyed = true;
+  send("ui", "late", 2);
+  assert.equal(sent.length, 3);
 });
