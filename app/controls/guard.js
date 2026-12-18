@@ -25,12 +25,16 @@ function needsReview(step) {
   // A control's name comes from the active app and cannot establish intent.
   if (step.action.includes("click")) return true;
   if (step.action === "press") return !safeKey.test(step.text);
-  return ["record", "copy_region", "type"].includes(step.action);
+  return ["record", "copy_region", "type", "drag", "hold", "release"].includes(
+    step.action,
+  );
 }
 const mutates = (s) =>
   s.action.includes("click") ||
-  ["type", "press", "scroll", "open"].includes(s.action);
-function signature({ action, x, y, dy, text }, item) {
+  ["type", "press", "scroll", "open", "drag", "hold", "release"].includes(
+    s.action,
+  );
+function signature({ action, x, y, x2, y2, button, dx, dy, text }, item) {
   if (action.includes("click")) {
     if (!item) {
       return Number.isFinite(x) && Number.isFinite(y)
@@ -39,7 +43,12 @@ function signature({ action, x, y, dy, text }, item) {
     }
     return JSON.stringify([action, item.target.window, item.target.control.id]);
   }
-  if (action === "scroll") return JSON.stringify([action, dy]);
+  if (action === "drag")
+    return JSON.stringify([action, x, y, x2, y2, button || "left"]);
+  if (action === "scroll")
+    return dx == null
+      ? JSON.stringify([action, dy])
+      : JSON.stringify([action, dy ?? 0, dx]);
   return JSON.stringify([action, text]);
 }
 function repeats(attempt, retry) {
@@ -66,6 +75,7 @@ class Guard {
     delay = wait,
     reviewMode = () => "all",
     front = () => null,
+    now = () => performance.now(),
   }) {
     Object.assign(this, {
       access,
@@ -77,6 +87,7 @@ class Guard {
       delay,
       reviewMode,
       front,
+      now,
     });
     this.reset();
   }
@@ -161,7 +172,7 @@ class Guard {
     const frame = await this.read();
     signal.throwIfAborted();
     if (!frame || hit([item], item.x, item.y) !== item) stale();
-    this.observation = { frame, map: [item] };
+    this.observation = { frame, map: [item], at: this.now() };
   }
   async point(text, language) {
     const target = pointTarget(text, language);
@@ -191,7 +202,13 @@ class Guard {
       this.access.close();
       return "";
     }
-    const current = (this.observation = { frame, map: this.map() });
+    this.unverified = false;
+    this.unverifiedClick = false;
+    const current = (this.observation = {
+      frame,
+      map: this.map(),
+      at: this.now(),
+    });
     if (!share) return "";
     const controls = await current.map;
     return this.observation === current ? hints(controls) : "";
@@ -199,7 +216,7 @@ class Guard {
   takeFrame() {
     const cached = this.cached;
     this.cached = null;
-    return cached && performance.now() - cached.at < 180 ? cached.frame : null;
+    return cached && this.now() - cached.at < 350 ? cached.frame : null;
   }
   async before(step, check, { requireReview = false } = {}) {
     const { signal, observation } = this;
@@ -221,16 +238,21 @@ class Guard {
     const review = needsReview(step, item);
     if (!click && !review) return {};
     await check();
+    const frameAt = observation ? (observation.at ?? this.now()) : null;
     const frame = observation?.frame ?? (await this.read());
+    const observedAt = frameAt ?? this.now();
     signal.throwIfAborted();
     if (!frame) stale();
     if (!observation && !this.observation)
-      this.observation = { frame, map: null };
+      this.observation = { frame, map: null, at: observedAt };
     // A saved sequence can outlive the connection for which someone
     // reduced model prompts. Always review its sensitive steps.
     const app = review ? this.front() : null;
     const kind = review ? cost(step, { item, app }) : null;
-    if (review && (requireReview || this.asks(step, item, kind))) {
+    const reviewed = Boolean(
+      review && (requireReview || this.asks(step, item, kind)),
+    );
+    if (reviewed) {
       const typed = this.typed;
       const words = await this.written(app, item);
       signal.throwIfAborted();
@@ -255,16 +277,19 @@ class Guard {
       if (words && !(await this.inWindow(await typed.window, item))) stale();
       signal.throwIfAborted();
     }
-    // A target must still look as it did in the proposal after confirmation.
-    // This also protects unlabelled controls and apps with no accessibility API.
-    {
+    const useCenter = click && centerButton(step, item);
+    // Unreviewed coordinate clicks immediately call recheck() before driver.click(),
+    // so skip capturing a duplicate full-screen frame here unless approved or pressing UIA.
+    if (!click || reviewed || useCenter) {
+      // A target must still look as it did in the proposal after confirmation.
+      // This also protects unlabelled controls and apps with no accessibility API.
       const now = await this.read();
       signal.throwIfAborted();
       if (!this.patchMatches(frame, now, step)) stale();
     }
     await check();
-    if (!item) return { frame };
-    if (centerButton(step, item)) {
+    if (!item) return { frame, frameAt: observedAt, reviewed };
+    if (useCenter) {
       // Native activation can await a slow app. Preserve takeover while it runs.
       let paused;
       const poll = setInterval(
@@ -294,12 +319,18 @@ class Guard {
         );
       return { pressed: true };
     }
-    return { frame, target: item.target };
+    return { frame, frameAt: observedAt, reviewed, target: item.target };
   }
-  async recheck({ target, frame }, step) {
+  async recheck({ target, frame, frameAt }, step, { freshMs = 0 } = {}) {
     const { signal } = this;
     if (target && !(await this.access.run("matches", target))) stale();
     signal.throwIfAborted();
+    if (
+      freshMs > 0 &&
+      Number.isFinite(frameAt) &&
+      this.now() - frameAt <= freshMs
+    )
+      return;
     const now = await this.read();
     signal.throwIfAborted();
     if (!this.patchMatches(frame, now, step)) stale();
@@ -323,21 +354,23 @@ class Guard {
       Number.isFinite(step.y);
     const unchanged = (frame) =>
       frame === observation.frame ||
-      (local && this.patchMatches(observation.frame, frame, step));
+      (local &&
+        this.patchMatches(observation.frame, frame, step, { strict: true }));
     let frame = await next();
     let same = unchanged(frame);
     if (same) {
-      await this.delay(120);
+      await this.delay(65);
       frame = await next();
       same = unchanged(frame);
     }
     this.unverified = same;
     this.unverifiedClick = same && local;
     this.retry = this.unverified ? this.attempt : null;
-    this.cached = { frame, at: performance.now() };
+    const now = this.now();
+    this.cached = { frame, at: now };
     // Another complete call can arrive in this same model response.
     // Keep its baseline, but never reuse the previous control identities.
-    this.observation = { frame, map: null };
+    this.observation = { frame, map: null, at: now };
     return this.unverified
       ? (local ? uncertainClick : uncertain) +
           (more ? " Remaining actions were skipped." : "")

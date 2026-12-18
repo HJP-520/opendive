@@ -26,6 +26,7 @@ contextBridge.exposeInMainWorld("sky", {
         "settings",
         "set",
         "connect",
+        "forgetKey",
         "models",
         "permissions",
         "testAccess",
@@ -33,6 +34,7 @@ contextBridge.exposeInMainWorld("sky", {
         "startAtLogin",
         "checkUpdates",
         "openLink",
+        "getKey",
         "openSetup",
       ].includes(name)
     )

@@ -9,8 +9,8 @@ const {
 } = require("../input-guard");
 const { createOpen } = require("./open");
 
-// Both need Electron (desktop capture and the image clipboard).
-const unsupported = ["copy_region", "record"];
+// These need Electron (desktop capture and the image clipboard).
+const unsupported = ["copy_region", "record", "inspect"];
 const marks = ["label", "box", "line"];
 
 function toScreen(bounds, { x, y }) {
@@ -110,92 +110,168 @@ function createRunner({
         throw Error("Paused · You took control");
       return current;
     };
-    for (const s of steps) {
-      step = s;
-      const a = s.action;
-      cancelled();
-      // verify() enforces the original approval. Also pin the foreground
-      // window across the waits in send(), including the last cursor read.
-      if (windows && (a === "press" || a === "type"))
-        keyTarget = driver.active();
-      const pointerInput = a.includes("click") || a === "scroll";
-      let observed;
-      if (!marks.includes(a) && a !== "open") observed = await check();
-      if (marks.includes(a)) {
-        const { action, x, y, w, h, text } = s;
-        onMark({ action, x, y, w, h, text });
-        continue;
-      }
-      if (a === "open") {
-        await verify(s, "open");
+    try {
+      for (const s of steps) {
+        step = s;
+        const a = s.action;
         cancelled();
-        await open(s.text);
-        cancelled();
-        await pause(220);
-        continue;
-      }
-      if (a === "wait") {
-        await pause(400);
-        continue;
-      }
-      if (s.x != null && (a === "move" || pointerInput)) {
-        const p = toScreen(bounds, s);
-        const start = last;
-        const frames = slow ? 16 : 1;
-        for (let i = 1; i <= frames; i++) {
-          // While verify() is pending, takeover is measured from the
-          // previous position. Advance it only after the move succeeds.
-          const next = {
-            x: Math.round(start.x + ((p.x - start.x) * i) / frames),
-            y: Math.round(start.y + ((p.y - start.y) * i) / frames),
-          };
-          await send("move", next);
-          last = next;
-          if (frames > 1) await pause(12);
+        // verify() enforces the original approval. Also pin the foreground
+        // window across the waits in send(), including the last cursor read.
+        if (
+          windows &&
+          (a === "press" ||
+            a === "type" ||
+            (a === "hold" && !s.text.startsWith("mouse_")))
+        )
+          keyTarget = driver.active();
+        const pointerInput =
+          a.includes("click") ||
+          a === "scroll" ||
+          a === "drag" ||
+          ((a === "hold" || a === "release") && s.text?.startsWith("mouse_"));
+        let observed;
+        if (!marks.includes(a) && a !== "open") observed = await check();
+        if (marks.includes(a)) {
+          const { action, x, y, w, h, text } = s;
+          onMark({ action, x, y, w, h, text });
+          continue;
         }
-        if (a.includes("click")) await pause(15);
-        if (a.includes("click") || (a === "scroll" && windows))
-          observed = await check();
-      }
-      if (pointerInput && windows) await align(last, observed, { send, read });
-      if (a.includes("click")) {
-        const current = await check();
-        if (exactClick) await align(last, current, { send, read });
-        await send(
-          "click",
-          last,
-          a === "right_click" ? "right" : "left",
-          a === "double_click" ? 2 : 1,
-        );
-      }
-      if (a === "scroll") {
-        await check();
-        await send("scroll", s.dy);
-      }
-      if (a === "press") await send("press", s.text, signal);
-      // Paced like the app, stopping once the foreground window changes. Each
-      // character still goes through send(), so cancel and verify apply.
-      if (a === "type" && windows)
-        await typeWindowsText(
-          s.text,
-          { active: () => driver.active(), type: (c) => send("type", c) },
-          check,
-          pause,
-          keyTarget,
-        );
-      else if (a === "type") {
-        // One code point per helper on Linux, so focus, takeover and cancel
-        // are checked before each one, and a cancel stops the running helper.
-        const linux = platform === "linux";
-        for (const chunk of linux ? [...s.text] : s.text.match(/.{1,60}/gsu)) {
+        if (a === "open") {
+          await verify(s, "open");
+          cancelled();
+          await open(s.text);
+          cancelled();
+          await pause(220);
+          continue;
+        }
+        if (a === "wait") {
+          await pause(400);
+          continue;
+        }
+        if (s.x != null && (a === "move" || pointerInput)) {
+          const p = toScreen(bounds, s);
+          const start = last;
+          const frames = slow ? 16 : 1;
+          for (let i = 1; i <= frames; i++) {
+            // While verify() is pending, takeover is measured from the
+            // previous position. Advance it only after the move succeeds.
+            const next = {
+              x: Math.round(start.x + ((p.x - start.x) * i) / frames),
+              y: Math.round(start.y + ((p.y - start.y) * i) / frames),
+            };
+            await send("move", next);
+            last = next;
+            if (frames > 1) await pause(12);
+          }
+          if (a.includes("click")) await pause(15);
+          if (
+            a.includes("click") ||
+            a === "drag" ||
+            (a === "scroll" && windows)
+          )
+            observed = await check();
+        }
+        if (pointerInput && windows) {
+          if (!observed) observed = await check();
+          await align(last, observed, { send, read });
+        }
+        if (a.includes("click")) {
+          const current = await check();
+          if (exactClick) await align(last, current, { send, read });
+          await send(
+            "click",
+            last,
+            a === "right_click"
+              ? "right"
+              : a === "middle_click"
+                ? "middle"
+                : "left",
+            a === "double_click" ? 2 : 1,
+          );
+        }
+        if (a === "drag") {
+          if (
+            typeof driver.mouseDown !== "function" ||
+            typeof driver.mouseUp !== "function"
+          )
+            throw Error("drag is not supported by this driver.");
+          const endPoint = toScreen(bounds, { x: s.x2, y: s.y2 });
+          const start = last;
+          const button = s.button || "left";
+          const dragFrames = slow ? 20 : 10;
+          await send("mouseDown", start, button);
+          for (let i = 1; i <= dragFrames; i++) {
+            const next = {
+              x: Math.round(
+                start.x + ((endPoint.x - start.x) * i) / dragFrames,
+              ),
+              y: Math.round(
+                start.y + ((endPoint.y - start.y) * i) / dragFrames,
+              ),
+            };
+            await send("move", next);
+            last = next;
+            await pause(slow ? 16 : 8);
+          }
+          await send("mouseUp", last, button);
+        }
+        if (a === "hold") {
+          if (s.text.startsWith("mouse_")) {
+            if (typeof driver.mouseDown !== "function")
+              throw Error("hold is not supported by this driver.");
+            await send("mouseDown", last, s.text.slice(6));
+          } else {
+            if (typeof driver.keyDown !== "function")
+              throw Error("hold is not supported by this driver.");
+            await send("keyDown", s.text);
+          }
+        }
+        if (a === "release") {
+          if (s.text === "all") {
+            await driver.releaseAll?.();
+          } else if (s.text.startsWith("mouse_")) {
+            if (typeof driver.mouseUp !== "function")
+              throw Error("release is not supported by this driver.");
+            await send("mouseUp", last, s.text.slice(6));
+          } else {
+            if (typeof driver.keyUp !== "function")
+              throw Error("release is not supported by this driver.");
+            await send("keyUp", s.text);
+          }
+        }
+        if (a === "scroll") {
           await check();
-          await send("type", chunk, signal);
-          await pause(12);
+          await send("scroll", s.dy || 0, ...(s.dx ? [s.dx] : []));
         }
+        if (a === "press") await send("press", s.text, signal);
+        // Paced like the app, stopping once the foreground window changes. Each
+        // character still goes through send(), so cancel and verify apply.
+        if (a === "type" && windows)
+          await typeWindowsText(
+            s.text,
+            { active: () => driver.active(), type: (c) => send("type", c) },
+            check,
+            pause,
+            keyTarget,
+          );
+        else if (a === "type") {
+          // One code point per helper on Linux, so focus, takeover and cancel
+          // are checked before each one, and a cancel stops the running helper.
+          const linux = platform === "linux";
+          for (const chunk of linux
+            ? [...s.text]
+            : s.text.match(/.{1,60}/gsu)) {
+            await check();
+            await send("type", chunk, signal);
+            await pause(12);
+          }
+        }
+        await pause(slow ? 250 : 55);
       }
-      await pause(slow ? 250 : 55);
+      return "";
+    } finally {
+      await driver.releaseAll?.();
     }
-    return "";
   }
 
   // verify(step, method) runs before every input and throws to stop the batch.

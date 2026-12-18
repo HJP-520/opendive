@@ -35,15 +35,20 @@ const printable = (text) =>
       : escapeCodeUnit(c[0]) + escapeCodeUnit(c[1]),
   );
 const quote = (text) => printable(JSON.stringify(text));
-const pointer = (a) => a === "move" || a.includes("click") || a === "scroll";
+const pointer = (a) =>
+  a === "move" || a.includes("click") || a === "scroll" || a === "drag";
 
 // Only the fields the runner uses for this action, already validated.
-function describe({ action, x, y, dy, text }) {
+function describe({ action, x, y, x2, y2, button, dx, dy, text }) {
   return [
     action.replaceAll("_", " "),
     pointer(action) && x != null && `at ${x / 10}% across, ${y / 10}% down`,
-    action === "scroll" && `by ${dy}`,
-    ["type", "press", "open", "label"].includes(action) && quote(text),
+    action === "drag" && `to ${x2 / 10}% across, ${y2 / 10}% down`,
+    action === "drag" && button && `(${button})`,
+    action === "scroll" && dy != null && `by ${dy}`,
+    action === "scroll" && dx != null && `horizontally by ${dx}`,
+    ["type", "press", "open", "label", "hold", "release"].includes(action) &&
+      quote(text),
   ]
     .filter(Boolean)
     .join(" ");

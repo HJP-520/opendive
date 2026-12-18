@@ -2434,6 +2434,13 @@
       .set {
         padding: 0 16px 8px;
       }
+      .set .keyw .key {
+        margin: 4px 0 0;
+        padding-right: 140px;
+      }
+      .set .keyw .tag {
+        top: 16px;
+      }
       .set .ln {
         padding: 9px 0;
         font-size: var(--size-label);
@@ -3826,7 +3833,7 @@
                   "Google didn’t accept your key",
                   "It may have been deleted or replaced. Paste a new one to carry on.",
                   b1("Not now", 'data-m="idle"') +
-                    b2("Paste a new key", 'data-go="key"'),
+                    b2("Paste a new key", 'data-pg="key"'),
                 ),
               ),
             limit: () =>
@@ -4211,9 +4218,10 @@
                     [plain(S.model), "Runs on " + here() + "."],
                   ]
                 ).map((m, i) => [m[0], m[1], i ? "" : "Suggested"]);
+          const local = S.ai === "On-device AI";
           return page(
             "Your AI",
-            `${link(S.ai, gpt ? "Signed in" : S.ai === "On-device AI" ? "On " + here() : "Key saved on " + here(), "Switch", 'data-pg="switch"')}<div class="lab">Model</div>${pick("model", l)}${
+            `${link(S.ai, gpt ? "Signed in" : local ? "On " + here() : "Key saved on " + here(), "Switch", 'data-pg="switch"')}${!gpt && !local ? link("API key", "Key saved on " + here(), "", 'data-pg="key"') : ""}<div class="lab">Model</div>${pick("model", l)}${
               gpt
                 ? line(
                     "Speed",
@@ -4234,7 +4242,14 @@
         switch() {
           return page(
             "Switch AI",
-            `${link("ChatGPT", "Uses the plan you already have", "", 'data-go="chatgpt"')}${link("On " + here(), "Private and free. One 1.9 GB download.", "", 'data-go="local"')}${link("API key", "OpenAI, Google, OpenRouter, Vercel and more", "", 'data-go="key"')}${link("Your own server", "On your network or online", "", 'data-go="server"')}<p class="tip">Your current AI stays connected until the new one works.</p>`,
+            `${link("ChatGPT", "Uses the plan you already have", "", 'data-go="chatgpt"')}${link("On " + here(), "Private and free. One 1.9 GB download.", "", 'data-go="local"')}${link("API key", "OpenAI, Google, OpenRouter, Vercel and more", "", 'data-pg="key"')}${link("Your own server", "On your network or online", "", 'data-go="server"')}<p class="tip">Your current AI stays connected until the new one works.</p>`,
+            "ai",
+          );
+        },
+        key() {
+          return page(
+            "API key",
+            `<div class="keyw"><input class="key" type="password" value="sk-or-example" aria-label="API key" placeholder="Paste a key"><span class="tag"><i class="st ok"></i>${S.ai}</span></div><div class="safe">${I.lock}<span>Encrypted on ${here()}. Only ever sent to ${S.ai}, never to Opensky.</span></div><div class="two" style="padding:4px 0 8px">${b1("Remove", 'data-pg="ai"')}${b2("Save", 'data-pg="ai"')}</div>`,
             "ai",
           );
         },
@@ -5781,6 +5796,15 @@
               "Switch AI",
               "The same four ways as setup.",
               () => sett("switch"),
+            ],
+            [
+              "settings-key",
+              "API key",
+              "Save, replace or remove the active key inside Settings.",
+              () => {
+                S.ai = "OpenRouter";
+                sett("key");
+              },
             ],
             [
               "settings-voice",

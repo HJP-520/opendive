@@ -9,10 +9,20 @@ const { linux } = require("../app/linux");
 // Run the real batch dispatcher and Guard on a desktop with two windows.
 // The screen image is identical when only the keyboard focus changes.
 function desktop(platform) {
-  const state = { focus: "editor", frame: 1, keys: [], approvals: [], x: 500 };
+  const state = {
+    focus: "editor",
+    frame: 1,
+    keys: [],
+    approvals: [],
+    x: 500,
+    y: 500,
+    delays: [],
+  };
   const driver = {
     typing: () => false,
     move() {},
+    mouseDown() {},
+    mouseUp() {},
     click() {
       state.focus = "editor";
       state.frame++;
@@ -33,14 +43,27 @@ function desktop(platform) {
       globalShortcut: { unregister() {} },
       screen: {
         getPrimaryDisplay: () => ({ bounds }),
-        getCursorScreenPoint: () => ({ x: state.x, y: 500 }),
+        getCursorScreenPoint: () => ({ x: state.x, y: state.y }),
         dipToScreenPoint: (point) => point,
+        dipToScreenRect: (_win, rect) => rect,
       },
     },
     "./native": driver,
     "./linux": { linux: () => driver },
+    "./acting-lock": { acquireActingLock: () => ({ release() {} }) },
+    "./win-hooks": {
+      createHookMonitor: () => ({
+        start() {},
+        stop() {},
+        snapshot: () => ({ userInputSeq: 0, escapeDoubleSeq: 0 }),
+        userInputSince: () => false,
+        failed: () => false,
+      }),
+    },
     "./updates": { Updates: class {} },
-    "./controls/platform": { platformAccess: () => ({ close() {} }) },
+    "./controls/platform": {
+      platformAccess: () => ({ close() {}, run: async () => null }),
+    },
     "./controls/front": { frontApp: () => null },
     "./controls/review": {
       reviewing: () => false,
@@ -51,7 +74,12 @@ function desktop(platform) {
         return true;
       },
     },
-    "node:timers/promises": { setTimeout: async () => {} },
+    "node:timers/promises": {
+      setTimeout: async (ms) => {
+        state.delays.push(ms);
+        await state.onDelay?.(ms);
+      },
+    },
   };
   const filename = require.resolve("../app/main");
   const load = createRequire(filename);
@@ -63,7 +91,7 @@ function desktop(platform) {
       visibility = { park: () => false, restore() {} };
       guard.read = async () => String(state.frame);
       guard.delay = async () => {};
-      return { act, cancel, stop: () => ipcMain.emit("stop", { sender: bar.webContents }) };`,
+      return { act, cancel, stop: () => ipcMain.emit("stop", { sender: bar.webContents }), guard, config };`,
     ["require", "process", "state"],
     { filename },
   );
@@ -206,4 +234,76 @@ test("Stop and pointer takeover during a pending focus lookup prevent dispatch",
     await assert.rejects(pending, stop ? /aborted|Cancelled/ : /took control/);
     assert.deepEqual(desk.keys, []);
   }
+});
+
+test("wait clears cached frame and defers guard.after until wait finishes", async () => {
+  const desk = desktop("win32");
+  desk.config.reviewMode = "never";
+  desk.driver.press = () => {};
+  desk.onDelay = (ms) => {
+    if (ms === 400) desk.frame++;
+  };
+  desk.driver.type = (t) => {
+    desk.keys.push([desk.focus, t]);
+    desk.frame++;
+  };
+  await desk.guard.observe(String(desk.frame), false);
+  await desk.act([
+    { action: "press", text: "alt+1", effect: "none" },
+    { action: "wait", effect: "none" },
+    { action: "type", text: "7", effect: "none" },
+  ]);
+  assert.equal(desk.guard.unverified, false);
+  assert.deepEqual(desk.keys, [["editor", "7"]]);
+  assert.ok(desk.delays.includes(400));
+  assert.equal(desk.delays[0], 400);
+
+  desk.guard.cached = { frame: "stale", at: performance.now() };
+  await desk.act([{ action: "wait", effect: "none" }]);
+  assert.equal(desk.guard.takeFrame(), null);
+});
+
+test("click to drag or type uses 140ms settle without coalescing, while drag to drag coalesces at 18ms", async () => {
+  const desk = desktop("win32");
+  desk.config.reviewMode = "never";
+  desk.driver.move = (p) => {
+    desk.x = p.x;
+    desk.y = p.y;
+  };
+  desk.driver.mouseUp = () => {
+    desk.frame++;
+  };
+  let reads = 0;
+  desk.guard.read = async () => {
+    reads++;
+    return String(desk.frame);
+  };
+  desk.guard.patchMatches = (a, b, s, opts) =>
+    !opts?.strict && !s?.action?.includes("click") ? true : a === b;
+  await desk.guard.observe("1", false);
+  await desk.act([
+    { action: "click", x: 100, y: 500, effect: "none" },
+    { action: "drag", x: 300, y: 500, x2: 400, y2: 500, effect: "none" },
+    { action: "drag", x: 600, y: 500, x2: 700, y2: 500, effect: "none" },
+  ]);
+  assert.ok(desk.delays.includes(140));
+  assert.ok(desk.delays.includes(18));
+  assert.ok(desk.delays.indexOf(140) < desk.delays.indexOf(18));
+
+  const desk2 = desktop("win32");
+  desk2.config.reviewMode = "never";
+  desk2.driver.move = (p) => {
+    desk2.x = p.x;
+    desk2.y = p.y;
+  };
+  desk2.driver.type = (t) => {
+    desk2.keys.push([desk2.focus, t]);
+    desk2.frame++;
+  };
+  await desk2.guard.observe("1", false);
+  await desk2.act([
+    { action: "click", x: 100, y: 500, effect: "none" },
+    { action: "type", text: "a", effect: "none" },
+  ]);
+  assert.ok(desk2.delays.includes(140));
 });

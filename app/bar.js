@@ -41,7 +41,7 @@ function wantedWidth() {
   if (mode === "listening" && !said) return 190;
   const style = getComputedStyle(input);
   measure.font = style.font || style.fontSize + " sans-serif";
-  const extra = { listening: 180, paused: 88 + $("carry").offsetWidth };
+  const extra = { listening: 180, paused: 127 + $("carry").offsetWidth };
   return Math.min(
     400,
     Math.max(
@@ -79,7 +79,9 @@ function announce(text) {
 function refresh() {
   const typed = !!input.value.trim();
   const idle = mode === "idle";
-  const running = voice || busy || ["listening", "working"].includes(mode);
+  const running =
+    voice || busy || ["listening", "working", "waiting"].includes(mode);
+  const paused = mode === "paused";
   const recording = mode === "recording";
   panel.classList.toggle("wide", idle && (over || typed));
   panel.classList.toggle("listening", mode === "listening");
@@ -97,7 +99,10 @@ function refresh() {
   $("carry").hidden = mode !== "paused";
   $("mark").hidden = !["working", "done"].includes(mode);
   $("mark").className = "st " + (mode === "done" ? "ok" : "go");
-  $("stop").hidden = !(running || recording);
+  $("stop").hidden = !(running || recording || paused);
+  const stopLabel = paused ? tr("Cancel task") : tr("Stop");
+  $("stop").title = stopLabel;
+  $("stop").setAttribute("aria-label", stopLabel);
   // Typing works without a microphone. The button then sends what's written.
   const voiceOff = prefs?.wayland || prefs?.voice === false;
   $("go").hidden =
@@ -306,7 +311,7 @@ function reset() {
   stream?.getTracks().forEach((t) => t.stop());
   stream = null;
   voice = audioReady = busy = false;
-  if (!["idle", "done", "paused"].includes(mode)) show("idle");
+  if (mode !== "idle" && mode !== "done") show("idle");
   refresh();
 }
 async function startVoice(automatic) {
@@ -412,6 +417,12 @@ document.onkeydown = (e) => {
     if (kind === "offer") sky.send("next", "daily:later");
     closeSheet();
     refresh();
+  } else if (
+    voice ||
+    busy ||
+    ["listening", "working", "waiting", "recording", "paused"].includes(mode)
+  ) {
+    sky.send("stop");
   } else sky.send("hide");
 };
 function capture() {

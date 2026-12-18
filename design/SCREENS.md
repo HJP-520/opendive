@@ -2,7 +2,7 @@
 
 # Every screen
 
-103 screens. Open [the prototype](prototype.html) in a browser to use them, or add a name to its address to go straight to one, such as `prototype.html#ask-send`. [FLOWS.md](FLOWS.md) explains the order, and [DESIGN.md](../DESIGN.md) the rules.
+104 screens. Open [the prototype](prototype.html) in a browser to use them, or add a name to its address to go straight to one, such as `prototype.html#ask-send`. [FLOWS.md](FLOWS.md) explains the order, and [DESIGN.md](../DESIGN.md) the rules.
 
 - [Setup](#setup) (8)
 - [Choose your AI](#choose-your-ai) (16)
@@ -11,7 +11,7 @@
 - [The bar](#the-bar) (10)
 - [Asking first](#asking-first) (8)
 - [On screen marks](#on-screen-marks) (4)
-- [Settings](#settings) (18)
+- [Settings](#settings) (19)
 - [Menus](#menus) (6)
 - [When something is off](#when-something-is-off) (14)
 - [Updates](#updates) (3)
@@ -392,6 +392,12 @@
 `settings-switch` · The same four ways as setup.
 
 <img src="screens/settings-switch.jpg" width="500" alt="Switch AI" />
+
+### API key
+
+`settings-key` · Save, replace or remove the active key inside Settings.
+
+<img src="screens/settings-key.jpg" width="500" alt="API key" />
 
 ### Voice
 

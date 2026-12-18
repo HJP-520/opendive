@@ -1,0 +1,543 @@
+const crypto = require("node:crypto");
+const fs = require("node:fs");
+const http = require("node:http");
+const path = require("node:path");
+const { validate } = require("./commands");
+const { normalizeApp } = require("./app-notes");
+
+const MAX_BODY_BYTES = 32 * 1024;
+const MAX_TEXT_LENGTH = 2000;
+const MAX_TASKS = 50;
+const DEFAULT_WAIT_MS = 60000;
+const DEFAULT_ACT_WAIT_MS = 30000;
+const MAX_WAIT_MS = 300000;
+
+function validBearer(header, expected) {
+  if (typeof header !== "string" || !header.startsWith("Bearer ")) return false;
+  const actual = Buffer.from(header.slice(7).trim(), "utf8");
+  const target = Buffer.from(expected, "utf8");
+  return (
+    actual.length === target.length && crypto.timingSafeEqual(actual, target)
+  );
+}
+
+function readJson(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on("data", (chunk) => {
+      total += chunk.length;
+      if (total > MAX_BODY_BYTES) {
+        reject(
+          Object.assign(Error("Request body too large."), { status: 413 }),
+        );
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      const raw = Buffer.concat(chunks).toString("utf8").trim();
+      if (!raw) return resolve({});
+      try {
+        resolve(JSON.parse(raw));
+      } catch {
+        reject(Object.assign(Error("Invalid JSON body."), { status: 400 }));
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
+function sendJson(res, status, data) {
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+  });
+  res.end(JSON.stringify(data));
+}
+
+function clampWait(rawWait, fallback) {
+  return typeof rawWait === "number" && Number.isFinite(rawWait)
+    ? Math.max(0, Math.min(MAX_WAIT_MS, rawWait))
+    : fallback;
+}
+
+function statusFromKind(ok, kind) {
+  if (ok) return "completed";
+  if (kind === "paused") return "paused";
+  if (kind === "stopped") return "stopped";
+  if (kind === "notice") return "notice";
+  return "error";
+}
+
+function createMcpBridge({
+  userDataDir,
+  state,
+  submit,
+  act,
+  halt,
+  observe,
+  notes,
+}) {
+  const token = crypto.randomBytes(32).toString("hex");
+  const filePath = userDataDir ? path.join(userDataDir, "mcp-bridge.json") : "";
+  let server = null;
+  let nextTaskId = 1;
+  const tasks = new Map();
+  let activeTask = null;
+
+  function pruneTasks() {
+    while (tasks.size > MAX_TASKS) {
+      let oldest = null;
+      for (const [id] of tasks) {
+        if (activeTask?.id !== id) {
+          oldest = id;
+          break;
+        }
+      }
+      if (oldest == null) break;
+      tasks.delete(oldest);
+    }
+  }
+
+  function snapshotTask(task) {
+    return {
+      id: task.id,
+      type: task.type,
+      summary: task.summary,
+      status: task.status,
+      ok: task.ok,
+      kind: task.kind,
+      text: task.text,
+      createdAt: task.createdAt,
+      finishedAt: task.finishedAt,
+      ...(task.notice ? { notice: task.notice } : {}),
+    };
+  }
+
+  function createTask(type, summary) {
+    const task = {
+      id: nextTaskId++,
+      type,
+      summary,
+      status: "running",
+      ok: null,
+      kind: "running",
+      text: "",
+      createdAt: Date.now(),
+      finishedAt: null,
+      notice: undefined,
+      waiters: [],
+    };
+    tasks.set(task.id, task);
+    pruneTasks();
+    activeTask = task;
+    return task;
+  }
+
+  function settleTask(task, payload, extraResponse = null) {
+    if (!task || task.status !== "running") return;
+    if (activeTask === task) activeTask = null;
+    task.ok = Boolean(payload.ok);
+    task.kind = payload.kind || (task.ok ? "done" : "error");
+    task.text = typeof payload.text === "string" ? payload.text : "";
+    task.status = statusFromKind(task.ok, task.kind);
+    task.finishedAt = Date.now();
+    if (payload.notice) task.notice = payload.notice;
+    const response = {
+      ok: task.ok,
+      taskId: task.id,
+      kind: task.kind,
+      text: task.text,
+      ...(task.notice ? { notice: task.notice } : {}),
+      ...(extraResponse || {}),
+    };
+    const waiters = task.waiters.splice(0);
+    for (const waiter of waiters) {
+      clearTimeout(waiter.timer);
+      waiter.resolve(response);
+    }
+  }
+
+  function waitTask(task, waitMs) {
+    if (task.status !== "running") {
+      return Promise.resolve({
+        ok: task.ok,
+        taskId: task.id,
+        kind: task.kind,
+        text: task.text,
+        ...(task.notice ? { notice: task.notice } : {}),
+      });
+    }
+    return new Promise((resolve) => {
+      const entry = { resolve, timer: null };
+      entry.timer = setTimeout(() => {
+        const idx = task.waiters.indexOf(entry);
+        if (idx >= 0) task.waiters.splice(idx, 1);
+        resolve({
+          ok: true,
+          pending: true,
+          taskId: task.id,
+          kind: "running",
+          text: "Request submitted to Opensky GUI and still running.",
+        });
+      }, waitMs);
+      entry.timer.unref?.();
+      task.waiters.push(entry);
+    });
+  }
+
+  function notifyEnd(kind, data) {
+    if (!activeTask) return;
+    if (activeTask.type !== "run" && kind !== "stopped") return;
+    const ok = kind === "done" || kind === "reply";
+    const text =
+      kind === "notice" && data && typeof data === "object"
+        ? [data.title, data.text].filter(Boolean).join(": ")
+        : typeof data === "string"
+          ? data
+          : "";
+    settleTask(activeTask, {
+      ok,
+      kind,
+      text,
+      ...(kind === "notice" && data && typeof data === "object"
+        ? { notice: data }
+        : {}),
+    });
+  }
+
+  async function handleRequest(req, res) {
+    if (!validBearer(req.headers.authorization, token)) {
+      return sendJson(res, 401, { ok: false, error: "Unauthorized" });
+    }
+    const url = new URL(req.url || "/", "http://127.0.0.1");
+    const pathname = url.pathname;
+
+    if (req.method === "GET" && pathname === "/status") {
+      return sendJson(res, 200, {
+        ok: true,
+        ...state(),
+        activeTaskId: activeTask?.id ?? null,
+      });
+    }
+    if (req.method === "GET" && pathname === "/tasks") {
+      const rawLimit = url.searchParams.get("limit");
+      const parsed = rawLimit === null ? 20 : Number(rawLimit);
+      const limit = Number.isInteger(parsed)
+        ? Math.max(1, Math.min(MAX_TASKS, parsed))
+        : 20;
+      const list = [...tasks.values()]
+        .reverse()
+        .slice(0, limit)
+        .map(snapshotTask);
+      return sendJson(res, 200, { ok: true, tasks: list });
+    }
+    if (req.method === "GET") {
+      const match = /^\/tasks\/(\d+)$/.exec(pathname);
+      if (match) {
+        const task = tasks.get(Number(match[1]));
+        if (!task)
+          return sendJson(res, 404, { ok: false, error: "Task not found." });
+        return sendJson(res, 200, { ok: true, task: snapshotTask(task) });
+      }
+    }
+    if (req.method === "GET" && pathname === "/observe") {
+      if (!observe) {
+        return sendJson(res, 501, {
+          ok: false,
+          error: "Screen observation is unavailable.",
+        });
+      }
+      try {
+        const snapshot = await observe();
+        return sendJson(res, 200, { ok: true, ...state(), ...snapshot });
+      } catch (error) {
+        return sendJson(res, 500, { ok: false, error: error.message });
+      }
+    }
+    if (req.method === "GET" && pathname === "/notes") {
+      if (!notes) {
+        return sendJson(res, 501, {
+          ok: false,
+          error: "App notes are unavailable.",
+        });
+      }
+      try {
+        const app = url.searchParams.get("app");
+        return sendJson(res, 200, {
+          ok: true,
+          notes: notes.list(app || undefined),
+        });
+      } catch (error) {
+        return sendJson(res, 400, { ok: false, error: error.message });
+      }
+    }
+    if (req.method === "POST" && pathname === "/notes") {
+      if (!notes) {
+        return sendJson(res, 501, {
+          ok: false,
+          error: "App notes are unavailable.",
+        });
+      }
+      let body;
+      try {
+        body = await readJson(req);
+      } catch (error) {
+        return sendJson(res, error.status || 400, {
+          ok: false,
+          error: error.message,
+        });
+      }
+      try {
+        const action = body.action;
+        const app = body.app;
+        if (action === "add") {
+          return sendJson(res, 200, {
+            ok: true,
+            app: normalizeApp(app),
+            notes: notes.add(app, body.note),
+          });
+        }
+        if (action === "remove") {
+          return sendJson(res, 200, {
+            ok: true,
+            app: normalizeApp(app),
+            notes: notes.remove(app, body.index),
+          });
+        }
+        if (action === "clear") {
+          return sendJson(res, 200, {
+            ok: true,
+            app: normalizeApp(app),
+            notes: notes.clear(app),
+          });
+        }
+        return sendJson(res, 400, {
+          ok: false,
+          error: "Unsupported notes action.",
+        });
+      } catch (error) {
+        return sendJson(res, 400, { ok: false, error: error.message });
+      }
+    }
+    if (req.method === "POST" && pathname === "/stop") {
+      try {
+        await halt();
+        if (activeTask)
+          settleTask(activeTask, {
+            ok: false,
+            kind: "stopped",
+            text: "Stopped",
+          });
+        return sendJson(res, 200, { ok: true, stopped: true });
+      } catch (error) {
+        return sendJson(res, 500, { ok: false, error: error.message });
+      }
+    }
+    if (req.method === "POST" && pathname === "/run") {
+      let body;
+      try {
+        body = await readJson(req);
+      } catch (error) {
+        return sendJson(res, error.status || 400, {
+          ok: false,
+          error: error.message,
+        });
+      }
+      const text = typeof body.text === "string" ? body.text.trim() : "";
+      if (!text || text.length > MAX_TEXT_LENGTH) {
+        return sendJson(res, 400, {
+          ok: false,
+          error: "Provide a non-empty text request up to 2000 characters.",
+        });
+      }
+      const current = state();
+      if (current.busy || activeTask) {
+        return sendJson(res, 409, {
+          ok: false,
+          error: "Opensky GUI is currently busy with another request.",
+        });
+      }
+      const waitMs = clampWait(body.waitMs, DEFAULT_WAIT_MS);
+      const task = createTask("run", text);
+      const pendingPromise = waitMs > 0 ? waitTask(task, waitMs) : null;
+
+      Promise.resolve(submit(text))
+        .then(() => {
+          // Setup/not-configured returns immediately without calling end().
+          if (task.status === "running" && !state().busy) {
+            settleTask(task, {
+              ok: false,
+              kind: "setup",
+              text: "Opensky has no AI configured yet for this request. Finish setup or configure an API key.",
+            });
+          }
+        })
+        .catch((error) => {
+          settleTask(task, {
+            ok: false,
+            kind: "error",
+            text: error?.message || "Request failed.",
+          });
+        });
+
+      if (waitMs === 0) {
+        return sendJson(res, 202, {
+          ok: true,
+          pending: true,
+          taskId: task.id,
+          kind: "accepted",
+          text: "Request submitted to Opensky GUI.",
+        });
+      }
+      return sendJson(res, 200, await pendingPromise);
+    }
+    if (req.method === "POST" && pathname === "/act") {
+      if (!act) {
+        return sendJson(res, 501, {
+          ok: false,
+          error: "Direct step execution is unavailable.",
+        });
+      }
+      let body;
+      try {
+        body = await readJson(req);
+      } catch (error) {
+        return sendJson(res, error.status || 400, {
+          ok: false,
+          error: error.message,
+        });
+      }
+      if (!Array.isArray(body.steps) || !body.steps.length) {
+        return sendJson(res, 400, {
+          ok: false,
+          error: "Provide a non-empty steps array.",
+        });
+      }
+      try {
+        validate(body.steps);
+      } catch (error) {
+        return sendJson(res, 400, {
+          ok: false,
+          error: error?.message || "Invalid steps.",
+        });
+      }
+      const current = state();
+      if (current.busy || activeTask) {
+        return sendJson(res, 409, {
+          ok: false,
+          error: "Opensky GUI is currently busy with another request.",
+        });
+      }
+      const waitMs = clampWait(body.waitMs, DEFAULT_ACT_WAIT_MS);
+      const summary = body.steps.map((s) => s.action).join(", ");
+      const task = createTask("act", summary);
+      const pendingPromise = waitMs > 0 ? waitTask(task, waitMs) : null;
+
+      Promise.resolve(
+        act(body.steps, { includeImage: Boolean(body.includeImage) }),
+      )
+        .then((resPayload) => {
+          const { imageDataUrl, activeApp, bounds, cursor, ...rest } =
+            resPayload || {};
+          const extra = {
+            ...(activeApp !== undefined ? { activeApp } : {}),
+            ...(bounds !== undefined ? { bounds } : {}),
+            ...(cursor !== undefined ? { cursor } : {}),
+            ...(imageDataUrl ? { imageDataUrl } : {}),
+          };
+          settleTask(
+            task,
+            {
+              ok: Boolean(rest.ok),
+              kind: rest.kind || (rest.ok ? "done" : "error"),
+              text: rest.text || "",
+              ...(rest.notice ? { notice: rest.notice } : {}),
+            },
+            extra,
+          );
+        })
+        .catch((error) => {
+          const msg = error?.message || "Direct step execution failed.";
+          settleTask(task, {
+            ok: false,
+            kind: msg.startsWith("Paused")
+              ? "paused"
+              : msg === "Cancelled"
+                ? "stopped"
+                : "error",
+            text: msg,
+          });
+        });
+
+      if (waitMs === 0) {
+        return sendJson(res, 202, {
+          ok: true,
+          pending: true,
+          taskId: task.id,
+          kind: "accepted",
+          text: "Direct actions submitted to Opensky GUI.",
+        });
+      }
+      return sendJson(res, 200, await pendingPromise);
+    }
+    return sendJson(res, 404, { ok: false, error: "Not found" });
+  }
+
+  async function start() {
+    if (server) return server.address();
+    server = http.createServer((req, res) => {
+      handleRequest(req, res).catch((error) => {
+        if (!res.headersSent) {
+          sendJson(res, 500, { ok: false, error: error.message });
+        }
+      });
+    });
+    await new Promise((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const addr = server.address();
+    if (filePath) {
+      fs.mkdirSync(path.dirname(filePath), { recursive: true });
+      fs.writeFileSync(
+        filePath,
+        JSON.stringify({
+          port: addr.port,
+          token,
+          pid: process.pid,
+          version: state().version || "",
+        }),
+        { encoding: "utf8", mode: 0o600 },
+      );
+    }
+    return addr;
+  }
+
+  function close() {
+    if (activeTask)
+      settleTask(activeTask, {
+        ok: false,
+        kind: "stopped",
+        text: "Opensky closed.",
+      });
+    if (filePath && fs.existsSync(filePath)) {
+      try {
+        const info = JSON.parse(fs.readFileSync(filePath, "utf8"));
+        if (info?.pid === process.pid) fs.unlinkSync(filePath);
+      } catch {}
+    }
+    if (server) {
+      try {
+        server.close();
+      } catch {}
+      server = null;
+    }
+  }
+
+  return { start, close, notifyEnd, filePath };
+}
+
+module.exports = { createMcpBridge };

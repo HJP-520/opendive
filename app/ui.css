@@ -408,6 +408,9 @@ button.ln:disabled {
 .keyw {
   position: relative;
 }
+.keyw .field {
+  padding-right: 140px;
+}
 .keyw .tag {
   align-items: center;
   display: flex;

@@ -12,6 +12,7 @@ const names = {
   custom: "OpenAI-compatible API",
   openrouter: "OpenRouter",
   trustedrouter: "TrustedRouter",
+  opencode: "OpenCode Go",
   routerlive: "OpenRouter",
   gemini: "Google",
 };
@@ -25,6 +26,7 @@ const slots = {
   custom: "customSecret",
   openrouter: "routerSecret",
   trustedrouter: "trustedRouterSecret",
+  opencode: "opencodeSecret",
   routerlive: "routerSecret",
   gemini: "geminiSecret",
 };
@@ -37,6 +39,7 @@ const variables = {
   custom: "OPENSKY_CUSTOM_API_KEY",
   openrouter: "OPENROUTER_API_KEY",
   trustedrouter: "TRUSTEDROUTER_API_KEY",
+  opencode: "OPENCODE_API_KEY",
   routerlive: "OPENROUTER_API_KEY",
   gemini: "GEMINI_API_KEY",
 };
@@ -68,6 +71,7 @@ const defaults = {
   custom: "",
   openrouter: "openai/gpt-6.1-terra",
   trustedrouter: "anthropic/claude-haiku-5.5",
+  opencode: "hy4-flash",
   gemini: liveModels.gemini[0],
   routerlive: liveModels.routerlive[0],
   here: "qwen3-vl-2b",
@@ -86,6 +90,7 @@ function availableKey(config, env = process.env) {
     "vercel",
     "deepseek",
     "trustedrouter",
+    "opencode",
   ].find((id) => env[variables[id]] || config[slots[id]]);
 }
 function modelSettings(config, env = process.env) {
@@ -128,15 +133,20 @@ function credentials(config, env = process.env) {
 }
 function readKey(id, config, storage, env = process.env) {
   if (!Object.hasOwn(slots, id)) return null;
-  const variable = activeVariable(id, config, env);
-  if (variable) return env[variable];
   const value = config[slots[id]];
-  if (!value) return "";
-  const secret = storage.decryptString(Buffer.from(value, "base64"));
-  if (id !== "custom") return secret;
-  // Also check at use time in case the preferences file was edited directly.
-  const prefix = config.customBaseUrl + "\n";
-  return secret.startsWith(prefix) ? secret.slice(prefix.length) : "";
+  if (value) {
+    const secret = storage.decryptString(Buffer.from(value, "base64"));
+    if (id !== "custom") {
+      if (secret) return secret;
+    } else {
+      // Also check at use time in case the preferences file was edited directly.
+      const prefix = config.customBaseUrl + "\n";
+      if (secret.startsWith(prefix) && secret.length > prefix.length)
+        return secret.slice(prefix.length);
+    }
+  }
+  const variable = activeVariable(id, config, env);
+  return variable ? env[variable] : "";
 }
 
 function validModel(id, model) {
@@ -205,25 +215,27 @@ function saveConfig(config, prefs, storage, env = process.env) {
     const slot = slots[id];
     if (remove) delete next[slot];
     if (key) {
-      if (activeVariable(id, next, env))
-        throw Error("The environment key is active.");
       if (
         id !== "trustedrouter" &&
         id !== "custom" &&
         key.startsWith("sk-tr-v1-")
       )
         throw Error("Choose TrustedRouter for this key.");
+      if (id !== "opencode" && id !== "custom" && key.startsWith("oc_sk_"))
+        throw Error("Choose OpenCode Go for this key.");
       if (id !== "vercel" && id !== "custom" && /^vck[_-]/.test(key))
         throw Error("Choose Vercel AI Gateway for this key.");
       if (id === "vercel" && /^(sk-|AIza|AQ\.|vcp_)/.test(key))
         throw Error("Use a Vercel AI Gateway API key.");
       if (
-        ["openai", "api", "deepseek", "trustedrouter"].includes(id) &&
+        ["openai", "api", "deepseek", "trustedrouter", "opencode"].includes(
+          id,
+        ) &&
         key.startsWith("sk-or-")
       )
         throw Error("Choose OpenRouter for this key.");
       if (
-        ["deepseek", "trustedrouter"].includes(id) &&
+        ["deepseek", "trustedrouter", "opencode"].includes(id) &&
         key.startsWith("sk-proj-")
       )
         throw Error("Choose OpenAI for this key.");
@@ -232,7 +244,9 @@ function saveConfig(config, prefs, storage, env = process.env) {
       if (["gemini", "google"].includes(id) && key.startsWith("sk-"))
         throw Error("Use a Gemini API key from Google AI Studio.");
       if (
-        ["openai", "api", "deepseek", "trustedrouter"].includes(id) &&
+        ["openai", "api", "deepseek", "trustedrouter", "opencode"].includes(
+          id,
+        ) &&
         /^(AIza|AQ\.)/.test(key)
       )
         throw Error("Choose Google for this key.");

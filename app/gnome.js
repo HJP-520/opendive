@@ -26,6 +26,7 @@ const symbols = {
   alt: 0xffe9,
   meta: 0xffeb,
 };
+for (let i = 1; i <= 12; i++) symbols["f" + i] = 0xffbd + i;
 
 function isGnomeWayland(env) {
   return Boolean(
@@ -298,7 +299,8 @@ function gnome(options) {
         button: button === "right" ? "right" : "left",
         count,
       }),
-    async scroll(dy) {
+    async scroll(dy = 0, dx = 0) {
+      if (dx) throw Error("Horizontal scroll is not supported on GNOME yet.");
       if (!dy) return;
       const steps = Math.sign(dy) * Math.max(1, Math.round(Math.abs(dy) / 100));
       await portal.call("scroll", { steps });

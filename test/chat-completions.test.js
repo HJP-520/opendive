@@ -197,6 +197,7 @@ test("request failures use fixed messages without the key or upstream text", asy
   const { OpenRouter } = require("../app/openrouter");
   const { Vercel } = require("../app/vercel");
   const { DeepSeek } = require("../app/deepseek");
+  const { OpenCodeGo } = require("../app/opencode");
   const options = (errors, tr) => ({
     model: "vision/model",
     preferences: "",
@@ -225,6 +226,7 @@ test("request failures use fixed messages without the key or upstream text", asy
   for (const [Client, label] of [
     [Vercel, "Vercel AI Gateway"],
     [DeepSeek, "DeepSeek"],
+    [OpenCodeGo, "OpenCode Go"],
   ]) {
     for (const [error, message] of [
       [
@@ -334,4 +336,157 @@ test("a stream that outlasts the request deadline reports a timeout", async () =
   client.tr = (text, values) => translate("zh-Hans", text, values);
   await client.ask("What is on screen?");
   assert.deepEqual(errors, ["Custom gateway 响应超时。请重试。"]);
+});
+
+test("per-turn live state context is injected cleanly and stripped after each action turn", async () => {
+  const seenTurns = [],
+    errors = [],
+    answers = [];
+  let callCount = 0;
+  const client = makeClient(async (_url, init) => {
+    const body = JSON.parse(init.body);
+    seenTurns.push(structuredClone(body.messages));
+    callCount++;
+    if (callCount === 1) {
+      return toolResponse(
+        JSON.stringify({ steps: [{ action: "wait", ms: 100 }] }),
+        "tool_calls",
+      );
+    }
+    return Response.json({
+      choices: [{ finish_reason: "stop", message: { content: "Done." } }],
+    });
+  }, errors);
+  client.act = async () => "Waited";
+  client.done = (text) => answers.push(text);
+  client.context = (turn, max) =>
+    `[State] Turn ${turn}/${max} | Active app: QQ | Cursor: (500, 320)`;
+
+  await client.ask("Send hello");
+  assert.deepEqual(errors, []);
+  assert.deepEqual(answers, ["Done."]);
+  assert.equal(seenTurns.length, 2);
+
+  // Turn 1 includes user prompt, [State], and image_url.
+  const turn1User = seenTurns[0][1];
+  assert.equal(turn1User.role, "user");
+  assert.equal(turn1User.content[0].text, "Send hello");
+  assert.equal(
+    turn1User.content[1].text,
+    "[State] Turn 1/20 | Active app: QQ | Cursor: (500, 320)",
+  );
+  assert.equal(turn1User.content[2].type, "image_url");
+
+  // Turn 2 strips Turn 1's [State] + screenshot while injecting Turn 2's fresh [State] + screenshot.
+  const turn2PrevUser = seenTurns[1][1];
+  assert.equal(turn2PrevUser.content.length, 1);
+  assert.equal(turn2PrevUser.content[0].text, "Send hello");
+  const turn2CurUser = seenTurns[1][4];
+  assert.equal(
+    turn2CurUser.content[1].text,
+    "[State] Turn 2/20 | Active app: QQ | Cursor: (500, 320)",
+  );
+  assert.equal(turn2CurUser.content[2].type, "image_url");
+});
+
+test("repeated identical actions on an unchanged screen warn once and pause before a third duplicate run", async () => {
+  const errors = [],
+    toolMessages = [];
+  let actCount = 0;
+  let callIndex = 0;
+  const client = makeClient(async (_url, init) => {
+    const body = JSON.parse(init.body);
+    const lastTool = [...body.messages]
+      .reverse()
+      .find((m) => m.role === "tool");
+    if (lastTool) toolMessages.push(lastTool.content);
+    callIndex++;
+    return {
+      ok: true,
+      status: 200,
+      headers: new Headers({ "content-type": "application/json" }),
+      json: async () => ({
+        choices: [
+          {
+            finish_reason: "tool_calls",
+            message: {
+              role: "assistant",
+              tool_calls: [
+                {
+                  id: "call-" + callIndex,
+                  type: "function",
+                  function: {
+                    name: "desktop",
+                    arguments: JSON.stringify({
+                      steps: [
+                        { action: "click", x: 500, y: 500, effect: "none" },
+                      ],
+                    }),
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    };
+  }, errors);
+  client.act = async () => {
+    actCount++;
+    return "Executed";
+  };
+
+  await client.ask("Click button");
+  assert.equal(actCount, 2);
+  assert.match(toolMessages[1], /repeated the exact same actions/);
+  assert.deepEqual(errors, ["Paused · Repeated actions made no progress."]);
+});
+
+test("inspect zooms a requested region onto the next turn only and strips it afterward", async () => {
+  const seenTurns = [],
+    errors = [],
+    answers = [];
+  let zooms = [
+    { x: 100, y: 200, w: 300, h: 150, url: "data:image/png;base64,ZOOM" },
+  ];
+  let callIndex = 0;
+  const client = makeClient(async (_url, init) => {
+    seenTurns.push(JSON.parse(init.body).messages);
+    callIndex++;
+    if (callIndex === 1) {
+      return toolResponse(
+        JSON.stringify({
+          steps: [
+            {
+              action: "inspect",
+              x: 100,
+              y: 200,
+              w: 300,
+              h: 150,
+              effect: "none",
+            },
+          ],
+        }),
+        "tool_calls",
+      );
+    }
+    return Response.json({
+      choices: [
+        { finish_reason: "stop", message: { content: "Tiny label says OK." } },
+      ],
+    });
+  }, errors);
+  client.act = async () => "Zoomed [100, 200, 300, 150] for next turn.";
+  client.inspects = () => zooms.splice(0);
+  client.done = (text) => answers.push(text);
+
+  await client.ask("Read the tiny button");
+  assert.deepEqual(errors, []);
+  assert.deepEqual(answers, ["Tiny label says OK."]);
+  const turn2User = seenTurns[1][4];
+  assert.equal(turn2User.content[2].text, "Zoomed region [100, 200, 300, 150]");
+  assert.equal(
+    turn2User.content[3].image_url.url,
+    "data:image/png;base64,ZOOM",
+  );
 });

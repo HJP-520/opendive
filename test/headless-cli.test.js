@@ -71,6 +71,10 @@ test("a provider comes from the environment in table order", () => {
   const vercel = selectProvider({}, { AI_GATEWAY_API_KEY: "vck_b" });
   assert.equal(vercel.id, "vercel");
   assert.equal(vercel.model, "openai/gpt-6.1-terra");
+  const opencode = selectProvider({}, { OPENCODE_API_KEY: "oc_sk_c" });
+  assert.equal(opencode.id, "opencode");
+  assert.equal(opencode.key, "oc_sk_c");
+  assert.equal(opencode.model, "hy4-flash");
   assert.equal(
     selectProvider({ provider: "vercel", model: "x/y" }, both).model,
     "x/y",
@@ -115,6 +119,7 @@ test("without a key the error lists every variable and exits 2", async () => {
     "AI_GATEWAY_API_KEY",
     "OPENSKY_CUSTOM_BASE_URL",
     "OPENSKY_CUSTOM_API_KEY",
+    "OPENCODE_API_KEY",
     "--provider ollama|chatgpt",
   ])
     assert.match(run.stderr(), new RegExp(name.replace("|", "\\|")));
@@ -421,6 +426,7 @@ main({
   env: { OPENROUTER_API_KEY: "fake-key" },
   providers: { fake: { env: "OPENROUTER_API_KEY", Client: () => Model } },
   driver: { typing: () => false },
+  acquireLock: () => ({ release() {} }),
   createScreen: () => createScreen({ platform: "darwin", exec, native }),
 }).then((code) => process.stdout.write("", () => process.exit(code)));
 `;
@@ -1643,6 +1649,7 @@ function harness({
   typing = () => false,
   table,
   approve,
+  acquireLock = () => ({ release() {} }),
   driver = { typing },
   createRunner,
   screen,
@@ -1681,6 +1688,7 @@ function harness({
     interval: 5,
     patience: 60,
     driver,
+    acquireLock,
     approve:
       approve ??
       (async (steps) => {

@@ -62,13 +62,22 @@ const symbols = {
   "/": "slash",
   "[": "bracketleft",
   "]": "bracketright",
+  meta: "Super_L",
 };
+for (let i = 1; i <= 12; i++) symbols["f" + i] = "F" + i;
 const modifiers = {
   ctrl: "ctrl",
   primary: "ctrl",
   alt: "alt",
   shift: "shift",
   meta: "super",
+};
+const modifierKeys = {
+  ctrl: "Control_L",
+  primary: "Control_L",
+  alt: "Alt_L",
+  shift: "Shift_L",
+  meta: "Super_L",
 };
 function chord(value) {
   const parts = normalizeShortcut(value)
@@ -80,7 +89,7 @@ function chord(value) {
     parts.some((k) => !Object.hasOwn(modifiers, k)) ||
     (!/^[a-z0-9]$/.test(key) && !Object.hasOwn(symbols, key))
   )
-    throw Error("Unsupported shortcut");
+    throw Error("Unsupported shortcut: " + String(value).slice(0, 40));
   return { mods: parts.map((k) => modifiers[k]), key: symbols[key] || key };
 }
 const apps = {
@@ -137,6 +146,8 @@ function linux(env = process.env, exec = run) {
     if (output.toString().trim() !== "ok")
       throw Error("Hyprland rejected the action. Check your Hyprland version.");
   }
+  const heldButtons = new Set();
+  const heldKeys = new Set();
   return {
     hypr,
     wayland: waylandCommands(env, exec),
@@ -206,22 +217,93 @@ function linux(env = process.env, exec = run) {
           "click",
           "--repeat",
           String(count),
-          button === "right" ? "3" : "1",
+          button === "right" ? "3" : button === "middle" ? "2" : "1",
         ]);
     },
-    async scroll(dy) {
+    async mouseDown(_, button = "left") {
       supported();
-      if (!dy) return;
-      const steps = scrollSteps(dy);
-      if (hypr) await exec("wlrctl", ["pointer", "scroll", String(steps), "0"]);
-      else
+      if (hypr) throw Error("Hold/release is not supported on Hyprland yet.");
+      const code = button === "right" ? "3" : button === "middle" ? "2" : "1";
+      heldButtons.add(code);
+      await exec("xdotool", ["mousedown", code]);
+    },
+    async mouseUp(_, button = "left") {
+      supported();
+      if (hypr) throw Error("Hold/release is not supported on Hyprland yet.");
+      const code = button === "right" ? "3" : button === "middle" ? "2" : "1";
+      heldButtons.delete(code);
+      await exec("xdotool", ["mouseup", code]);
+    },
+    async keyDown(name) {
+      supported();
+      if (hypr) throw Error("Hold/release is not supported on Hyprland yet.");
+      const normalized = String(name).trim().toLowerCase();
+      if (Object.hasOwn(modifierKeys, normalized)) {
+        const mod = modifierKeys[normalized];
+        heldKeys.add(mod);
+        await exec("xdotool", ["keydown", mod]);
+        return;
+      }
+      const { mods, key } = chord(name);
+      for (const k of [...mods, key]) heldKeys.add(k);
+      await exec("xdotool", ["keydown", ...mods, key]);
+    },
+    async keyUp(name) {
+      supported();
+      if (hypr) throw Error("Hold/release is not supported on Hyprland yet.");
+      const normalized = String(name).trim().toLowerCase();
+      if (Object.hasOwn(modifierKeys, normalized)) {
+        const mod = modifierKeys[normalized];
+        heldKeys.delete(mod);
+        await exec("xdotool", ["keyup", mod]);
+        return;
+      }
+      const { mods, key } = chord(name);
+      for (const k of [...mods, key]) heldKeys.delete(k);
+      await exec("xdotool", ["keyup", ...mods, key]);
+    },
+    async releaseAll() {
+      if (hypr) return;
+      for (const b of [...heldButtons]) {
+        heldButtons.delete(b);
+        await exec("xdotool", ["mouseup", b]).catch(() => {});
+      }
+      for (const k of [...heldKeys].reverse()) {
+        heldKeys.delete(k);
+        await exec("xdotool", ["keyup", k]).catch(() => {});
+      }
+    },
+    async scroll(dy = 0, dx = 0) {
+      supported();
+      if (!dy && !dx) return;
+      const ySteps = scrollSteps(dy || 0);
+      const xSteps = scrollSteps(dx || 0);
+      if (hypr) {
+        await exec("wlrctl", [
+          "pointer",
+          "scroll",
+          String(ySteps),
+          String(xSteps),
+        ]);
+        return;
+      }
+      if (ySteps)
         await exec("xdotool", [
           "click",
           "--repeat",
-          String(Math.abs(steps)),
+          String(Math.abs(ySteps)),
           "--delay",
           "12",
-          dy > 0 ? "5" : "4",
+          ySteps > 0 ? "5" : "4",
+        ]);
+      if (xSteps)
+        await exec("xdotool", [
+          "click",
+          "--repeat",
+          String(Math.abs(xSteps)),
+          "--delay",
+          "12",
+          xSteps > 0 ? "7" : "6",
         ]);
     },
     async press(value, signal) {

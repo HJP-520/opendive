@@ -8,6 +8,9 @@ const roles = new Set([
   "checkbox",
   "menuitem",
   "switch",
+  "field",
+  "combobox",
+  "listitem",
 ]);
 const cleanName = (name) =>
   typeof name === "string" &&
@@ -69,7 +72,12 @@ function controlMap(snapshot, bounds) {
 
 function hints(items) {
   if (!items.length) return "";
-  const rows = items
+  const primary = [],
+    secondary = [];
+  for (const entry of items) {
+    (entry.role === "listitem" ? secondary : primary).push(entry);
+  }
+  const rows = [...primary, ...secondary]
     .slice(0, 48)
     .map(({ role, name, x, y }) => [role, name, x, y]);
   return (

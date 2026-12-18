@@ -100,7 +100,11 @@ class ChatCompletions {
           if (!turn.signal.aborted) this.done(result);
           return;
         }
-        const step = this.shortcuts.match(text, this.language);
+        const step = this.shortcuts.match(
+          text,
+          this.language,
+          this.activeApp?.(),
+        );
         const numbered = this.numbers?.(text);
         if (numbered) {
           const result = await numbered;
@@ -134,20 +138,64 @@ class ChatCompletions {
           }
         : { type: "text", text };
       const seen = new Set();
+      const passive = new Set([
+        "wait",
+        "label",
+        "box",
+        "line",
+        "copy_region",
+        "inspect",
+      ]);
+      const stepsSignature = (list) =>
+        JSON.stringify(
+          list.map(
+            ({ action, x, y, x2, y2, w, h, button, text, dx, dy, seconds }) => [
+              action,
+              x ?? null,
+              y ?? null,
+              x2 ?? null,
+              y2 ?? null,
+              w ?? null,
+              h ?? null,
+              button ?? null,
+              text ?? null,
+              dx ?? null,
+              dy ?? null,
+              seconds ?? null,
+            ],
+          ),
+        );
+      let curFrame = null,
+        prevFrame = null,
+        prevResult = "",
+        prevSig = null,
+        repeatStreak = 0;
       for (let i = 0; i < 20; i++) {
         this.arm();
         if (!dialogue) {
           this.status("Looking…");
           const url = await this.frame();
           if (turn.signal.aborted) return;
+          curFrame = url;
           const hint = this.observe && (await this.observe(url));
           if (turn.signal.aborted) return;
+          const state = this.context && (await this.context(i + 1, 20));
+          if (turn.signal.aborted) return;
+          const zooms = (i > 0 && this.inspects ? this.inspects() : []) || [];
           const content = [
             i
               ? { type: "text", text: "Updated screen after your actions." }
               : prompt,
+            ...(state ? [{ type: "text", text: state }] : []),
             ...(hint ? [{ type: "text", text: hint }] : []),
             { type: "image_url", image_url: { url } },
+            ...zooms.flatMap((z) => [
+              {
+                type: "text",
+                text: `Zoomed region [${z.x}, ${z.y}, ${z.w}, ${z.h}]`,
+              },
+              { type: "image_url", image_url: { url: z.url } },
+            ]),
           ];
           messages.push({ role: "user", content });
         }
@@ -164,6 +212,7 @@ class ChatCompletions {
             ...(this.key ? { Authorization: "Bearer " + this.key } : {}),
             "Content-Type": "application/json",
             ...this.constructor.headers,
+            ...this.extraHeaders?.(),
           },
           body: JSON.stringify(this.payload(messages, dialogue)),
         }).catch((e) => {
@@ -222,13 +271,36 @@ class ChatCompletions {
         } catch {
           throw Error("Invalid tool arguments from " + label + ".");
         }
-        const result = await this.act(validate(parsed?.steps));
+        const steps = validate(parsed?.steps);
+        const mutating = steps.some((s) => !passive.has(s.action));
+        const sig = mutating ? stepsSignature(steps) : null;
+        const unchanged =
+          prevFrame !== null &&
+          (curFrame === prevFrame || /No visible change/.test(prevResult));
+        let repeatedOnce = false;
+        if (mutating && sig === prevSig && unchanged) {
+          if (repeatStreak >= 1)
+            throw Error("Paused · Repeated actions made no progress.");
+          repeatStreak = 1;
+          repeatedOnce = true;
+        } else {
+          repeatStreak = 0;
+        }
+        prevSig = sig;
+        const result = await this.act(steps);
         if (turn.signal.aborted) return;
+        prevFrame = curFrame;
+        prevResult = result || "";
+        const toolContent =
+          (result || "Executed") +
+          (repeatedOnce
+            ? "\nNote: you repeated the exact same actions as last turn without visible screen change. Try a different approach or explain what is blocking the task."
+            : "");
         messages.at(-1).content.splice(1);
         messages.push(message, {
           role: "tool",
           tool_call_id: call.id,
-          content: result || "Executed",
+          content: toolContent,
         });
       }
       throw Error("Paused after 20 steps.");

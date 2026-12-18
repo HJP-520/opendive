@@ -5,6 +5,7 @@ const {
   LocalCommands,
   normalizeShortcut,
   validate,
+  isCancelCommand,
 } = require("../app/commands");
 const { chord } = require("../app/linux");
 const LocalVision = require("../app/local-vision");
@@ -131,7 +132,14 @@ test("Chinese arrow commands send one key only for an exact request", () => {
 });
 
 test("model shortcuts are checked before any step in the batch runs", () => {
-  for (const text of ["f5", "shift", "alt+", "a+b", "ctrl+--help", "__proto__"])
+  for (const text of [
+    "printscreen",
+    "shift",
+    "alt+",
+    "a+b",
+    "ctrl+--help",
+    "__proto__",
+  ])
     assert.throws(
       () =>
         validate([
@@ -139,10 +147,24 @@ test("model shortcuts are checked before any step in the batch runs", () => {
           { action: "type", text: "hello" },
           { action: "press", text },
         ]),
-      /Unsupported shortcut/,
+      new RegExp(
+        `Unsupported shortcut: ${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`,
+      ),
       text,
     );
-  for (const text of ["primary+[", "Ctrl + Shift + T", "meta+]", "escape"]) {
+  for (const text of [
+    "primary+[",
+    "Ctrl + Shift + T",
+    "meta+]",
+    "escape",
+    "f1",
+    "f5",
+    "alt+f4",
+    "f12",
+    "meta",
+    "win",
+    "meta+s",
+  ]) {
     validate([{ action: "press", text }]);
     chord(text);
   }
@@ -192,7 +214,13 @@ test("normalizeShortcut keeps every component, leaving empty ones invalid", () =
     ["a+b", "a+b"],
   ])
     assert.equal(normalizeShortcut(value), normalized, value);
-  for (const text of ["f5", "shift", "ctrl+--help", "__proto__", "plus"])
+  for (const text of [
+    "printscreen",
+    "shift",
+    "ctrl+--help",
+    "__proto__",
+    "plus",
+  ])
     assert.throws(
       () => validate([{ action: "press", text }]),
       /Unsupported shortcut/,
@@ -216,13 +244,21 @@ test("press commands accept key aliases and stay strict about non-chords", () =>
     ["press Option + Arrow Right", "alt+right"],
     ["Hey Opensky, press cmd+tab.", "primary+tab"],
     ["press del", "delete"],
+    ["press f5", "f5"],
+    ["press alt+f4", "alt+f4"],
+    ["press win", "meta"],
+    ["press meta+s", "meta+s"],
   ]) {
     const step = local(input);
     assert.deepEqual(step, { action: "press", text }, input);
     validate([step]);
     chord(step.text);
   }
-  for (const input of ["press enter then click", "press shift", "press f5"])
+  for (const input of [
+    "press enter then click",
+    "press shift",
+    "press printscreen",
+  ])
     assert.equal(local(input), undefined, input);
 });
 test("malformed plus spellings are rejected by local, validate and batches", () => {
@@ -495,4 +531,75 @@ test("open still rejects web addresses and anything unlisted", () => {
       /Unsupported app/,
       text,
     );
+});
+
+test("isCancelCommand matches local English and Chinese task cancellation phrases", () => {
+  for (const input of [
+    "cancel",
+    "cancel task",
+    "stop task",
+    "Opensky, please cancel.",
+    "取消",
+    "取消任务",
+    "停止任务。",
+  ])
+    assert.equal(isCancelCommand(input, "zh-Hans"), true, input);
+
+  for (const input of [
+    "cancel the subscription in settings",
+    "stop listening to this podcast",
+    "请不要取消订单",
+  ])
+    assert.equal(isCancelCommand(input, "zh-Hans"), false, input);
+});
+
+test("Chinese open QQ resolves to qq on win32 only", () => {
+  for (const input of ["打开QQ", "打开腾讯 QQ", "開啟QQ！"]) {
+    assert.deepEqual(local(input, "zh-Hans", "win32"), {
+      action: "open",
+      text: "qq",
+    });
+    assert.equal(local(input, "zh-Hans", "darwin"), undefined);
+  }
+});
+
+test("browser-only shortcuts respect activeApp while reload, undo, and page scrolls work locally", () => {
+  assert.deepEqual(local("reload", "en", "win32", "Google Chrome"), {
+    action: "press",
+    text: "primary+r",
+  });
+  assert.equal(local("reload", "en", "win32", "QQ"), undefined);
+  assert.equal(local("new tab", "en", "win32", "Code"), undefined);
+  assert.deepEqual(local("undo", "en", "win32", "Code"), {
+    action: "press",
+    text: "primary+z",
+  });
+  assert.deepEqual(local("scroll down half a page", "en", "win32"), {
+    action: "scroll",
+    dy: 425,
+  });
+  assert.deepEqual(local("scroll up 2 pages", "en", "win32"), {
+    action: "scroll",
+    dy: -1700,
+  });
+  assert.deepEqual(local("刷新页面", "zh-Hans", "win32", "msedge.exe"), {
+    action: "press",
+    text: "primary+r",
+  });
+  assert.equal(local("刷新页面", "zh-Hans", "win32", "QQ.exe"), undefined);
+  assert.deepEqual(local("撤销", "zh-Hans", "win32"), {
+    action: "press",
+    text: "primary+z",
+  });
+  assert.deepEqual(local("下一页", "zh-Hans", "win32"), {
+    action: "scroll",
+    dy: 850,
+  });
+
+  const history = new LocalCommands(() => 1000);
+  history.completed({ action: "scroll", dy: -600 });
+  assert.deepEqual(history.match("another page", "en"), {
+    action: "scroll",
+    dy: -850,
+  });
 });

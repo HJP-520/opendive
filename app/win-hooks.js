@@ -1,0 +1,211 @@
+const path = require("node:path");
+const { Worker } = require("node:worker_threads");
+
+const WM_KEYDOWN = 0x0100;
+const WM_SYSKEYDOWN = 0x0104;
+const WM_MOUSEMOVE = 0x0200;
+const WM_LBUTTONDOWN = 0x0201;
+const WM_RBUTTONDOWN = 0x0204;
+const WM_MBUTTONDOWN = 0x0207;
+const WM_XBUTTONDOWN = 0x020b;
+const WM_MOUSEWHEEL = 0x020a;
+const WM_MOUSEHWHEEL = 0x020e;
+const WM_QUIT = 0x0012;
+const VK_ESCAPE = 0x1b;
+
+const SLOT = {
+  threadId: 0,
+  state: 1,
+  escapeSeq: 2,
+  escapeDoubleSeq: 3,
+  userInputSeq: 4,
+  userMoveSeq: 5,
+};
+
+function classifyKeyboard(wParam, vkCode, extra, eventTag = 0n) {
+  if (eventTag && BigInt(extra || 0) === BigInt(eventTag)) return null;
+  if (wParam !== WM_KEYDOWN && wParam !== WM_SYSKEYDOWN) return null;
+  return {
+    userInput: true,
+    escape: vkCode === VK_ESCAPE,
+  };
+}
+
+function classifyMouse(wParam, extra, eventTag = 0n) {
+  if (eventTag && BigInt(extra || 0) === BigInt(eventTag)) return null;
+  if (wParam === WM_MOUSEMOVE) {
+    return { userInput: false, mouseMove: true };
+  }
+  if (
+    wParam === WM_LBUTTONDOWN ||
+    wParam === WM_RBUTTONDOWN ||
+    wParam === WM_MBUTTONDOWN ||
+    wParam === WM_XBUTTONDOWN ||
+    wParam === WM_MOUSEWHEEL ||
+    wParam === WM_MOUSEHWHEEL
+  ) {
+    return { userInput: true, mouseMove: false };
+  }
+  return null;
+}
+
+function isDoubleEscape(prevMs, nowMs, windowMs = 1000) {
+  return (
+    Number.isFinite(prevMs) &&
+    Number.isFinite(nowMs) &&
+    nowMs >= prevMs &&
+    nowMs - prevMs <= windowMs
+  );
+}
+
+let postThreadMessage;
+function postQuit(threadId) {
+  if (process.platform !== "win32" || threadId <= 0) return;
+  try {
+    if (!postThreadMessage) {
+      const koffi = require("koffi");
+      const user32 = koffi.load("user32.dll");
+      postThreadMessage = user32.func(
+        "int PostThreadMessageW(uint32, uint32, uintptr, intptr)",
+      );
+    }
+    postThreadMessage(threadId, WM_QUIT, 0, 0);
+  } catch {}
+}
+
+function createHookMonitor({
+  enabled = process.platform === "win32",
+  eventTag = 0n,
+  workerPath = path.join(__dirname, "win-hooks-worker.js"),
+  onDoubleEscape,
+  onFailed,
+} = {}) {
+  const sab = new SharedArrayBuffer(64);
+  const slots = new Int32Array(sab);
+  const eventTagHex = BigInt(eventTag || 0n)
+    .toString(16)
+    .padStart(16, "0");
+
+  let worker = null;
+  let watcher = null;
+  let terminateTimer = null;
+  let onExit = null;
+  let lastEscapeDoubleSeq = 0;
+  let reportedFail = false;
+
+  function clearTimers() {
+    clearInterval(watcher);
+    watcher = null;
+    clearTimeout(terminateTimer);
+    terminateTimer = null;
+    if (onExit) {
+      process.off("exit", onExit);
+      onExit = null;
+    }
+  }
+
+  function start() {
+    if (!enabled) return;
+    if (worker) return;
+    reportedFail = false;
+    Atomics.store(slots, SLOT.threadId, 0);
+    Atomics.store(slots, SLOT.state, 0);
+    lastEscapeDoubleSeq = Atomics.load(slots, SLOT.escapeDoubleSeq);
+    try {
+      worker = new Worker(workerPath, {
+        workerData: { sab, eventTagHex },
+        stdout: false,
+        stderr: false,
+      });
+    } catch {
+      Atomics.store(slots, SLOT.state, -1);
+      reportedFail = true;
+      onFailed?.();
+      return;
+    }
+    const current = worker;
+    current.unref?.();
+    onExit = () => {
+      const tid = Atomics.load(slots, SLOT.threadId) >>> 0;
+      if (tid > 0) postQuit(tid);
+    };
+    process.once("exit", onExit);
+    current.on("error", () => {
+      if (worker !== current) return;
+      Atomics.store(slots, SLOT.state, -1);
+      worker = null;
+      clearTimers();
+      if (!reportedFail) {
+        reportedFail = true;
+        onFailed?.();
+      }
+    });
+    current.on("exit", (code) => {
+      if (worker !== current) return;
+      worker = null;
+      clearTimers();
+      if (code !== 0 || Atomics.load(slots, SLOT.state) === -1) {
+        Atomics.store(slots, SLOT.state, -1);
+        if (!reportedFail) {
+          reportedFail = true;
+          onFailed?.();
+        }
+      }
+    });
+    watcher = setInterval(() => {
+      const seq = Atomics.load(slots, SLOT.escapeDoubleSeq);
+      if (seq !== lastEscapeDoubleSeq) {
+        lastEscapeDoubleSeq = seq;
+        onDoubleEscape?.();
+      }
+      if (Atomics.load(slots, SLOT.state) === -1 && !reportedFail) {
+        reportedFail = true;
+        onFailed?.();
+      }
+    }, 40);
+    watcher.unref?.();
+  }
+
+  function snapshot() {
+    return {
+      userInputSeq: Atomics.load(slots, SLOT.userInputSeq),
+      escapeDoubleSeq: Atomics.load(slots, SLOT.escapeDoubleSeq),
+    };
+  }
+
+  function userInputSince(snap) {
+    return Boolean(
+      snap && Atomics.load(slots, SLOT.userInputSeq) !== snap.userInputSeq,
+    );
+  }
+
+  function failed() {
+    return enabled && Atomics.load(slots, SLOT.state) === -1;
+  }
+
+  function stop() {
+    clearTimers();
+    const current = worker;
+    worker = null;
+    if (!current) return;
+    const tid = Atomics.load(slots, SLOT.threadId) >>> 0;
+    if (tid > 0) postQuit(tid);
+    const timer = (terminateTimer = setTimeout(() => {
+      try {
+        current.terminate();
+      } catch {}
+    }, 250));
+    timer.unref?.();
+    current.once("exit", () => clearTimeout(timer));
+  }
+
+  return { start, stop, snapshot, userInputSince, failed };
+}
+
+module.exports = {
+  SLOT,
+  classifyKeyboard,
+  classifyMouse,
+  isDoubleEscape,
+  createHookMonitor,
+};

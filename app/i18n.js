@@ -355,6 +355,8 @@ const korean = {
   "Paused. You took over.": "일시 정지됨. 직접 조작하셨습니다.",
   Paused: "일시 정지됨",
   "Carry on": "계속하기",
+  "Cancel task": "작업 취소",
+  "Task cancelled.": "작업이 취소되었습니다.",
   Later: "나중에",
   "You can keep working.": "계속 작업하셔도 됩니다.",
   "Opensky asks again": "Opensky가 다시 확인을 요청합니다",
@@ -578,6 +580,10 @@ const korean = {
   "Click “{name}”?": "“{name}”을(를) 클릭할까요?",
   "Double-click “{name}”?": "“{name}”을(를) 두 번 클릭할까요?",
   "Right-click “{name}”?": "“{name}”을(를) 마우스 오른쪽 버튼으로 클릭할까요?",
+  "Middle-click “{name}”?": "“{name}”을(를) 마우스 가운데 버튼으로 클릭할까요?",
+  "Drag across the screen?": "화면을 드래그할까요?",
+  "Hold {target}?": "{target}을(를) 누르고 있을까요?",
+  "Release {target}?": "{target}을(를) 놓을까요?",
   "Opensky will press {keys} in {app}.":
     "Opensky가 {app}에서 {keys} 키를 누릅니다.",
   "Opensky will press {keys}.": "Opensky가 {keys} 키를 누릅니다.",
@@ -628,11 +634,19 @@ const korean = {
     "음성 인식이 예기치 않게 중단되었습니다. 다시 시도하세요.",
   "Choose TrustedRouter for this key.":
     "이 키를 사용하려면 TrustedRouter를 선택하세요.",
+  "Choose OpenCode Go for this key.":
+    "이 키를 사용하려면 OpenCode Go를 선택하세요.",
+  "Multimodal Kimi model with 1M context.":
+    "1M 컨텍스트를 지원하는 멀티모달 Kimi 모델입니다.",
+  "Fast multimodal model on OpenCode Go.":
+    "OpenCode Go의 빠른 멀티모달 모델입니다.",
 
   "Try scroll, screenshot, open or label.":
     "scroll, screenshot, open 또는 label을 사용하세요.",
   "Paused · The target changed. Ask again.":
     "일시 중지 · 대상이 변경되었습니다. 다시 요청하세요.",
+  "Paused · Input monitor stopped. Ask again.":
+    "일시 중지 · 입력 모니터가 중지되었습니다. 다시 요청하세요.",
 
   "Focus a window before opening Opensky.":
     "Opensky를 열기 전에 대상 창을 선택하세요.",
@@ -763,6 +777,11 @@ const korean = {
     "로컬 Whisper가 {seconds}초 안에 응답하지 않았습니다. 더 짧은 명령이나 더 작은 Whisper 모델을 사용하세요.",
   "The local model took more than {seconds} seconds to reply. Try a smaller model or a shorter request.":
     "로컬 모델이 {seconds}초 안에 응답하지 않았습니다. 더 작은 모델을 사용하거나 요청을 줄여 보세요.",
+  Remove: "제거",
+  "Saved on {computer}. Overrides {variable}.":
+    "{computer}에 저장되어 {variable} 대신 사용됩니다.",
+  "Using {variable} until you save a key here.":
+    "여기에 키를 저장하기 전까지 {variable} 키를 사용합니다.",
 };
 
 const simplifiedChinese = {
@@ -1086,6 +1105,8 @@ const simplifiedChinese = {
   "Paused. You took over.": "已暂停。你接管了操作。",
   Paused: "已暂停",
   "Carry on": "继续",
+  "Cancel task": "取消任务",
+  "Task cancelled.": "已取消任务。",
   "You can keep working.": "你可以继续工作。",
   "Opensky asks again": "Opensky 会重新询问",
   "You switched AI, so it checks with you before anything that matters.":
@@ -1297,6 +1318,10 @@ const simplifiedChinese = {
   "Click “{name}”?": "点按“{name}”？",
   "Double-click “{name}”?": "双击“{name}”？",
   "Right-click “{name}”?": "右键点按“{name}”？",
+  "Middle-click “{name}”?": "中键点按“{name}”？",
+  "Drag across the screen?": "在屏幕上拖动？",
+  "Hold {target}?": "按住 {target}？",
+  "Release {target}?": "松开 {target}？",
   "Opensky will press {keys} in {app}.": "Opensky 将在 {app} 中按下 {keys}。",
   "Opensky will press {keys}.": "Opensky 将按下 {keys}。",
   "Opensky will click “{name}” in {app}.":
@@ -1342,11 +1367,17 @@ const simplifiedChinese = {
     "无法启动语音识别。请重试或重新打开 Opensky。仍可输入文字。",
   "Voice stopped unexpectedly. Try again.": "语音识别意外停止。请重试。",
   "Choose TrustedRouter for this key.": "要使用此密钥，请选择 TrustedRouter。",
+  "Choose OpenCode Go for this key.": "要使用此密钥，请选择 OpenCode Go。",
+  "Multimodal Kimi model with 1M context.":
+    "支持 1M 上下文的多模态 Kimi 模型。",
+  "Fast multimodal model on OpenCode Go.": "OpenCode Go 上的快速多模态模型。",
 
   "Try scroll, screenshot, open or label.":
     "请使用 scroll、screenshot、open 或 label。",
   "Paused · The target changed. Ask again.":
     "已暂停 · 目标已改变，请重新发出指令。",
+  "Paused · Input monitor stopped. Ask again.":
+    "已暂停 · 输入监视器已停止，请重新发出指令。",
 
   "Focus a window before opening Opensky.":
     "打开 Opensky 前，请先选中目标窗口。",
@@ -1506,7 +1537,6 @@ const simplifiedChinese = {
   "Unknown connection.": "未知的连接方式。",
   "Use a locally installed model.": "请使用本机已安装的模型。",
   "Select a supported Gemini Live model.": "请选择受支持的 Gemini Live 模型。",
-  "The environment key is active.": "正在使用环境变量中的密钥。",
   "Choose Vercel AI Gateway for this key.":
     "要使用此密钥，请选择 Vercel AI Gateway。",
 
@@ -1535,6 +1565,11 @@ const simplifiedChinese = {
     "本地 Whisper 超过 {seconds} 秒未完成识别。请缩短指令或换用更小的 Whisper 模型。",
   "The local model took more than {seconds} seconds to reply. Try a smaller model or a shorter request.":
     "本地模型超过 {seconds} 秒未回复。请换用更小的模型或缩短请求。",
+  Remove: "移除",
+  "Saved on {computer}. Overrides {variable}.":
+    "已保存在{computer}上，覆盖 {variable}。",
+  "Using {variable} until you save a key here.":
+    "在保存新密钥前将使用 {variable}。",
 };
 
 const traditionalChinese = {
@@ -1858,6 +1893,8 @@ const traditionalChinese = {
   "Paused. You took over.": "已暫停。你接手了操作。",
   Paused: "已暫停",
   "Carry on": "繼續",
+  "Cancel task": "取消任務",
+  "Task cancelled.": "已取消任務。",
   "You can keep working.": "你可以繼續工作。",
   "Opensky asks again": "Opensky 會重新詢問",
   "You switched AI, so it checks with you before anything that matters.":
@@ -2070,6 +2107,10 @@ const traditionalChinese = {
   "Click “{name}”?": "要按一下「{name}」嗎？",
   "Double-click “{name}”?": "要按兩下「{name}」嗎？",
   "Right-click “{name}”?": "要在「{name}」上按右鍵嗎？",
+  "Middle-click “{name}”?": "要在「{name}」上按中鍵嗎？",
+  "Drag across the screen?": "要在螢幕上拖曳嗎？",
+  "Hold {target}?": "要按住 {target} 嗎？",
+  "Release {target}?": "要放開 {target} 嗎？",
   "Opensky will press {keys} in {app}.": "Opensky 會在 {app} 中按下 {keys}。",
   "Opensky will press {keys}.": "Opensky 會按下 {keys}。",
   "Opensky will click “{name}” in {app}.":
@@ -2115,11 +2156,17 @@ const traditionalChinese = {
     "無法啟動語音辨識。請再試一次或重新開啟 Opensky。仍可輸入文字。",
   "Voice stopped unexpectedly. Try again.": "語音辨識意外停止。請再試一次。",
   "Choose TrustedRouter for this key.": "要使用此金鑰，請選擇 TrustedRouter。",
+  "Choose OpenCode Go for this key.": "要使用此金鑰，請選擇 OpenCode Go。",
+  "Multimodal Kimi model with 1M context.":
+    "支援 1M 上下文的多模態 Kimi 模型。",
+  "Fast multimodal model on OpenCode Go.": "OpenCode Go 上的快速多模態模型。",
 
   "Try scroll, screenshot, open or label.":
     "請使用 scroll、screenshot、open 或 label。",
   "Paused · The target changed. Ask again.":
     "已暫停 · 目標已變更，請重新發出指令。",
+  "Paused · Input monitor stopped. Ask again.":
+    "已暫停 · 輸入監視器已停止，請重新發出指令。",
 
   "Focus a window before opening Opensky.":
     "開啟 Opensky 前，請先選取目標視窗。",
@@ -2279,7 +2326,6 @@ const traditionalChinese = {
   "Unknown connection.": "未知的連線方式。",
   "Use a locally installed model.": "請使用本機已安裝的模型。",
   "Select a supported Gemini Live model.": "請選擇支援的 Gemini Live 模型。",
-  "The environment key is active.": "正在使用環境變數中的金鑰。",
   "Choose Vercel AI Gateway for this key.":
     "若要使用此金鑰，請選擇 Vercel AI Gateway。",
 
@@ -2308,6 +2354,11 @@ const traditionalChinese = {
     "本機 Whisper 超過 {seconds} 秒仍未完成辨識。請縮短指令或改用較小的 Whisper 模型。",
   "The local model took more than {seconds} seconds to reply. Try a smaller model or a shorter request.":
     "本機模型超過 {seconds} 秒仍未回覆。請改用較小的模型或縮短請求。",
+  Remove: "移除",
+  "Saved on {computer}. Overrides {variable}.":
+    "已儲存在{computer}上，覆蓋 {variable}。",
+  "Using {variable} until you save a key here.":
+    "在儲存新金鑰前將使用 {variable}。",
 };
 
 const translations = {

@@ -21,6 +21,7 @@ test("Codex starts without any provider API key in its environment", (t) => {
     "OPENROUTER_API_KEY",
     "GEMINI_API_KEY",
     "AI_GATEWAY_API_KEY",
+    "OPENCODE_API_KEY",
     "OPENSKY_CUSTOM_API_KEY",
     "DEEPSEEK_API_KEY",
     "Another_Api_Key",

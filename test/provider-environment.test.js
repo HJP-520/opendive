@@ -17,6 +17,7 @@ test("provider settings survive isolation without exposing values to the UI", ()
     AI_GATEWAY_API_KEY: "synthetic-vercel",
     OPENROUTER_API_KEY: "synthetic-openrouter",
     TRUSTEDROUTER_API_KEY: "synthetic-trustedrouter",
+    OPENCODE_API_KEY: "synthetic-opencode",
     DEEPSEEK_API_KEY: "synthetic-deepseek",
     OPENSKY_CUSTOM_API_KEY: "synthetic-custom",
     OPENSKY_CUSTOM_BASE_URL: "https://gateway.example.com/team/v1/",
@@ -33,6 +34,7 @@ test("provider settings survive isolation without exposing values to the UI", ()
     "vercel",
     "openrouter",
     "trustedrouter",
+    "opencode",
     "routerlive",
     "gemini",
     "deepseek",
@@ -51,16 +53,25 @@ test("provider settings survive isolation without exposing values to the UI", ()
     ),
     "",
   );
-  assert.throws(
-    () =>
-      saveConfig(
-        config,
-        { provider: "api", model: "new", preferences: "", key: "replacement" },
-        null,
-        settings,
-      ),
-    /environment key is active/,
+  const storage = {
+    isEncryptionAvailable: () => true,
+    encryptString: (s) => Buffer.from(s),
+    decryptString: (b) => b.toString(),
+  };
+  const updated = saveConfig(
+    config,
+    { provider: "api", model: "new", preferences: "", key: "replacement" },
+    storage,
+    settings,
   );
+  assert.equal(readKey("api", updated, storage, settings), "replacement");
+  const cleared = saveConfig(
+    updated,
+    { provider: "api", model: "new", preferences: "", key: "", remove: true },
+    storage,
+    settings,
+  );
+  assert.equal(readKey("api", cleared, storage, settings), "synthetic-openai");
   assert(!JSON.stringify(credentials(config, settings)).includes("synthetic-"));
   assert.equal(settings.PATH, undefined);
   assert.equal(settings.CODEX_API_KEY, undefined);

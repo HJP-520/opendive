@@ -577,3 +577,138 @@ test("open aliases resolve to listed programs and still run without review", () 
     assert.equal(needsReview(step), false, text);
   }
 });
+
+test("unreviewed non-center clicks defer frame verification to recheck and fresh observe clears unverifiedClick", async () => {
+  let reads = 0;
+  const { guard, events } = setup({
+    reviewMode: () => "never",
+    snapshot: () => view(button),
+  });
+  guard.read = async () => {
+    reads++;
+    return "before";
+  };
+  await guard.observe("before");
+  const rawClick = { action: "click", x: 480, y: 500 };
+  const result = await guard.before(rawClick, noop);
+  assert.equal(reads, 0);
+  await guard.recheck(result, rawClick);
+  assert.equal(reads, 1);
+
+  assert.match(await guard.after(rawClick, false), /near the click/);
+  assert.equal(guard.unverifiedClick, true);
+  assert.equal(guard.takeFrame(), "before");
+  await guard.observe("next-turn");
+  assert.equal(guard.unverifiedClick, false);
+  assert.equal(guard.unverified, false);
+  assert.deepEqual(events, ["matches"]);
+});
+
+test("controlMap prioritizes non-listitem hints inside the 48-control budget while supporting field/combobox/listitem", () => {
+  const { controlMap, hints } = require("../app/controls/map");
+  const listItems = Array.from({ length: 50 }, (_, idx) => ({
+    id: `item-${idx}`,
+    role: "listitem",
+    name: `Chat ${idx}`,
+    x: 10,
+    y: 20 + idx * 10,
+    width: 120,
+    height: 20,
+  }));
+  const search = {
+    id: "search-1",
+    role: "field",
+    name: "Search",
+    x: 20,
+    y: 5,
+    width: 100,
+    height: 24,
+  };
+  const sendBtn = {
+    id: "btn-1",
+    role: "button",
+    name: "Send",
+    x: 200,
+    y: 5,
+    width: 60,
+    height: 24,
+  };
+  const mapped = controlMap(
+    { window: "w".repeat(64), controls: [...listItems, search, sendBtn] },
+    { x: 0, y: 0, width: 1000, height: 1000 },
+  );
+  assert.equal(mapped.length, 52);
+  const hintText = hints(mapped);
+  assert.match(hintText, /\["field","Search"/);
+  assert.match(hintText, /\["button","Send"/);
+});
+
+test("after() retries unchanged click frames with tightened 65ms settle delay", async () => {
+  const delays = [];
+  const guard = new Guard({
+    bounds: () => bounds,
+    access: new Access({ snapshot: () => view() }, 120),
+    read: async () => "before",
+    patchMatches: (a, b) => a === b,
+    approve: async () => true,
+    delay: async (ms) => {
+      delays.push(ms);
+    },
+    reviewMode: () => "never",
+  });
+  await guard.observe("before");
+  await guard.before(click, noop);
+  await guard.after(click, false);
+  assert.deepEqual(delays, [65]);
+  assert.equal(guard.unverifiedClick, true);
+});
+
+test("recheck() skips duplicate frame read within freshMs window and re-reads after expiry", async () => {
+  let clock = 1000;
+  let reads = 0;
+  const guard = new Guard({
+    bounds: () => bounds,
+    access: new Access({ snapshot: () => view() }, 120),
+    read: async () => {
+      reads++;
+      return "before";
+    },
+    patchMatches: (a, b) => a === b,
+    approve: async () => true,
+    delay: noop,
+    reviewMode: () => "never",
+    now: () => clock,
+  });
+  await guard.observe("before");
+  const first = await guard.before({ action: "click", x: 100, y: 100 }, noop);
+  await guard.recheck(
+    first,
+    { action: "click", x: 100, y: 100 },
+    { freshMs: 300 },
+  );
+  assert.equal(reads, 0);
+
+  await guard.recheck(first, { action: "click", x: 100, y: 100 });
+  assert.equal(reads, 1);
+
+  clock += 350;
+  await guard.recheck(
+    first,
+    { action: "click", x: 100, y: 100 },
+    { freshMs: 300 },
+  );
+  assert.equal(reads, 2);
+});
+
+test("drag, hold, release, and middle_click count as mutating and reviewed", () => {
+  const { needsReview, mutates } = require("../app/controls/guard");
+  for (const step of [
+    { action: "middle_click", x: 10, y: 20 },
+    { action: "drag", x: 10, y: 20, x2: 30, y2: 40 },
+    { action: "hold", text: "shift" },
+    { action: "release", text: "shift" },
+  ]) {
+    assert.equal(mutates(step), true);
+    assert.equal(needsReview(step), true);
+  }
+});

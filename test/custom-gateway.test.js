@@ -108,7 +108,12 @@ test("a custom environment key only works with its matching API root", () => {
   assert.equal(key(config, env), "only-for-team");
   assert.equal(credentials(config, env).custom.env, "OPENSKY_CUSTOM_API_KEY");
   assert(!JSON.stringify(credentials(config, env)).includes("only-for-team"));
-  assert.throws(() => save(config, { key: "override" }, env), /environment/);
+  const overridden = save(config, { key: "override" }, env);
+  assert.equal(key(overridden, env), "override");
+  assert.equal(
+    key(save(overridden, { key: "", remove: true }, env), env),
+    "only-for-team",
+  );
   for (const baseUrl of [root + "/other", "https://another.example.com/v1"]) {
     const other = save(config, { baseUrl }, env);
     assert.equal(key(other, env), "");

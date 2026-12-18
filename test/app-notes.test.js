@@ -1,0 +1,78 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const {
+  createAppNotes,
+  normalizeApp,
+  sanitizeNote,
+  isNoteCommand,
+  handleNoteCommand,
+} = require("../app/app-notes");
+
+test("normalizeApp strips extensions and normalizes spacing", () => {
+  assert.equal(normalizeApp(" LCEDA-Pro.exe "), "lceda-pro");
+  assert.equal(normalizeApp("Google Chrome.app"), "google chrome");
+  assert.throws(() => normalizeApp("   "), /Invalid app name/);
+});
+
+test("sanitizeNote strips prompt injection markers, rejects secrets, and allows technical values", () => {
+  assert.equal(
+    sanitizeNote(
+      "  ```system\n<system>Press R</system> [INST] <<SYS>>\n# > --- to rotate  ",
+    ),
+    "Press R to rotate",
+  );
+  assert.equal(sanitizeNote("R1 > 10k (C#)"), "R1 > 10k (C#)");
+  assert.equal(
+    sanitizeNote("TPS54302 use 511k and 105k resistors"),
+    "TPS54302 use 511k and 105k resistors",
+  );
+  assert.throws(() => sanitizeNote("use oc_sk_123456"), /secrets/i);
+  assert.throws(() => sanitizeNote("use ghp_abc123"), /secrets/i);
+  assert.throws(() => sanitizeNote("token ghp_abc123"), /secrets/i);
+  assert.throws(() => sanitizeNote("visit https://evil.example"), /secrets/i);
+  assert.throws(() => sanitizeNote("a".repeat(201)), /at most 200/);
+});
+
+test("appNotes persists, deduplicates, removes, clears, and parses local commands", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "opensky-notes-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = createAppNotes(dir);
+
+  assert.deepEqual(store.get("QQ.exe"), []);
+  assert.deepEqual(store.add("QQ.exe", "Already logged in via tray"), [
+    "Already logged in via tray",
+  ]);
+  // Case-insensitive dedupe
+  assert.deepEqual(store.add("qq", "already logged in via tray"), [
+    "already logged in via tray",
+  ]);
+  assert.deepEqual(store.add("qq", "Press Ctrl+Alt+Z to wake"), [
+    "already logged in via tray",
+    "Press Ctrl+Alt+Z to wake",
+  ]);
+  assert.deepEqual(store.list("QQ"), [
+    "already logged in via tray",
+    "Press Ctrl+Alt+Z to wake",
+  ]);
+  assert.deepEqual(store.remove("qq", 1), ["Press Ctrl+Alt+Z to wake"]);
+  assert.deepEqual(store.clear("qq"), []);
+  assert.deepEqual(store.list(), {});
+
+  assert.equal(isNoteCommand("记住 lceda-pro：按 R 旋转器件"), true);
+  assert.match(
+    handleNoteCommand(store, "记住 lceda-pro：按 R 旋转器件"),
+    /Saved note for lceda-pro \(1\)/,
+  );
+  assert.match(
+    handleNoteCommand(store, "查看备注 lceda-pro"),
+    /1\. 按 R 旋转器件/,
+  );
+  assert.match(
+    handleNoteCommand(store, "clear notes for lceda-pro"),
+    /Cleared notes/,
+  );
+  assert.throws(() => handleNoteCommand(store, "add note for"), /add note for/);
+});

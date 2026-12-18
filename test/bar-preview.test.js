@@ -140,6 +140,8 @@ function loadBar(options = {}) {
     buttons: () => get("sheet").children.at(-1).children,
     ui: (name, data) => emit(name, data),
     submit: () => get("command").onsubmit({ preventDefault() {} }),
+    keydown: (key, extra = {}) =>
+      sandbox.document.onkeydown?.({ key, ...extra }),
   };
 }
 
@@ -380,4 +382,32 @@ test("a second press while voice connects opens no extra microphone", async () =
   assert.deepEqual(sent, []);
   await ui("reset");
   assert.equal(stopped, 1);
+});
+
+test("paused mode shows cancel alongside carry on, Esc stops active or paused tasks, and reset clears pause", async () => {
+  const { get, sent, ui, keydown } = loadBar();
+  await ui("busy", true);
+  await ui("status", "Working");
+  keydown("Escape");
+  assert.deepEqual(sent, [["stop"]]);
+
+  sent.length = 0;
+  await ui("busy", false);
+  await ui("end", { kind: "paused", text: "Paused. You took over." });
+  assert.equal(get("carry").hidden, false);
+  assert.equal(get("stop").hidden, false);
+  assert.equal(get("stop").title, "Cancel task");
+
+  keydown("Escape");
+  assert.deepEqual(sent, [["stop"]]);
+
+  await ui("reset");
+  assert.equal(get("carry").hidden, true);
+  assert.equal(get("stop").hidden, true);
+  assert.equal(get("words").hidden, true);
+  assert.equal(get("prompt").hidden, false);
+
+  sent.length = 0;
+  keydown("Escape");
+  assert.deepEqual(sent, [["hide"]]);
 });

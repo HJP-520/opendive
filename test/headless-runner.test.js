@@ -63,6 +63,7 @@ test("0–1000 maps onto the display bounds and clamps the far edge", async () =
 test("the whole batch is checked before any input", async () => {
   for (const bad of [
     { action: "copy_region", x: 1, y: 1, w: 10, h: 10 },
+    { action: "inspect", x: 1, y: 1, w: 10, h: 10 },
     { action: "record", seconds: 3 },
     { action: "press", text: "rm -rf" },
     { action: "explode" },
@@ -459,4 +460,79 @@ test("open uses fixed tables per platform without a shell", async () => {
     /Unsupported app/,
   );
   fs.rmSync(home, { recursive: true });
+});
+
+test("runner executes middle_click, horizontal scroll, drag, hold/release and releases all on failure", async () => {
+  const events = [];
+  let pos = { x: 200, y: 200 };
+  const d = {
+    typing: () => false,
+    move: async (p) => {
+      pos = { ...p };
+      events.push(["move", p.x, p.y]);
+    },
+    click: async (p, b, c) => events.push(["click", p.x, p.y, b, c]),
+    scroll: async (dy, dx) => events.push(["scroll", dy, dx ?? 0]),
+    mouseDown: async (p, b) => events.push(["mouseDown", p.x, p.y, b]),
+    mouseUp: async (p, b) => events.push(["mouseUp", p.x, p.y, b]),
+    keyDown: async (k) => events.push(["keyDown", k]),
+    keyUp: async (k) => events.push(["keyUp", k]),
+    releaseAll: async () => events.push(["releaseAll"]),
+    press: async (k) => events.push(["press", k]),
+    type: async (t) => events.push(["type", t]),
+  };
+  const s = {
+    bounds: async () => bounds,
+    cursor: async () => ({ ...pos }),
+  };
+  await createRunner({
+    driver: d,
+    screen: s,
+    platform: "darwin",
+    delay: async () => {},
+  }).act([
+    { action: "middle_click", x: 500, y: 500, effect: "none" },
+    { action: "scroll", dx: 120, dy: -60, effect: "none" },
+    {
+      action: "drag",
+      x: 100,
+      y: 100,
+      x2: 300,
+      y2: 300,
+      button: "right",
+      effect: "none",
+    },
+    { action: "hold", text: "shift", effect: "none" },
+    { action: "release", text: "shift", effect: "none" },
+  ]);
+  assert(events.some((e) => e[0] === "click" && e[3] === "middle"));
+  assert(events.some((e) => e[0] === "scroll" && e[1] === -60 && e[2] === 120));
+  assert(events.some((e) => e[0] === "mouseDown" && e[3] === "right"));
+  assert(events.some((e) => e[0] === "mouseUp" && e[3] === "right"));
+  assert(events.some((e) => e[0] === "keyDown" && e[1] === "shift"));
+  assert(events.some((e) => e[0] === "keyUp" && e[1] === "shift"));
+  assert.equal(events.at(-1)[0], "releaseAll");
+
+  const cleanupEvents = [];
+  const dFail = {
+    ...d,
+    mouseDown: async () => {
+      cleanupEvents.push("mouseDown");
+      throw Error("blocked");
+    },
+    releaseAll: async () => cleanupEvents.push("releaseAll"),
+  };
+  await assert.rejects(
+    createRunner({
+      driver: dFail,
+      screen: s,
+      platform: "darwin",
+      delay: async () => {},
+    }).act([
+      { action: "hold", text: "ctrl", effect: "none" },
+      { action: "drag", x: 100, y: 100, x2: 200, y2: 200, effect: "none" },
+    ]),
+    /blocked/,
+  );
+  assert.deepEqual(cleanupEvents, ["mouseDown", "releaseAll"]);
 });

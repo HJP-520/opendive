@@ -1,5 +1,5 @@
 const { quickCommand } = require("./languages");
-const { shortcut } = require("./shortcuts");
+const { shortcut, isBrowserApp } = require("./shortcuts");
 const { windowsApps } = require("./windows-apps");
 const folders = ["desktop", "downloads", "documents", "pictures", "videos"];
 const programs = {
@@ -38,6 +38,7 @@ const aliases = {
   "system preferences": "settings",
   "photo booth": "camera",
   "apple music": "music",
+  "tencent qq": "qq",
 };
 // "Chrome", "Google Chrome.app" and "Safari" mean listed programs.
 function appName(text) {
@@ -50,7 +51,7 @@ function appName(text) {
 }
 // Every desktop driver accepts these chords.
 const chordPattern =
-  "(?:(?:primary|ctrl|alt|shift|meta)\\s*\\+\\s*){0,4}(?:[a-z0-9,./=[\\]-]|space|enter|tab|escape|backspace|delete|home|end|left|right|up|down|pageup|pagedown)";
+  "(?:(?:(?:primary|ctrl|alt|shift|meta)\\s*\\+\\s*){0,4}(?:[a-z0-9,./=[\\]-]|f(?:1[0-2]|[1-9])|space|enter|tab|escape|backspace|delete|home|end|left|right|up|down|pageup|pagedown)|meta)";
 const chordOnly = new RegExp("^" + chordPattern + "$", "i");
 // Models and people spell the same keys many ways. Map every alias onto a
 // canonical chord the drivers and chordPattern already accept.
@@ -142,19 +143,53 @@ const chineseCommands = (language = "auto") =>
   ["auto", "zh", "zh-Hans", "zh-Hant"].includes(language);
 const arrows = { 左: "left", 右: "right", 上: "up", 下: "down" };
 
-function local(input, language, platform = process.platform) {
+function isCancelCommand(input, language = "auto") {
+  if (typeof input !== "string" || !input.trim()) return false;
+  const text = spoken(input);
+  if (
+    /^(?:cancel(?: (?:task|request))?|stop(?: (?:task|request))?)$/.test(text)
+  )
+    return true;
+  if (
+    chineseCommands(language) &&
+    /^(?:取消(?:任务|任務)?|停止(?:任务|任務)?|中止(?:任务|任務)?)[。！？.!?]?$/.test(
+      input.trim(),
+    )
+  )
+    return true;
+  return false;
+}
+
+function local(input, language, platform = process.platform, activeApp) {
   const typed = /^type ([\s\S]+)$/i.exec(input.trimStart());
   if (typed && typed[1].trim()) return { action: "type", text: typed[1] };
   const label = /^label ([\s\S]+)$/i.exec(input.trim());
   if (label) return { action: "label", text: label[1], x: 500, y: 400 };
   if (chineseCommands(language)) {
+    const trimmed = input.trim();
     if (
-      /^(?:打开|打開|开启|開啟) *(?:Google +)?Chrome[。！.!]?$/i.test(
-        input.trim(),
-      )
+      /^(?:打开|打開|开启|開啟) *(?:Google +)?Chrome[。！.!]?$/i.test(trimmed)
     )
       return { action: "open", text: "chrome" };
-    const arrow = /^按下?向([左右上下])[键鍵][。！.!]?$/.exec(input.trim());
+    if (
+      platform === "win32" &&
+      /^(?:打开|打開|开启|開啟) *(?:腾讯|騰訊)? *qq[。！.!]?$/i.test(trimmed)
+    )
+      return { action: "open", text: "qq" };
+    if (
+      isBrowserApp(activeApp) &&
+      /^(?:刷新(?:页面|頁面|网页|網頁)?|重新(?:加载|載入))[。！.!]?$/.test(
+        trimmed,
+      )
+    )
+      return { action: "press", text: "primary+r" };
+    if (/^(?:撤销|撤銷)[。！.!]?$/.test(trimmed))
+      return { action: "press", text: "primary+z" };
+    if (/^(?:下一页|下一頁|向下翻页|向下翻頁)[。！.!]?$/.test(trimmed))
+      return { action: "scroll", dy: 850 };
+    if (/^(?:上一页|上一頁|向上翻页|向上翻頁)[。！.!]?$/.test(trimmed))
+      return { action: "scroll", dy: -850 };
+    const arrow = /^按下?向([左右上下])[键鍵][。！.!]?$/.exec(trimmed);
     if (arrow) return { action: "press", text: arrows[arrow[1]] };
   }
   const text = spoken(input);
@@ -172,7 +207,7 @@ function local(input, language, platform = process.platform) {
     )
       return { action: "open", text: name };
   }
-  const step = shortcut(text, platform);
+  const step = shortcut(text, platform, activeApp);
   if (step) return step;
   // Keep punctuation keys (press primary+.) intact and accept key aliases.
   // Normalize and validate each candidate in order: the raw text, then
@@ -202,22 +237,29 @@ class LocalCommands {
   reset() {
     this.previous = null;
   }
-  match(input, language = "auto") {
+  match(input, language = "auto", activeApp) {
     const previous = this.previous;
     this.reset();
-    if (
-      previous &&
-      this.now() - previous.at < 15000 &&
-      (/^(?:a little more|a bit more|scroll a little more)$/.test(
-        spoken(input),
-      ) ||
+    if (previous && this.now() - previous.at < 15000) {
+      const normalized = spoken(input);
+      if (
+        /^(?:a little more|a bit more|scroll a little more)$/.test(
+          normalized,
+        ) ||
         (chineseCommands(language) &&
           /^(?:再滚动一点|再滾動一點|再捲動一點)[。！？.!?]?$/.test(
             input.trim(),
-          )))
-    )
-      return { action: "scroll", dy: previous.direction * 200 };
-    return local(input, language);
+          ))
+      )
+        return { action: "scroll", dy: previous.direction * 200 };
+      if (
+        /^(?:another|one more)(?: full)? page$/.test(normalized) ||
+        (chineseCommands(language) &&
+          /^(?:再来一页|再來一頁)[。！？.!?]?$/.test(input.trim()))
+      )
+        return { action: "scroll", dy: previous.direction * 850 };
+    }
+    return local(input, language, process.platform, activeApp);
   }
   completed(step) {
     if (step.action === "scroll" && step.dy)
@@ -230,6 +272,10 @@ const actions = [
   "click",
   "double_click",
   "right_click",
+  "middle_click",
+  "drag",
+  "hold",
+  "release",
   "scroll",
   "press",
   "type",
@@ -237,9 +283,44 @@ const actions = [
   "box",
   "line",
   "copy_region",
+  "inspect",
   "record",
   "wait",
 ];
+const holdTargets = new Set([
+  "ctrl",
+  "shift",
+  "alt",
+  "meta",
+  "primary",
+  "mouse_left",
+  "mouse_right",
+  "mouse_middle",
+]);
+const holdAliases = {
+  control: "ctrl",
+  ctl: "ctrl",
+  cmd: "primary",
+  command: "primary",
+  win: "meta",
+  windows: "meta",
+  super: "meta",
+  gui: "meta",
+  os: "meta",
+  option: "alt",
+  opt: "alt",
+  mouse: "mouse_left",
+  "mouse left": "mouse_left",
+  "left mouse": "mouse_left",
+  "mouse right": "mouse_right",
+  "right mouse": "mouse_right",
+  "mouse middle": "mouse_middle",
+  "middle mouse": "mouse_middle",
+};
+function normalizeHoldTarget(value) {
+  const key = String(value).toLowerCase().replace(/\s+/g, " ").trim();
+  return Object.hasOwn(holdAliases, key) ? holdAliases[key] : key;
+}
 const { effects } = require("./controls/cost");
 const number = { type: "number", minimum: 0, maximum: 1000 };
 const maxSteps = 8;
@@ -262,13 +343,24 @@ const tool = {
             action: { type: "string", enum: actions },
             x: number,
             y: number,
+            x2: number,
+            y2: number,
             w: number,
             h: number,
+            button: {
+              type: "string",
+              enum: ["left", "right", "middle"],
+              description: "Mouse button for drag (default left).",
+            },
             text: {
               type: "string",
               description:
-                "Literal typing, label, shortcut or app name: " +
+                "Literal typing, label, shortcut, hold/release target (ctrl, shift, alt, meta, primary, mouse_left, mouse_right, mouse_middle, or all for release), or app name: " +
                 appNames.join(", "),
+            },
+            dx: {
+              type: "integer",
+              description: "Horizontal scroll amount. Positive right.",
             },
             dy: {
               type: "integer",
@@ -282,7 +374,7 @@ const tool = {
               type: "string",
               enum: effects,
               description:
-                "What this step itself causes. pay: buys, books or orders. delete: removes anything. send: sends, posts, publishes or shares. move: moves or renames files. run: runs a command. agree: accepts terms, installs or grants access. Otherwise none. Opensky asks the person first.",
+                "What this step itself causes. Use none for ordinary UI clicks, navigation, typing, scrolling, or opening GUI apps. Reserve pay (buys/books/orders), delete (removes anything), send (sends/posts/publishes/shares), move (moves/renames files), run (terminal/shell commands only), agree (accepts terms/installs/grants access) for actions that do those. Opensky asks the person first.",
             },
           },
         },
@@ -297,7 +389,7 @@ function validate(steps) {
     if (!s || !actions.includes(s.action)) throw Error("Unsupported action");
     const { action: a, x, y, w, h } = s;
     if (
-      ["open", "type", "press", "label"].includes(a) &&
+      ["open", "type", "press", "label", "hold", "release"].includes(a) &&
       (typeof s.text !== "string" || !s.text || s.text.length > 5000)
     )
       throw Error("Invalid text");
@@ -308,25 +400,54 @@ function validate(steps) {
     }
     if (a === "press") {
       s.text = normalizeShortcut(s.text);
-      if (!chordOnly.test(s.text)) throw Error("Unsupported shortcut");
+      if (!chordOnly.test(s.text))
+        throw Error("Unsupported shortcut: " + s.text.slice(0, 40));
     }
-    if (a === "scroll" && (!Number.isInteger(s.dy) || Math.abs(s.dy) > 3000))
-      throw Error("Invalid scroll amount");
+    if (a === "hold" || a === "release") {
+      const target = normalizeHoldTarget(s.text);
+      if (!(a === "release" && target === "all") && !holdTargets.has(target))
+        throw Error("Unsupported hold target: " + s.text.slice(0, 40));
+      s.text = target;
+    }
+    if (a === "scroll") {
+      if (s.dx == null && s.dy == null) throw Error("Invalid scroll amount");
+      for (const delta of [s.dx, s.dy]) {
+        if (
+          delta != null &&
+          (!Number.isInteger(delta) || Math.abs(delta) > 3000)
+        )
+          throw Error("Invalid scroll amount");
+      }
+    }
     if (
       a === "record" &&
       (!Number.isInteger(s.seconds) || s.seconds < 1 || s.seconds > 15)
     )
       throw Error("Record 1–15 seconds");
     if (
-      ["move", "label", "line", "box", "copy_region"].includes(a) ||
+      [
+        "move",
+        "drag",
+        "label",
+        "line",
+        "box",
+        "copy_region",
+        "inspect",
+      ].includes(a) ||
       x != null ||
       y != null
     ) {
       if (![x, y].every((n) => Number.isFinite(n) && n >= 0 && n <= 1000))
         throw Error("Invalid position");
     }
+    if (a === "drag") {
+      if (![s.x2, s.y2].every((n) => Number.isFinite(n) && n >= 0 && n <= 1000))
+        throw Error("Invalid position");
+      if (s.button != null && !["left", "right", "middle"].includes(s.button))
+        throw Error("Invalid mouse button");
+    }
     if (
-      ["box", "line", "copy_region"].includes(a) &&
+      ["box", "line", "copy_region", "inspect"].includes(a) &&
       (![w, h].every((n) => Number.isFinite(n) && n > 0) ||
         x + w > 1000 ||
         y + h > 1000)
@@ -339,8 +460,10 @@ module.exports = {
   chineseCommands,
   spoken,
   withoutCommandPrefix,
+  isCancelCommand,
   local,
   normalizeShortcut,
+  normalizeHoldTarget,
   LocalCommands,
   programs,
   folders,

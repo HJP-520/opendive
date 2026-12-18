@@ -1,4 +1,5 @@
 // Bind once. No shell or helper process on the input path.
+const crypto = require("node:crypto");
 const ffi = require("koffi");
 const {
   windowsTyping,
@@ -7,6 +8,11 @@ const {
 } = require("./input-guard");
 const { normalizeShortcut } = require("./commands");
 const mac = process.platform === "darwin";
+// Windows low-level hooks can truncate dwExtraInfo to 32 bits (and 32-bit hooks
+// can sign-extend bit 31), so keep the per-process tag within positive 31 bits.
+const EVENT_TAG = BigInt(
+  crypto.randomBytes(4).readUInt32LE(0) & 0x7fffffff || 0x4f50534b,
+);
 const keys = {
   enter: [36, 13],
   tab: [48, 9],
@@ -42,6 +48,9 @@ const keys = {
 [29, 18, 19, 20, 21, 23, 22, 26, 28, 25].forEach(
   (code, i) => (keys[i] = [code, 48 + i]),
 );
+[122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111].forEach(
+  (code, i) => (keys["f" + (i + 1)] = [code, 112 + i]),
+);
 
 function quartz() {
   const lib = ffi.load(
@@ -76,23 +85,96 @@ function quartz() {
     post(0, e);
     release(e);
   };
+  const buttonKinds = {
+    left: [1, 2, 0],
+    right: [3, 4, 1],
+    middle: [25, 26, 2],
+  };
+  const modMasks = {
+    primary: 1 << 20,
+    meta: 1 << 20,
+    shift: 1 << 17,
+    ctrl: 1 << 18,
+    alt: 1 << 19,
+  };
+  const heldKeys = new Set();
+  const heldButtons = new Set();
+  const heldMask = () => {
+    let m = 0;
+    for (const k of heldKeys) m |= modMasks[k] || 0;
+    return m;
+  };
+  let lastPoint = { x: 0, y: 0 };
   return {
     typing: () => idle(1, 10) < 0.032,
-    move: (p) => emit(mouse(null, 5, p, 0)),
+    move: (p) => {
+      lastPoint = p;
+      if (heldButtons.has("left")) emit(mouse(null, 6, p, 0));
+      else if (heldButtons.has("right")) emit(mouse(null, 7, p, 1));
+      else if (heldButtons.has("middle")) emit(mouse(null, 27, p, 2));
+      else emit(mouse(null, 5, p, 0));
+    },
+    mouseDown(p, button = "left") {
+      lastPoint = p;
+      const [down, , num] = buttonKinds[button] || buttonKinds.left;
+      heldButtons.add(button);
+      emit(mouse(null, down, p, num));
+    },
+    mouseUp(p, button = "left") {
+      lastPoint = p;
+      const [, up, num] = buttonKinds[button] || buttonKinds.left;
+      heldButtons.delete(button);
+      emit(mouse(null, up, p, num));
+    },
     click(p, button, count) {
-      const right = button === "right";
+      lastPoint = p;
+      const [down, up, num] = buttonKinds[button] || buttonKinds.left;
       for (let i = 1; i <= count; i++)
-        for (const type of right ? [3, 4] : [1, 2]) {
-          const e = mouse(null, type, p, +right);
+        for (const type of [down, up]) {
+          const e = mouse(null, type, p, num);
           field(e, 1, i);
           emit(e);
         }
     },
-    scroll: (dy) => emit(wheel(null, 0, 1, "int", -dy)),
+    scroll: (dy = 0, dx = 0) => {
+      if (dx) emit(wheel(null, 0, 2, "int", -(dy || 0), "int", -dx));
+      else if (dy) emit(wheel(null, 0, 1, "int", -dy));
+    },
     key(code, down, mask) {
       const e = keyboard(null, code, down);
       flags(e, mask);
       emit(e);
+    },
+    keyDown(name) {
+      if (!Object.hasOwn(keys, name)) throw Error("Unsupported key: " + name);
+      heldKeys.add(name);
+      const e = keyboard(null, keys[name][0], true);
+      flags(e, heldMask());
+      emit(e);
+    },
+    keyUp(name) {
+      if (!Object.hasOwn(keys, name)) throw Error("Unsupported key: " + name);
+      heldKeys.delete(name);
+      const e = keyboard(null, keys[name][0], false);
+      flags(e, heldMask());
+      emit(e);
+    },
+    releaseAll() {
+      for (const button of [...heldButtons]) {
+        heldButtons.delete(button);
+        try {
+          const [, up, num] = buttonKinds[button] || buttonKinds.left;
+          emit(mouse(null, up, lastPoint, num));
+        } catch {}
+      }
+      for (const name of [...heldKeys].reverse()) {
+        heldKeys.delete(name);
+        try {
+          const e = keyboard(null, keys[name][0], false);
+          flags(e, heldMask());
+          emit(e);
+        } catch {}
+      }
     },
     type(value) {
       for (const chunk of value.match(/.{1,12}/gsu) || []) {
@@ -109,9 +191,6 @@ function quartz() {
 function windows() {
   const lib = ffi.load("user32.dll");
   const move = lib.func("int SetCursorPos(int, int)");
-  const mouse = lib.func(
-    "void mouse_event(uint32_t, uint32_t, uint32_t, uint32_t, uintptr_t)",
-  );
   const send = lib.func("uint32_t SendInput(uint32_t, const void *, int)");
   const active = lib.func("void *GetForegroundWindow()");
   const focus = lib.func("int SetForegroundWindow(void *)");
@@ -122,14 +201,30 @@ function windows() {
   // Page Up through the arrows and Delete share scan codes with the keypad.
   // Without the extended flag, Num Lock makes Windows release Shift around them.
   const extended = new Set([33, 34, 35, 36, 37, 38, 39, 40, 46]);
+  const mouseFlags = {
+    left: [0x0002, 0x0004],
+    right: [0x0008, 0x0010],
+    middle: [0x0020, 0x0040],
+  };
+  const heldKeys = new Set();
+  const heldButtons = new Set();
   function key(code, down, unicode = false) {
     const b = Buffer.alloc(40);
-    b.writeUInt32LE(1);
+    b.writeUInt32LE(1, 0);
     b.writeUInt16LE(code, unicode ? 10 : 8);
     b.writeUInt32LE(
       (unicode ? 4 : extended.has(code) ? 1 : 0) | (down ? 0 : 2),
       12,
     );
+    b.writeBigUInt64LE(EVENT_TAG, 24);
+    if (!send(1, b, 40)) throw Error("Windows blocked input to this window.");
+  }
+  function mouseInput(flags, data = 0) {
+    const b = Buffer.alloc(40);
+    b.writeUInt32LE(0, 0);
+    b.writeUInt32LE(data >>> 0, 16);
+    b.writeUInt32LE(flags >>> 0, 20);
+    b.writeBigUInt64LE(EVENT_TAG, 32);
     if (!send(1, b, 40)) throw Error("Windows blocked input to this window.");
   }
   return {
@@ -155,15 +250,53 @@ function windows() {
     move: (p) => {
       if (!move(p.x, p.y)) throw Error("Windows could not move the pointer.");
     },
-    click(p, button, count) {
-      const flag = button === "right" ? 8 : 2;
+    mouseDown(_p, button = "left") {
+      const pair = mouseFlags[button] || mouseFlags.left;
+      heldButtons.add(button);
+      mouseInput(pair[0]);
+    },
+    mouseUp(_p, button = "left") {
+      const pair = mouseFlags[button] || mouseFlags.left;
+      heldButtons.delete(button);
+      mouseInput(pair[1]);
+    },
+    click(_p, button = "left", count = 1) {
+      const [downFlag, upFlag] = mouseFlags[button] || mouseFlags.left;
       for (let i = 0; i < count; i++) {
-        mouse(flag, 0, 0, 0, 0);
-        mouse(flag * 2, 0, 0, 0, 0);
+        mouseInput(downFlag);
+        mouseInput(upFlag);
       }
     },
-    scroll: (dy) => mouse(2048, 0, 0, -dy >>> 0, 0),
+    scroll: (dy = 0, dx = 0) => {
+      if (dy) mouseInput(0x0800, -dy >>> 0);
+      if (dx) mouseInput(0x1000, dx >>> 0);
+    },
     key: (code, down) => key(code, down),
+    keyDown(name) {
+      if (!Object.hasOwn(keys, name)) throw Error("Unsupported key: " + name);
+      heldKeys.add(name);
+      key(keys[name][1], true);
+    },
+    keyUp(name) {
+      if (!Object.hasOwn(keys, name)) throw Error("Unsupported key: " + name);
+      heldKeys.delete(name);
+      key(keys[name][1], false);
+    },
+    releaseAll() {
+      for (const button of [...heldButtons]) {
+        heldButtons.delete(button);
+        try {
+          const [, upFlag] = mouseFlags[button] || mouseFlags.left;
+          mouseInput(upFlag);
+        } catch {}
+      }
+      for (const name of [...heldKeys].reverse()) {
+        heldKeys.delete(name);
+        try {
+          key(keys[name][1], false);
+        } catch {}
+      }
+    },
     type(value) {
       for (let i = 0; i < value.length; i++)
         for (const down of [true, false]) key(value.charCodeAt(i), down, true);
@@ -171,6 +304,8 @@ function windows() {
   };
 }
 const driver = mac ? quartz() : windows();
+driver.eventTag = EVENT_TAG;
+driver.eventTagHex = EVENT_TAG.toString(16).padStart(16, "0");
 driver.press = (value) => {
   const chord = normalizeShortcut(value).split("+");
   const modifiers = {
@@ -188,7 +323,7 @@ driver.press = (value) => {
         (i < chord.length - 1 && !Object.hasOwn(modifiers, k)),
     )
   )
-    throw Error("Unsupported shortcut");
+    throw Error("Unsupported shortcut: " + String(value).slice(0, 40));
   let mask = 0;
   const held = [];
   try {

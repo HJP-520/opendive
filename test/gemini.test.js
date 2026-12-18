@@ -792,7 +792,7 @@ test("OpenRouter uses its existing key and Google uses a separate key", () => {
   assert.equal(readKey("gemini", both, storage, {}), g.key);
   assert.equal(
     readKey("gemini", both, storage, { GEMINI_API_KEY: "direct" }),
-    "direct",
+    g.key,
   );
   assert(!JSON.stringify(credentials(both, {})).includes(g.key));
   assert.throws(

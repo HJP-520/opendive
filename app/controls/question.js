@@ -43,6 +43,7 @@ const verbs = {
   click: "Click “{name}”?",
   double_click: "Double-click “{name}”?",
   right_click: "Right-click “{name}”?",
+  middle_click: "Middle-click “{name}”?",
 };
 function question(
   { step, item, kind, app, words = "", hand },
@@ -120,6 +121,15 @@ function question(
     details = effect();
   } else if (action === "press") {
     title = tr("Press {keys}?", { keys: keyNames(step.text, platform) });
+    details = where ? tr("In {app}.", { app: where }) : "";
+  } else if (action === "drag") {
+    title = tr("Drag across the screen?");
+    details = where ? tr("In {app}.", { app: where }) : "";
+  } else if (action === "hold") {
+    title = tr("Hold {target}?", { target: step.text });
+    details = where ? tr("In {app}.", { app: where }) : "";
+  } else if (action === "release") {
+    title = tr("Release {target}?", { target: step.text });
     details = where ? tr("In {app}.", { app: where }) : "";
   } else if (name) {
     title = tr(verbs[action], { name });

@@ -138,7 +138,7 @@ function named(name) {
 const terminals =
   /terminal|iterm|warp|ghostty|kitty|alacritty|wezterm|hyper|tabby|rio\b|^(?:cmd|powershell|pwsh|conhost|wsl|bash|putty|mintty|openconsole)(?:\.exe)?$|vscode|^code(?: - insiders)?(?:\.exe)?$|cursor|todesktop|windsurf|vscodium|zed|jetbrains|idea64|pycharm|webstorm/i;
 const messengers =
-  /mobilesms|whatsapp|telegram|signal|slack|discord|teams|messenger|wechat|xinwechat|line\b|kakao|viber|skype|zoom|lark|feishu|dingtalk/i;
+  /mobilesms|whatsapp|telegram|signal|slack|discord|teams|messenger|wechat|xinwechat|qq|qqex|tim|line\b|kakao|viber|skype|zoom|lark|feishu|dingtalk/i;
 const mail = /apple\.mail|outlook|thunderbird|spark|airmail|olk(?:\.exe)?$/i;
 const files = /apple\.finder|^explorer(?:\.exe)?$/i;
 
@@ -176,6 +176,8 @@ function key(step, app, platform) {
     /^(?:primary|ctrl)\+(?:shift\+)?v$/.test(chord)
   )
     return app ? "run" : "unknown";
+  if (platform === "win32" && (chord === "meta" || chord === "meta+s"))
+    return null;
   return editing.test(chord) || commands.test(chord) ? null : "unknown";
 }
 
@@ -192,6 +194,12 @@ function cost(step, { item, app, platform = process.platform } = {}) {
     else if (!item && step.effect !== "none") found.push("unknown");
   }
   if (action === "press") found.push(key(step, app, platform));
+  if (action === "drag" && step.effect !== "none") found.push("unknown");
+  if (action === "hold") {
+    if (step.effect !== "none") found.push("unknown");
+    else if (step.text === "meta" && platform !== "win32")
+      found.push("unknown");
+  }
   if (action === "type" && /[\r\n]/.test(step.text))
     found.push(submits(step, app));
   return (

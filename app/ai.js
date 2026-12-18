@@ -138,9 +138,46 @@ const services = [
       },
     ],
   },
+  {
+    name: "OpenCode Go",
+    key: /^oc_sk_/,
+    keyPage: "opencode",
+    models: [
+      {
+        connection: "opencode",
+        id: "hy4-flash",
+        name: "Hy4 Flash",
+        detail: terra,
+      },
+      {
+        connection: "opencode",
+        id: "kimi-k3",
+        name: "Kimi K3",
+        detail: "Multimodal Kimi model with 1M context.",
+      },
+      {
+        connection: "opencode",
+        id: "claude-haiku-5-5",
+        name: "Claude Haiku 5.5",
+        detail: "Anthropic’s small, quick model.",
+      },
+      {
+        connection: "opencode",
+        id: "glm-5.3-flash",
+        name: "GLM-5.3-Flash",
+        detail: "Fast multimodal model on OpenCode Go.",
+      },
+    ],
+  },
 ];
 // Services whose whole catalogue can be browsed one level down.
-const browsable = ["openrouter", "vercel", "deepseek", "trustedrouter"];
+const browsable = [
+  "openrouter",
+  "vercel",
+  "deepseek",
+  "trustedrouter",
+  "opencode",
+];
 const chatModels = [
   {
     id: "gpt-6.1-terra",
@@ -165,7 +202,7 @@ function recognize(value) {
   const found = services.find((s) => s.key?.test(key));
   if (found) return { service: found.name };
   if (key.startsWith("sk-") && key.length > 8)
-    return { ask: ["OpenAI", "DeepSeek"] };
+    return { ask: ["OpenAI", "DeepSeek", "OpenCode Go"] };
   return { unknown: key.length > 8 };
 }
 const serviceFor = (connection) =>

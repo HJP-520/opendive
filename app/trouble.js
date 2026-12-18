@@ -9,7 +9,8 @@ const another = { label: "Use another AI", act: "setup:ai" };
 function kind(message, connection) {
   if (/microphone/i.test(message)) return "microphone";
   if (/Accessibility in Settings/.test(message)) return "access";
-  if (/Windows blocked input/.test(message)) return "protected";
+  if (/Windows blocked input|Windows could not move the pointer/.test(message))
+    return "protected";
   if (connection === "chatgpt") {
     if (/Sign in with ChatGPT|Codex CLI|launch Codex/.test(message))
       return "signedOut";
@@ -86,7 +87,7 @@ function trouble(message, { connection, platform, tr, original = message }) {
       title: "{service} didn’t accept your key",
       text: "It may have been deleted or replaced. Paste a new one to carry on.",
       left: dismiss("Not now"),
-      right: { label: "Paste a new key", act: "setup:key" },
+      right: { label: "Paste a new key", act: "settings", page: "key" },
     },
     offline: {
       title: "Can’t reach {service}",

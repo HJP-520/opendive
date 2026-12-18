@@ -1,12 +1,13 @@
 const { parseArgs } = require("node:util");
 const { createInterface } = require("node:readline");
 const { defaults, takeProviderEnvironment } = require("../providers");
-const { LocalCommands } = require("../commands");
+const { LocalCommands, isCancelCommand } = require("../commands");
 const { isWorkflow } = require("../workflows");
 const { numberCommand } = require("../controls/numbers");
 const { languageCode, languageInstructions } = require("../languages");
 const { watchMovement } = require("../input-guard");
-const { needsReview } = require("../controls/guard");
+const { needsReview, mutates } = require("../controls/guard");
+const { acquireActingLock } = require("../acting-lock");
 const { supported } = require("./runner");
 const { bindTarget, keyboard } = require("./target");
 const { terminalApprover, printable } = require("./approve");
@@ -27,6 +28,10 @@ const providers = {
     key: "OPENSKY_CUSTOM_API_KEY",
     Client: () => require("../vercel").CustomGateway,
     options: (env) => ({ baseUrl: env.OPENSKY_CUSTOM_BASE_URL }),
+  },
+  opencode: {
+    env: "OPENCODE_API_KEY",
+    Client: () => require("../opencode").OpenCodeGo,
   },
   ollama: { Client: () => require("../local-vision") },
   chatgpt: { Client: () => require("../codex").Subscription },
@@ -166,6 +171,7 @@ function createSession({
   createScreen = require("./capture").createScreen,
   createRunner = require("./runner").createRunner,
   approve = terminalApprover(),
+  acquireLock = () => ({ release() {} }),
   interval = 100,
   patience = 15000,
 }) {
@@ -288,52 +294,65 @@ function createSession({
     if (!localOnly) shortcuts.reset();
     emit({ type: "action", steps });
     const { signal } = request.controller;
-    // Same review rule as the desktop, applied to the whole batch before any
-    // step runs. Built-in commands skip it there too.
-    if (localOnly) return runner.act(steps, { signal });
-    supported(steps);
-    const review = steps.some((s) => needsReview(s));
-    // Model keys that need no prompt still must reach the window they were
-    // meant for. If focus moves before one, stop there instead of asking.
-    if (!review) {
-      if (!steps.some((s) => keyboard(s.action)))
-        return runner.act(steps, { signal });
-      const target = await bindTarget(steps, screen, { signal, review });
-      return runner.act(target.steps, {
-        signal,
-        verify: target.verify,
-        bounds: target.bounds,
-      });
-    }
-    // A click or open can change where later steps land. Then the rest of
-    // the batch is bound to the new screen and asked about again.
-    for (let rest = steps; ;) {
-      const target = await bindTarget(rest, screen, { signal });
-      await approve(target.steps, signal);
-      await target.ready({
-        patience,
-        interval,
-        onWait: () =>
-          callbacks.status(
-            "Allowed. Waiting until the target is visible and focused again…",
-          ),
-      });
-      try {
+    if (!localOnly) supported(steps);
+    const lock =
+      Array.isArray(steps) &&
+      steps.some((s) => s && typeof s.action === "string" && mutates(s))
+        ? acquireLock()
+        : null;
+    try {
+      // Same review rule as the desktop, applied to the whole batch before any
+      // step runs. Built-in commands skip it there too.
+      if (localOnly) return await runner.act(steps, { signal });
+      const review = steps.some((s) => needsReview(s));
+      // Model keys that need no prompt still must reach the window they were
+      // meant for. If focus moves before one, stop there instead of asking.
+      if (!review) {
+        if (!steps.some((s) => keyboard(s.action)))
+          return await runner.act(steps, { signal });
+        const target = await bindTarget(steps, screen, { signal, review });
         return await runner.act(target.steps, {
           signal,
           verify: target.verify,
           bounds: target.bounds,
         });
-      } catch (e) {
-        if (!e.retarget || signal.aborted) throw e;
-        rest = target.steps.slice(target.steps.indexOf(e.retarget));
-        callbacks.status(
-          "The target changed after a click. Asking about the rest…",
-        );
       }
+      // A click or open can change where later steps land. Then the rest of
+      // the batch is bound to the new screen and asked about again.
+      for (let rest = steps; ;) {
+        const target = await bindTarget(rest, screen, { signal });
+        await approve(target.steps, signal);
+        await target.ready({
+          patience,
+          interval,
+          onWait: () =>
+            callbacks.status(
+              "Allowed. Waiting until the target is visible and focused again…",
+            ),
+        });
+        try {
+          return await runner.act(target.steps, {
+            signal,
+            verify: target.verify,
+            bounds: target.bounds,
+          });
+        } catch (e) {
+          if (!e.retarget || signal.aborted) throw e;
+          rest = target.steps.slice(target.steps.indexOf(e.retarget));
+          callbacks.status(
+            "The target changed after a click. Asking about the rest…",
+          );
+        }
+      }
+    } finally {
+      lock?.release();
     }
   }
   async function start(request, text) {
+    if (isCancelCommand(text, language)) {
+      shortcuts.reset();
+      return settle(request, { ok: true, text: "Cancelled" });
+    }
     // Reserved for the app even when malformed. Workflow inputs can hold
     // private text, so none of this may reach the model.
     if (isWorkflow(text) || numberCommand(text) !== undefined) {
@@ -427,6 +446,7 @@ async function main({
       provider,
       emit,
       slow: options.slow,
+      acquireLock: acquireActingLock,
       ...deps,
       // When stdin is the terminal too, don't let it read the answer.
       async approve(...args) {

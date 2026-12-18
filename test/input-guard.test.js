@@ -208,17 +208,48 @@ test("action drift is relative to the target, including diagonal movement", () =
   }
 });
 
-test("standard tolerates seven pixels of stick drift, sensitive keeps the old thresholds", () => {
+test("standard and sensitive ignore brief bumps and require 1s of continuous movement", () => {
   for (const [mode, limit] of [
     ["standard", 10],
     ["sensitive", 6],
   ]) {
     const moved = watchMovement(mode);
-    for (let i = 0; i <= limit; i++)
+    assert.equal(moved(point(0), 0), false);
+    // Small moves within tolerance do not start the takeover timer.
+    for (let i = 1; i <= limit; i++)
       assert.equal(moved(point(i), 45 * i), false);
-    assert.equal(moved(point(limit + 1), 45 * (limit + 1)), true);
-    assert.equal(watchMovement(mode)(point(300), 0), false);
+    // Exceeding tolerance starts the streak, which resets if the pointer pauses >250ms.
+    assert.equal(moved(point(limit + 20), 600), false);
+    assert.equal(moved(point(limit + 20), 800), false);
+    assert.equal(moved(point(limit + 20), 900), false);
+    // Continuous movement for >=1000ms triggers takeover.
+    let x = limit + 40;
+    assert.equal(moved(point(x), 1000), false);
+    for (let t = 1045; t < 2000; t += 45) {
+      x += 5;
+      assert.equal(moved(point(x), t), false);
+    }
+    assert.equal(moved(point(x + 5), 2000), true);
   }
+});
+
+test("pauses in the middle reset the 1s continuous-movement takeover timer", () => {
+  const moved = watchMovement("standard");
+  moved(point(0), 0);
+  let x = 25;
+  for (let t = 45; t <= 600; t += 45) {
+    x += 5;
+    assert.equal(moved(point(x), t), false);
+  }
+  // Idle for 300ms breaks the streak.
+  assert.equal(moved(point(x), 900), false);
+  // Resuming from x requires a fresh 1000ms continuous streak.
+  assert.equal(moved(point(x + 20), 945), false);
+  for (let t = 990; t <= 1900; t += 45) {
+    x += 5;
+    assert.equal(moved(point(x + 20), t), false);
+  }
+  assert.equal(moved(point(x + 25), 1945), true);
 });
 
 test("Controller tolerates slow drift while waiting but stops at the outer limit", () => {
@@ -227,21 +258,20 @@ test("Controller tolerates slow drift while waiting but stops at the outer limit
   assert.equal(moved(point(65), 45 * 65), true);
 });
 
-test("Controller still catches deliberate jumps and sustained movement", () => {
+test("Controller ignores brief jumps and catches 1s continuous movement", () => {
   const jump = watchMovement("controller");
   jump(point(0), 0);
-  assert.equal(jump(point(17), 10000), true);
+  assert.equal(jump(point(17), 10000), false);
+  assert.equal(jump(point(17), 10300), false);
 
   const sustained = watchMovement("controller");
   sustained(point(0), 0);
-  assert.equal(sustained(point(8), 45), false);
-  assert.equal(sustained(point(16), 90), false);
-  assert.equal(sustained(point(24), 135), true);
-
-  const stalled = watchMovement("controller");
-  stalled(point(0), 0);
-  assert.equal(stalled(point(16), 10000), false);
-  assert.equal(stalled(point(20), 10045), true);
+  let y = 25;
+  for (let t = 45; t < 1045; t += 45) {
+    y += 5;
+    assert.equal(sustained(point(y), t), false);
+  }
+  assert.equal(sustained(point(y + 5), 1045), true);
 });
 
 test("Windows realigns tolerated drift in physical coordinates and fails closed on a miss", () => {

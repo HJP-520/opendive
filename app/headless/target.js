@@ -3,8 +3,8 @@
 // screen when the prompt appeared, and only runs once that is back.
 const { setTimeout: sleep } = require("node:timers/promises");
 
-const pointer = (a) => a.includes("click") || a === "scroll";
-const keyboard = (a) => a === "type" || a === "press";
+const pointer = (a) => a.includes("click") || a === "scroll" || a === "drag";
+const keyboard = (a) => a === "type" || a === "press" || a === "hold";
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const changed = () => Error("Paused · The target changed. Ask again.");
 const cancelled = (signal) => {

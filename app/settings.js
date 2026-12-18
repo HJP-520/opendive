@@ -105,9 +105,27 @@ function aiStatus() {
     return tr("On {computer}", { computer: here() });
   const saved = prefs.credentials[id];
   if (id === "custom") return prefs.customBaseUrl;
+  return saved?.saved
+    ? tr("Key saved on {computer}", { computer: here() })
+    : saved?.env
+      ? tr("Key from {variable}", { variable: saved.env })
+      : tr("Not set up yet");
+}
+const hasKeySetting = (id) =>
+  !["chatgpt", "here", "ollama", "studio", "minicpm"].includes(id);
+function keyStatusText() {
+  const saved = prefs.credentials[prefs.provider];
+  if (saved?.saved) {
+    return saved.env
+      ? tr("Saved on {computer}. Overrides {variable}.", {
+          computer: here(),
+          variable: saved.env,
+        })
+      : tr("Key saved on {computer}", { computer: here() });
+  }
   return saved?.env
     ? tr("Key from {variable}", { variable: saved.env })
-    : tr("Key saved on {computer}", { computer: here() });
+    : tr("Not set up yet");
 }
 // Where the sound goes. Only ChatGPT works both ways without a live
 // conversation, so only there it's a choice.
@@ -228,6 +246,8 @@ const pages = {
         prefs.configured ? aiStatus() : tr("Not set up yet"),
         { value: tr("Switch") },
       ),
+      hasKeySetting(prefs.provider) &&
+        section("key", tr("API key"), keyStatusText()),
       list.length > 0 && h(".lab", null, tr("Model")),
       list.length > 0 &&
         choices(
@@ -327,7 +347,7 @@ const pages = {
       opens(
         tr("API key"),
         tr("OpenAI, Google, OpenRouter, Vercel and more"),
-        setup("key"),
+        () => go("key"),
       ),
       opens(
         tr("Your own server"),
@@ -335,6 +355,211 @@ const pages = {
         setup("server"),
       ),
       tip(tr("Your current AI stays connected until the new one works.")),
+    ];
+  },
+  key() {
+    let service, choice;
+    const saved = prefs.credentials[prefs.provider];
+    const current = serviceFor(prefs.provider);
+    const field = h("input.field", {
+      type: "text",
+      "aria-label": tr("API key"),
+      placeholder: tr("Paste a key"),
+      autocomplete: "off",
+      spellcheck: "false",
+    });
+    const tag = h("span.tag");
+    const note = h("div");
+    const below = h("div");
+    const saveBtn = btn(
+      "pri",
+      tr("Save"),
+      async () => {
+        if (!choice) return;
+        saveBtn.disabled = true;
+        saveBtn.textContent = tr("Checking…");
+        try {
+          applyPrefs(
+            await sky.invoke("connect", {
+              connection: choice.connection,
+              model: choice.id,
+              key: field.value.trim(),
+            }),
+          );
+          field.value = "";
+          go("ai");
+        } catch (error) {
+          tag.replaceChildren(h("i.st.no"), tr("Not accepted"));
+          note.replaceChildren(
+            h("p.tip.warn", { role: "alert" }, tr(reason(error))),
+          );
+          saveBtn.textContent = tr("Try again");
+          saveBtn.disabled = false;
+        }
+      },
+      { disabled: true },
+    );
+    const privacy = () => {
+      if (!service && saved?.env && !saved?.saved) {
+        note.replaceChildren(
+          tip(
+            tr("Using {variable} until you save a key here.", {
+              variable: saved.env,
+            }),
+          ),
+        );
+        return;
+      }
+      if (!service && saved?.saved && saved?.env) {
+        note.replaceChildren(
+          safe(
+            tr("Saved on {computer}. Overrides {variable}.", {
+              computer: here(),
+              variable: saved.env,
+            }),
+          ),
+        );
+        return;
+      }
+      note.replaceChildren(
+        safe(
+          service?.name === "Google"
+            ? tr(
+                "Encrypted on {computer}. Only ever sent to Google. On its free plan, Google may use what you send to improve its products.",
+                { computer: here() },
+              )
+            : service
+              ? tr(
+                  "Encrypted on {computer}. Only ever sent to {service}, never to Opensky.",
+                  { computer: here(), service: service.name },
+                )
+              : tr(
+                  "Encrypted on {computer}. Only ever sent to the service it belongs to.",
+                  { computer: here() },
+                ),
+        ),
+      );
+    };
+    const pick = (found) => {
+      service = found;
+      tag.replaceChildren(h("i.st.ok"), service.name);
+      privacy();
+      choice =
+        service.models.find(
+          (m) => m.connection === prefs.provider && m.id === prefs.model,
+        ) || service.models[0];
+      saveBtn.disabled = false;
+    };
+    const read = () => {
+      const value = field.value.trim();
+      field.type = value ? "password" : "text";
+      service = choice = null;
+      tag.replaceChildren();
+      below.replaceChildren();
+      saveBtn.disabled = true;
+      saveBtn.textContent = tr("Save");
+      privacy();
+      if (!value) {
+        below.replaceChildren(
+          h(
+            ".from",
+            null,
+            tr("Works with keys from these. Choose one to get a key."),
+            h(
+              ".chips",
+              null,
+              ...services.map((s) =>
+                h(
+                  "button",
+                  {
+                    onclick: () => sky.invoke("getKey", s.keyPage).catch(fail),
+                  },
+                  s.name,
+                ),
+              ),
+            ),
+          ),
+        );
+        return;
+      }
+      const known = recognize(value);
+      if (known.service) {
+        return pick(services.find((s) => s.name === known.service));
+      }
+      if (known.ask) {
+        if (current && known.ask.includes(current.name)) pick(current);
+        below.replaceChildren(
+          h(
+            ".from",
+            null,
+            tr("A few services use keys like this. Which one is yours from?"),
+            h(
+              ".chips",
+              null,
+              ...known.ask.map((name) =>
+                h(
+                  "button",
+                  {
+                    onclick: () => pick(services.find((s) => s.name === name)),
+                  },
+                  name,
+                ),
+              ),
+            ),
+          ),
+        );
+        return;
+      }
+      if (prefs.provider === "custom") {
+        service = { name: tr(serviceName("custom")) };
+        choice = { connection: "custom", id: prefs.model };
+        tag.replaceChildren(h("i.st.ok"), service.name);
+        privacy();
+        saveBtn.disabled = false;
+        return;
+      }
+      below.replaceChildren(
+        h(
+          ".from",
+          null,
+          known.unknown
+            ? tr("Opensky doesn’t recognize this key. It works with keys from")
+            : tr("Works with keys from these. Choose one to get a key."),
+          h(
+            ".chips",
+            null,
+            ...services.map((s) =>
+              h(
+                "button",
+                { onclick: () => sky.invoke("getKey", s.keyPage).catch(fail) },
+                s.name,
+              ),
+            ),
+          ),
+        ),
+      );
+    };
+    field.oninput = read;
+    field.onkeydown = (event) => {
+      if (event.key === "Enter" && !saveBtn.disabled) saveBtn.click();
+    };
+    read();
+    return [
+      h(".keyw", null, field, tag),
+      note,
+      two(
+        saved?.saved &&
+          btn(
+            "sec",
+            tr("Remove"),
+            quietly(async () => {
+              applyPrefs(await sky.invoke("forgetKey"));
+              go("ai");
+            }),
+          ),
+        saveBtn,
+      ),
+      below,
     ];
   },
   voice() {
@@ -602,6 +827,7 @@ const titles = {
   ai: ["Your AI", "main"],
   models: ["More models", "ai"],
   switch: ["Switch AI", "ai"],
+  key: ["API key", "ai"],
   voice: ["Voice", "main"],
   language: ["Language", "voice"],
   ask: ["Ask before", "main"],
@@ -741,9 +967,9 @@ function go(next) {
   settings.scrollTop = opener ? (positions.get(next) ?? 0) : 0;
   refresh();
   if (opener) return opener.focus();
-  // Start at the search field or the title, so Tab reaches the controls next.
+  // Start at the search field, key field, or the title, so Tab reaches the controls next.
   if (next !== "main")
-    settings.querySelector("input.find, [role=heading]").focus();
+    settings.querySelector("input.find, input.field, [role=heading]").focus();
 }
 function openSettings(next = "main") {
   if (prefs?.wayland) return;
@@ -777,7 +1003,7 @@ function applyPrefs(next) {
   if (
     !page ||
     recording ||
-    ["instructions", "models", "language"].includes(page)
+    ["instructions", "models", "language", "key"].includes(page)
   )
     return;
   const top = $("settings").scrollTop;

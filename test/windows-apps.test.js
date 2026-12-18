@@ -17,6 +17,7 @@ test("only Windows advertises and accepts these installed apps", () => {
     ["Microsoft Teams", "teams"],
     ["VS Code", "vscode"],
     ["Visual Studio Code", "vscode"],
+    ["Tencent QQ", "qq"],
   ]) {
     const input = "Open up my " + label + " app";
     const step = { action: "open", text: name };
@@ -85,6 +86,7 @@ test("Edge, Office and VS Code use fixed executable paths with no arguments", as
     ],
     ["excel", "C:\\Program Files (x86)\\Microsoft Office\\Office16\\EXCEL.EXE"],
     ["vscode", "D:\\Profile\\Programs\\Microsoft VS Code\\Code.exe"],
+    ["qq", "C:\\Program Files\\Tencent\\QQNT\\QQ.exe"],
   ])
     await openWindowsApp(name, {
       env,

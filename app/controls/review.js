@@ -31,26 +31,35 @@ function region(frame, step, marker) {
   }
   return image.crop({ x, y, width: w, height: h });
 }
-function patchMatches(old, current, step) {
+function patchMatches(old, current, step, { strict = false } = {}) {
   if (!old || !current) return false;
   if (old === current) return !nativeImage.createFromDataURL(old).isEmpty();
   const a = region(old, step),
     b = region(current, step);
   const size = a.getSize(),
     other = b.getSize();
+  if (!size.width || !size.height) return false;
   if (size.width !== other.width || size.height !== other.height) return false;
+  // Typing and key chords already lock the active window/handle via OS checks;
+  // full-screen pixel diffs break on live wallpapers (e.g. Wallpaper Engine).
+  if (!strict && !step.action.includes("click")) return true;
   const first = a.toBitmap(),
     second = b.toBitmap();
   if (!first.length || first.length !== second.length) return false;
-  // Ignore small JPEG fluctuations and a blinking caret, not a new button.
+  // Strict mode checks post-action feedback (0.3% / 84 diff); non-strict before/recheck
+  // tolerates Acrylic shimmer and cursor blink over live wallpapers (2.5% / 100 diff).
   let different = 0;
-  const limit = Math.min(320, Math.ceil((first.length / 4) * 0.003));
+  const pixels = first.length / 4;
+  const limit = strict
+    ? Math.min(320, Math.ceil(pixels * 0.003))
+    : Math.ceil(pixels * 0.025);
+  const channelThreshold = strict ? 84 : 100;
   for (let i = 0; i < first.length; i += 4) {
     if (
       Math.abs(first[i] - second[i]) +
         Math.abs(first[i + 1] - second[i + 1]) +
         Math.abs(first[i + 2] - second[i + 2]) >
-        84 &&
+        channelThreshold &&
       ++different > limit
     )
       return false;
@@ -193,16 +202,17 @@ function approve(
         });
       // Start after the question is on screen. Only a whole “Allow” counts,
       // and paying, deleting and running commands can’t be allowed this way.
-      voice = listen?.({
-        words: { yes: words.yes, no: words.no },
-        answer: (yes) => {
-          if (pending !== panel) return;
-          if (!yes) finish(false, "no");
-          else if (words.spoken && read) finish(true, "allow");
-        },
-        level: (value) =>
-          panel.isDestroyed() || panel.webContents.send("level", value),
-      });
+      if (typeof listen === "function")
+        voice = listen({
+          words: { yes: words.yes, no: words.no },
+          answer: (yes) => {
+            if (pending !== panel) return;
+            if (!yes) finish(false, "no");
+            else if (words.spoken && read) finish(true, "allow");
+          },
+          level: (value) =>
+            panel.isDestroyed() || panel.webContents.send("level", value),
+        });
     };
     const finish = (answer = false, why = "gone") => {
       if (pending !== panel) return;

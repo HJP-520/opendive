@@ -296,3 +296,102 @@ test("Windows cannot proceed after cancellation during an async check", async ()
   assert.equal(await result, false);
   assert.equal(child.lines.length, 1);
 });
+
+test("Windows accepts field, combobox, and listitem controls while rejecting edit", async () => {
+  const child = bridge();
+  const field = {
+    ...control,
+    id: "c".repeat(64),
+    role: "field",
+    name: "Search",
+  };
+  const combo = {
+    ...control,
+    id: "d".repeat(64),
+    role: "combobox",
+    name: "Country",
+  };
+  const itemRow = {
+    ...control,
+    id: "e".repeat(64),
+    role: "listitem",
+    name: "Tao",
+  };
+  const pending = child.adapter.snapshot();
+  child.send({
+    window,
+    controls: [
+      field,
+      combo,
+      itemRow,
+      { ...control, id: "f".repeat(64), role: "edit", name: "Bad" },
+    ],
+  });
+  child.close();
+  assert.deepEqual(await pending, {
+    window,
+    controls: [field, combo, itemRow],
+  });
+});
+
+test("persistent Windows worker reuses one helper process and respawns after timeout", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const children = [];
+  const adapter = createAdapter(
+    () => {
+      const child = new EventEmitter();
+      child.exitCode = null;
+      child.stdin = new PassThrough();
+      child.stdout = new PassThrough();
+      child.lines = [];
+      child.stdin.on("data", (chunk) =>
+        child.lines.push(chunk.toString().trim()),
+      );
+      child.kill = () => {
+        child.killed = true;
+        child.exitCode = 1;
+        child.emit("close", 1);
+      };
+      child.send = (value) =>
+        child.stdout.write(JSON.stringify(value) + "\r\n");
+      children.push(child);
+      return child;
+    },
+    { persistent: true },
+  );
+
+  // First snapshot + matching share the same spawned worker.
+  const snap1 = adapter.snapshot();
+  await new Promise(setImmediate);
+  assert.equal(children.length, 1);
+  children[0].send(snapshot);
+  assert.deepEqual(await snap1, snapshot);
+
+  const match1 = adapter.matches(target);
+  await new Promise(setImmediate);
+  assert.equal(children.length, 1);
+  children[0].send(snapshot);
+  assert.equal(await match1, true);
+
+  // An inactive foreground returns null without killing the persistent worker.
+  const snap2 = adapter.snapshot();
+  await new Promise(setImmediate);
+  assert.equal(children.length, 1);
+  children[0].send(null);
+  assert.equal(await snap2, null);
+
+  // Timeout kills the hung worker, and a subsequent call respawns cleanly.
+  const hung = adapter.matches(target);
+  await new Promise(setImmediate);
+  t.mock.timers.tick(1999);
+  assert.equal(children[0].killed, true);
+  assert.equal(await hung, false);
+
+  const recovered = adapter.snapshot();
+  await new Promise(setImmediate);
+  assert.equal(children.length, 2);
+  children[1].send(snapshot);
+  assert.deepEqual(await recovered, snapshot);
+  adapter.dispose();
+  assert.equal(children[1].killed, true);
+});

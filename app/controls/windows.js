@@ -19,7 +19,7 @@ $references = foreach ($lib in 'WindowsBase', 'UIAutomationTypes', 'UIAutomation
   $file
 }
 Import-Module -Name ([IO.Path]::Combine($PSHOME, 'Modules', 'Microsoft.PowerShell.Utility', 'Microsoft.PowerShell.Utility.psd1'))
-Add-Type -ReferencedAssemblies $references -TypeDefinition @'
+$uiaSource = @'
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -58,7 +58,7 @@ public sealed class ActiveWindow {
   readonly CacheRequest cache = new CacheRequest();
   readonly TreeWalker walker = TreeWalker.ControlViewWalker;
   readonly Stopwatch timer = Stopwatch.StartNew();
-  int remaining = 512;
+  int remaining = 320;
   AutomationElement target;
 
   static string Identity(AutomationElement element, string prefix) {
@@ -102,7 +102,7 @@ public sealed class ActiveWindow {
     var info = element.Cached;
     var type = info.ControlType;
     return info.ProcessId > 0 && info.ProcessId != self && info.IsEnabled && !info.IsPassword && !info.IsOffscreen &&
-      type != ControlType.Edit && type != ControlType.ComboBox && type != ControlType.Spinner &&
+      type != ControlType.Spinner &&
       type != ControlType.Window;
   }
 
@@ -113,6 +113,9 @@ public sealed class ActiveWindow {
     if (type == ControlType.TabItem) return "tab";
     if (type == ControlType.RadioButton) return "radio";
     if (type == ControlType.MenuItem) return "menuitem";
+    if (type == ControlType.Edit) return "field";
+    if (type == ControlType.ComboBox) return "combobox";
+    if (type == ControlType.ListItem || type == ControlType.TreeItem) return "listitem";
     return null;
   }
 
@@ -150,7 +153,7 @@ public sealed class ActiveWindow {
   }
 
   bool Done() {
-    return remaining <= 0 || timer.ElapsedMilliseconds >= 600 || controls.Count >= 96;
+    return remaining <= 0 || timer.ElapsedMilliseconds >= 300 || controls.Count >= 96;
   }
 
   public void Walk() { Visit(root, 0); }
@@ -203,20 +206,63 @@ public sealed class ActiveWindow {
   }
 }
 '@
-$line = [Console]::ReadLine()
-if ($null -eq $line) { exit 0 }
-$request = ConvertFrom-Json -InputObject $line
-$view = [ActiveWindow]::new($request.self)
-if ($request.window) {
-  if ($request.window -cne $view.window) { exit 1 }
-  $view.Probe($request.x, $request.y)
-} else {
-  $view.Walk()
+$loaded = $false
+if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+  try {
+    $cacheDir = [IO.Path]::Combine($env:LOCALAPPDATA, 'Opensky', 'cache')
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+      $hashBytes = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($uiaSource))
+      $hash = [BitConverter]::ToString($hashBytes).Replace('-', '').ToLowerInvariant().Substring(0, 16)
+    } finally {
+      $sha.Dispose()
+    }
+    $dll = [IO.Path]::Combine($cacheDir, "opensky-uia-$hash.dll")
+    if (-not (Test-Path -LiteralPath $dll)) {
+      [void][IO.Directory]::CreateDirectory($cacheDir)
+      $tmp = [IO.Path]::Combine($cacheDir, "opensky-uia-$hash-$([Guid]::NewGuid().ToString('N')).dll")
+      Add-Type -OutputAssembly $tmp -ReferencedAssemblies $references -TypeDefinition $uiaSource
+      try {
+        [IO.File]::Move($tmp, $dll)
+      } catch {
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+      }
+    }
+    if (Test-Path -LiteralPath $dll) {
+      [void][Reflection.Assembly]::LoadFrom($dll)
+      $loaded = $null -ne ('ActiveWindow' -as [type])
+    }
+  } catch {
+    $loaded = $false
+  }
 }
-if (!$view.Active()) { exit 1 }
-$writer.WriteLine((ConvertTo-Json -InputObject $view -Depth 4 -Compress))
-if ($request.press -and [Console]::ReadLine() -ceq 'invoke') {
-  $writer.WriteLine($view.Press().ToString().ToLowerInvariant())
+if (-not $loaded) {
+  Add-Type -ReferencedAssemblies $references -TypeDefinition $uiaSource
+}
+while ($true) {
+  $line = [Console]::ReadLine()
+  if ($null -eq $line) { exit 0 }
+  $request = ConvertFrom-Json -InputObject $line
+  try {
+    $view = [ActiveWindow]::new($request.self)
+    $ok = $true
+    if ($request.window) {
+      if ($request.window -cne $view.window) { $ok = $false }
+      else { $view.Probe($request.x, $request.y) }
+    } else {
+      $view.Walk()
+    }
+    if (-not $ok -or -not $view.Active()) {
+      $writer.WriteLine('null')
+      continue
+    }
+    $writer.WriteLine((ConvertTo-Json -InputObject $view -Depth 4 -Compress))
+    if ($request.press -and [Console]::ReadLine() -ceq 'invoke') {
+      $writer.WriteLine($view.Press().ToString().ToLowerInvariant())
+    }
+  } catch {
+    $writer.WriteLine('null')
+  }
 }
 `;
 
@@ -228,6 +274,9 @@ const roles = new Set([
   "radio",
   "menuitem",
   "switch",
+  "field",
+  "combobox",
+  "listitem",
 ]);
 const token = (value) =>
   typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
@@ -306,25 +355,188 @@ function openHelper(start) {
   );
 }
 
-function createAdapter(start = process.platform === "win32" && spawn) {
-  function run(method, options) {
+function createAdapter(
+  start = process.platform === "win32" && spawn,
+  { persistent = Boolean(start && start === spawn) } = {},
+) {
+  let worker = null,
+    workerBuffer = "",
+    pending = null,
+    idleTimer = null,
+    workerQueue = Promise.resolve();
+
+  function prepareRequest(method, options) {
     const { window, control, signal, check } = options ?? {};
     const reading = method === "snapshot",
       press = method === "press";
     const failure = reading ? null : false;
-    if (!start || signal?.aborted) return Promise.resolve(failure);
+    if (!start || signal?.aborted) return { ok: false, failure };
     const request = { self: process.pid };
     let expected;
     if (!reading) {
       expected = item(control);
       if (!token(window) || !expected || (press && expected.role !== "button"))
-        return Promise.resolve(false);
+        return { ok: false, failure };
       request.window = window;
       request.x = Math.floor(expected.x + expected.width / 2);
       request.y = Math.floor(expected.y + expected.height / 2);
       request.press = press;
     }
+    return {
+      ok: true,
+      reading,
+      press,
+      failure,
+      request,
+      expected,
+      window,
+      signal,
+      check,
+    };
+  }
 
+  function workerActivity(child, active) {
+    const fn = active ? "ref" : "unref";
+    child?.[fn]?.();
+    child?.stdin?.[fn]?.();
+    child?.stdout?.[fn]?.();
+  }
+
+  function dropWorker(kill = true) {
+    clearTimeout(idleTimer);
+    idleTimer = null;
+    const child = worker;
+    worker = null;
+    workerBuffer = "";
+    if (kill && child && child.exitCode === null) child.kill();
+  }
+
+  function ensureWorker() {
+    if (worker && worker.exitCode === null && !worker.killed) return worker;
+    workerBuffer = "";
+    const child = openHelper(start);
+    worker = child;
+    const abortWorker = () => {
+      const current = pending;
+      if (worker === child) dropWorker(false);
+      current?.fail();
+    };
+    child.once("error", abortWorker);
+    child.stdin.once("error", abortWorker);
+    child.stdout.once("error", abortWorker);
+    child.once("close", abortWorker);
+    child.stdout.setEncoding("utf8").on("data", (chunk) => {
+      if (worker !== child || !pending) {
+        if (worker === child) dropWorker(true);
+        return;
+      }
+      workerBuffer += chunk;
+      if (workerBuffer.length > 96 * 1024) return pending.fail(true);
+      let nl;
+      while (
+        worker === child &&
+        pending &&
+        (nl = workerBuffer.indexOf("\n")) !== -1
+      ) {
+        const line = workerBuffer.slice(0, nl);
+        workerBuffer = workerBuffer.slice(nl + 1);
+        pending.onLine(line);
+      }
+    });
+    return child;
+  }
+
+  function runPersistent(spec) {
+    const {
+      reading,
+      press,
+      failure,
+      request,
+      expected,
+      window,
+      signal,
+      check,
+    } = spec;
+    const timeout = 1850;
+    const job = () =>
+      new Promise((resolve) => {
+        if (signal?.aborted) return resolve(failure);
+        clearTimeout(idleTimer);
+        idleTimer = null;
+        let child,
+          checking = false,
+          confirmed = false,
+          done = false;
+        const deadline = performance.now() + timeout;
+        const finish = (value, keepAlive = true) => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          signal?.removeEventListener("abort", cancel);
+          if (pending?.finish === finish) pending = null;
+          if (!keepAlive) {
+            dropWorker(true);
+          } else if (worker === child && worker.exitCode === null) {
+            workerActivity(child, false);
+            idleTimer = setTimeout(() => dropWorker(true), 60_000);
+            idleTimer.unref?.();
+          }
+          resolve(value);
+        };
+        const cancel = () => finish(failure, false);
+        const timer = setTimeout(cancel, timeout);
+        try {
+          child = ensureWorker();
+          workerActivity(child, true);
+          pending = {
+            finish,
+            fail: (kill = false) => finish(failure, !kill && false),
+            onLine: async (raw) => {
+              if (done || checking) return;
+              try {
+                const reply = JSON.parse(raw);
+                if (reading) return finish(snapshotData(reply));
+                if (confirmed) return finish(reply === true);
+                if (signal?.aborted || !sameTarget(reply, window, expected))
+                  return finish(false, !(press && reply !== null));
+                if (!press) return finish(true);
+                if (check) {
+                  checking = true;
+                  const allowed = await check().catch(() => false);
+                  checking = false;
+                  if (allowed === false) return cancel();
+                }
+                if (done || signal?.aborted || performance.now() >= deadline)
+                  return cancel();
+                confirmed = true;
+                child.stdin.write("invoke\n");
+              } catch {
+                cancel();
+              }
+            },
+          };
+          signal?.addEventListener("abort", cancel, { once: true });
+          child.stdin.write(JSON.stringify(request) + "\n");
+        } catch {
+          cancel();
+        }
+      });
+    const runTask = workerQueue.catch(() => {}).then(job);
+    workerQueue = runTask;
+    return runTask;
+  }
+
+  function runSingle(spec) {
+    const {
+      reading,
+      press,
+      failure,
+      request,
+      expected,
+      window,
+      signal,
+      check,
+    } = spec;
     return new Promise((resolve) => {
       let child,
         buffer = "",
@@ -394,10 +606,17 @@ function createAdapter(start = process.platform === "win32" && spawn) {
       }
     });
   }
+
+  function run(method, options) {
+    const spec = prepareRequest(method, options);
+    if (!spec.ok) return Promise.resolve(spec.failure);
+    return persistent ? runPersistent(spec) : runSingle(spec);
+  }
   return {
     snapshot: (options) => run("snapshot", options),
     matches: (options) => run("matches", options),
     press: (options) => run("press", options),
+    dispose: () => dropWorker(true),
   };
 }
 

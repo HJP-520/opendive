@@ -241,22 +241,23 @@ test("the model server is private to Opensky and never goes online", () => {
 test("every problem names a way forward", () => {
   const ask = (message, connection = "chatgpt") =>
     trouble(message, { connection, platform: "darwin", tr });
-  for (const [message, connection, id, act] of [
+  for (const [message, connection, id, act, page] of [
     ["Check your microphone", "openai", "microphone", "mic"],
     ["Allow Accessibility in Settings", "openai", "access", "setup:access"],
     ["Sign in with ChatGPT", "chatgpt", "signedOut", "setup:chatgpt"],
     ["usage limit reached", "chatgpt", "limit", "setup:ai"],
-    ["Check your OpenAI API key.", "openai", "key", "setup:key"],
+    ["Check your OpenAI API key.", "openai", "key", "settings", "key"],
     ["fetch failed", "openai", "offline", "retry"],
     ["fetch failed", "custom", "server", "retry"],
     ["The local model is still downloading.", "here", "missing", "setup:local"],
     ["Something else", "openai", "other", "retry"],
   ]) {
-    const page = ask(message, connection);
-    assert.equal(page.id, id, message);
-    assert.equal(page.right.act, act, message);
-    assert.ok(page.left.label && page.title && page.text);
-    assert.doesNotMatch(page.title + page.text, /\{|undefined/);
+    const notice = ask(message, connection);
+    assert.equal(notice.id, id, message);
+    assert.equal(notice.right.act, act, message);
+    if (page) assert.equal(notice.right.page, page, message);
+    assert.ok(notice.left.label && notice.title && notice.text);
+    assert.doesNotMatch(notice.title + notice.text, /\{|undefined/);
   }
   // After “no”, trying again asks the question again. It never just acts.
   assert.equal(unanswered("no", "send", tr).title, "Not sent");

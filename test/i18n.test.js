@@ -134,6 +134,7 @@ test("data that is shown later is translated too", () => {
     "microphone",
     "Allow Accessibility in Settings to control apps.",
     "Windows blocked input",
+    "Windows could not move the pointer.",
     "Sign in with ChatGPT",
     "usage limit",
     "Check your API key.",

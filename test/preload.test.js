@@ -59,9 +59,13 @@ test("the bar cannot impersonate the approval panel or change IPC direction", ()
 
   sky.send("stop");
   sky.invoke("settings");
+  sky.invoke("forgetKey");
+  sky.invoke("getKey", "opencode");
   assert.deepEqual(calls, [
     ["send", "stop"],
     ["invoke", "settings"],
+    ["invoke", "forgetKey"],
+    ["invoke", "getKey", "opencode"],
   ]);
 });
 

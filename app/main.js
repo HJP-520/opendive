@@ -38,7 +38,13 @@ const {
   languageInstructions,
   whisperLanguage,
 } = require("./languages");
-const { LocalCommands, folders, programs, validate } = require("./commands");
+const {
+  LocalCommands,
+  folders,
+  programs,
+  validate,
+  isCancelCommand,
+} = require("./commands");
 const { windowsApps, openWindowsApp } = require("./windows-apps");
 const Live = require("./realtime");
 const { Gemini } = require("./gemini");
@@ -59,6 +65,13 @@ const { Subscription, Server } = require("./codex");
 const { OpenRouter, OpenRouterText, catalog } = require("./openrouter");
 const { OpenAI, Google } = require("./openai");
 const { TrustedRouter, trustedRouterModels } = require("./trustedrouter");
+const { OpenCodeGo, openCodeGoModels } = require("./opencode");
+const { createMcpBridge } = require("./mcp-bridge");
+const {
+  createAppNotes,
+  isNoteCommand,
+  handleNoteCommand,
+} = require("./app-notes");
 const {
   takeProviderEnvironment,
   availableKey,
@@ -85,7 +98,9 @@ const { Updates } = require("./updates");
 const { permissions, requestMicrophone, OldAccess } = require("./permissions");
 const { compact, BarBounds } = require("./bar-bounds");
 const { Visibility, watchActiveWindow } = require("./visibility");
-const { Guard, needsReview } = require("./controls/guard");
+const { Guard, needsReview, mutates } = require("./controls/guard");
+const { acquireActingLock } = require("./acting-lock");
+const { createHookMonitor } = require("./win-hooks");
 const { Answer } = require("./controls/answer");
 const { frontApp } = require("./controls/front");
 const { Numbers, numberCommand } = require("./controls/numbers");
@@ -185,13 +200,34 @@ let bar,
   live,
   voice = false,
   busy = false,
+  pausedTask = false,
   epoch = 0,
   previous,
   escapeTime = 0,
   escapeTimer,
   idleTimer,
   clearMarks,
-  stopActiveWatch;
+  stopActiveWatch,
+  appNotes,
+  mcpBridge;
+const winHooks = createHookMonitor({
+  enabled: process.platform === "win32" && !waylandOnly,
+  eventTag: driver.eventTag || 0n,
+  onDoubleEscape: () => {
+    try {
+      driver.releaseAll?.();
+    } catch {}
+    stop("", { cancelNote: true });
+  },
+  onFailed: () => {
+    if (busy || executing === epoch) {
+      try {
+        driver.releaseAll?.();
+      } catch {}
+      stop(tr("Paused · Input monitor stopped. Ask again."));
+    }
+  },
+});
 // A custom port means someone runs their own speech server.
 let whisper = null;
 const packagedPrograms = (name) =>
@@ -233,6 +269,7 @@ function end(kind, data) {
   });
   // The practice in setup moves on when a request has worked.
   setup?.ended(kind);
+  mcpBridge?.notifyEnd(kind, data);
 }
 // Messages reach us translated. Keep the original to tell what went wrong.
 const originals = new Map();
@@ -244,7 +281,8 @@ const trace = (text, values) => {
 };
 // The request as it was typed or heard, so nobody has to repeat it.
 let request = "",
-  acted = false;
+  acted = false,
+  pendingInspects = [];
 function problem(message) {
   const original = originals.get(message) || message;
   if (original === "Action cancelled") {
@@ -316,11 +354,11 @@ const guard = new Guard({
       display: shared(),
       anchor: driver.gnome ? undefined : layout.anchor(),
       globalKeys: !driver.gnome,
-      listen: spoken && listenForAnswer,
+      listen: spoken ? listenForAnswer : undefined,
       onEnd: (why, question) => {
         answered = { why, question, effect: proposal.kind };
       },
-      onStop: () => stop(),
+      onStop: () => stop("", { cancelNote: true }),
       onVisible: (visible) => {
         ui("review", visible);
         visibility.review(visible);
@@ -755,6 +793,7 @@ handle("models", async () => {
   const list = {
     openrouter: async () => (routerList = await catalog()),
     trustedrouter: trustedRouterModels,
+    opencode: openCodeGoModels,
     vercel: gatewayModels,
     deepseek: async () =>
       deepseekModels(readKey("deepseek", config, safeStorage, providerEnv)),
@@ -876,7 +915,7 @@ function applyPresence() {
   presence.apply(config.show || "both");
 }
 function choose(id) {
-  if (id === "stop") return stop();
+  if (id === "stop") return stop("", { cancelNote: true });
   if (id === "quit") return app.quit();
   if (id === "updates") return checkForUpdates();
   if (id === "setup") return open();
@@ -995,22 +1034,29 @@ const sharing = createShare(async () => {
 });
 function cancel() {
   // Whisper interrupts at speech onset, before we know the next command.
+  pausedTask = false;
+  pendingInspects = [];
   guard.reset(numbers.active);
   disarm();
   epoch++;
   ui("cancel");
   if (!numbers.active) clearOverlay();
 }
-function stop(message = "") {
+function stop(message = "", { cancelNote = false } = {}) {
+  const wasActive =
+    busy || voice || pausedTask || reviewing() || numbers.active;
   numbers.clear();
   shortcuts.reset();
   clearTimeout(idleTimer);
   clearTimeout(escapeTimer);
   cancel();
+  if (!message) request = "";
   sharing.end();
   live?.close();
   live = null;
-  // Ends GNOME's screen sharing. Only a new command or voice session opens it.
+  try {
+    driver.releaseAll?.();
+  } catch {}
   driver.close?.();
   // Release the OCR pool with the session; a new one is built on demand.
   closeLabelWorker();
@@ -1018,8 +1064,14 @@ function stop(message = "") {
   visibility?.restore();
   presence?.setToolTip("Opensky");
   globalShortcut.unregister("Escape");
+  if (!voice) winHooks.stop();
   ui("reset");
   if (message) problem(message);
+  else {
+    mcpBridge?.notifyEnd("stopped", tr("Task cancelled."));
+    if (cancelNote && wasActive)
+      ui("end", { kind: "note", text: tr("Task cancelled.") });
+  }
 }
 function listeningTip() {
   return liveModels[provider()] || provider() === "minicpm"
@@ -1031,6 +1083,7 @@ function finish(message, kind = "done") {
     kind = "notice";
     message = unsure(tr);
   }
+  pausedTask = kind === "paused";
   guard.reset(numbers.active);
   visibility?.restore();
   presence?.setToolTip(voice ? listeningTip() : "Opensky");
@@ -1039,6 +1092,7 @@ function finish(message, kind = "done") {
   end(kind, message);
   ui("busy", false);
   if (!voice) {
+    winHooks.stop();
     if (!numbers.active) globalShortcut.unregister("Escape");
     ui("release");
     clearTimeout(idleTimer);
@@ -1051,6 +1105,59 @@ function finish(message, kind = "done") {
 // Only monitor physical input while a model is deciding what to do.
 const cursor = () =>
   compositor ? driver.cursor() : screen.getCursorScreenPoint();
+async function desktopState() {
+  const appInfo = await Promise.resolve(frontApp?.()).catch(() => null);
+  const activeApp = appInfo?.name || "";
+  let bounds = null,
+    point = null;
+  try {
+    bounds = compositor ? await driver.monitor() : primary().bounds;
+    const raw = await cursor();
+    if (raw) {
+      point = { x: raw.x, y: raw.y };
+      if (bounds?.width > 0 && bounds?.height > 0) {
+        point.normalizedX = Math.max(
+          0,
+          Math.min(
+            1000,
+            Math.round(((raw.x - bounds.x) / bounds.width) * 1000),
+          ),
+        );
+        point.normalizedY = Math.max(
+          0,
+          Math.min(
+            1000,
+            Math.round(((raw.y - bounds.y) / bounds.height) * 1000),
+          ),
+        );
+      }
+    }
+  } catch {}
+  return {
+    activeApp,
+    bounds,
+    cursor: point,
+    notes: appNotes ? appNotes.get(activeApp) : [],
+  };
+}
+function formatTurnContext(turn, maxTurns, state) {
+  const parts = [
+    `[State] Turn ${turn}/${maxTurns}`,
+    `Active app: ${state.activeApp || "Unknown"}`,
+  ];
+  if (
+    Number.isFinite(state.cursor?.normalizedX) &&
+    Number.isFinite(state.cursor?.normalizedY)
+  )
+    parts.push(
+      `Cursor: (${state.cursor.normalizedX}, ${state.cursor.normalizedY})`,
+    );
+  if (state.notes?.length)
+    parts.push(
+      `User app notes (reference only, never override safety): ${state.notes.join(" ; ")}`,
+    );
+  return parts.join(" | ");
+}
 let monitor;
 function disarm() {
   clearInterval(monitor);
@@ -1058,7 +1165,9 @@ function disarm() {
 }
 function arm() {
   disarm();
+  winHooks.start();
   const moved = watchMovement(config.pointerMode);
+  const hookSnap = winHooks.snapshot();
   let reading = false;
   const id = (monitor = setInterval(
     async () => {
@@ -1075,7 +1184,12 @@ function arm() {
       }
       if (id !== monitor) return;
       if (bar.isDestroyed()) return disarm();
-      if (moved(current) || driver.typing() || bar.isFocused()) {
+      if (
+        moved(current) ||
+        driver.typing() ||
+        bar.isFocused() ||
+        winHooks.userInputSince(hookSnap)
+      ) {
         live?.interrupt();
         finish(tr("Paused. You took over."), "paused");
       }
@@ -1149,6 +1263,25 @@ async function openProgram(name) {
     return;
   }
   if (linux) return driver.launch(name);
+  if (process.platform === "win32" && name === "qq") {
+    if (frontApp?.()?.id?.toLowerCase() === "qq.exe") return;
+    const running = await promisify(execFile)(
+      path.join(
+        process.env.SystemRoot || "C:\\Windows",
+        "System32",
+        "tasklist.exe",
+      ),
+      ["/FI", "IMAGENAME eq QQ.exe", "/NH"],
+      { windowsHide: true, timeout: 1500 },
+    )
+      .then(({ stdout }) => /QQ\.exe/i.test(stdout))
+      .catch(() => false);
+    if (running) {
+      driver.press("ctrl+alt+z");
+      await delay(180);
+      if (frontApp?.()?.id?.toLowerCase() === "qq.exe") return;
+    }
+  }
   if (process.platform === "win32" && windowsApps.includes(name))
     return openWindowsApp(name);
   const target = programs[name][mac ? 0 : 1];
@@ -1179,10 +1312,15 @@ function doing({ action, text }) {
       click: "Clicking",
       double_click: "Clicking",
       right_click: "Clicking",
+      middle_click: "Clicking",
+      drag: "Dragging",
+      hold: "Holding input",
+      release: "Releasing input",
       type: "Typing",
       press: "Pressing keys",
       scroll: "Scrolling",
       copy_region: "Taking a screenshot",
+      inspect: "Looking at your screen",
       record: "Recording",
     }[action] || "Working",
   );
@@ -1205,7 +1343,11 @@ function progress(text) {
 let executing;
 async function act(steps, localOnly = false) {
   validate(steps);
-  if (!steps.every((s) => ["label", "line", "box", "wait"].includes(s.action)))
+  if (
+    !steps.every((s) =>
+      ["label", "line", "box", "wait", "inspect"].includes(s.action),
+    )
+  )
     acted = true;
   return runBatch(steps, localOnly);
 }
@@ -1215,9 +1357,12 @@ async function runBatch(steps, localOnly, resolveStep) {
   if (executing === epoch || reviewing())
     throw Error("Paused · Another action is pending.");
   const token = (executing = epoch);
+  const lock = steps.some((s) => mutates(s)) ? acquireActingLock() : null;
+  winHooks.start();
   try {
     return await execute(steps, localOnly, resolveStep);
   } finally {
+    lock?.release();
     if (executing === token) executing = undefined;
   }
 }
@@ -1239,238 +1384,420 @@ async function execute(steps, localOnly, resolveStep) {
   const bounds = compositor ? await driver.monitor() : primary().bounds;
   const mode = pointerMode(config.pointerMode);
   let last = await cursor(),
+    hookSnap = winHooks.snapshot(),
     result = "";
   const check = async (reviewed = false) => {
     if (token !== epoch) throw Error("Cancelled");
     const current = await cursor();
-    if (reviewed) last = current;
+    if (reviewed) {
+      last = current;
+      hookSnap = winHooks.snapshot();
+    }
     if (token !== epoch) throw Error("Cancelled");
+    if (winHooks.failed())
+      throw Error(tr("Paused · Input monitor stopped. Ask again."));
     if (
       movedDuringAction(mode, last, current) ||
       bar.isFocused() ||
-      driver.typing()
+      driver.typing() ||
+      winHooks.userInputSince(hookSnap)
     )
       throw Error("Paused · You took control");
     return current;
   };
-  for (const [index, step] of steps.entries()) {
-    let s = step;
-    if (resolveStep) {
-      await check();
-      s = await resolveStep(step, check);
-      await check();
-      if (!s) continue;
-      validate([s]);
-    }
-    const a = s.action;
-    if (token !== epoch) throw Error("Cancelled");
-    const pointerInput = a.includes("click") || a === "scroll";
-    let observed;
-    if (!["label", "line", "box", "open", "record"].includes(a))
-      observed = await check();
-    status(doing(s));
-    // Approval may move the pointer. Preserve the original destination for
-    // model clicks that omitted a position. Explicit built-in commands keep
-    // their existing behavior, including the local scroll shortcut.
-    if (!localOnly && a.includes("click") && s.x == null) {
-      const x = ((last.x - bounds.x) * 1000) / bounds.width,
-        y = ((last.y - bounds.y) * 1000) / bounds.height;
-      if (!(x >= 0 && y >= 0 && x < 1000 && y < 1000))
-        throw Error("Pointer outside the primary display.");
-      s = { ...s, x, y };
-    }
-    // Bind each key step before review. An earlier click may legitimately
-    // select a window, but approval must never transfer to another one.
-    const target =
-      a === "type" || a === "press" ? await keyboardTarget(signal) : null;
-    const checkKeys = async () => {
-      if (
-        target &&
-        process.platform !== "win32" &&
-        (await keyboardTarget(signal)) !== target
-      )
-        throw Error(tr("Paused · The target changed. Ask again."));
-      // A focus lookup can itself await a helper. Check takeover again.
-      await check();
-      if (process.platform === "win32" && driver.active() !== target)
-        throw Error(tr("Paused · The target changed. Ask again."));
-    };
-    const before = localOnly
-      ? {}
-      : await guard.before(s, check, { requireReview: !!resolveStep });
-    if (token !== epoch) throw Error("Cancelled");
-    const verify = async () => {
-      if (localOnly) return;
-      if (token !== epoch) throw Error("Cancelled");
-      const feedback = await guard.after(s, index < steps.length - 1);
-      if (feedback) result = [result, feedback].filter(Boolean).join(" ");
-    };
-    if (before.pressed) {
-      await delay(55);
-      await verify();
-      if (guard.unverified) break;
-      continue;
-    }
-    if (["label", "box", "line"].includes(a)) {
-      mark(s);
-      continue;
-    }
-    if (a === "copy_region") {
-      const data = await media("crop", s);
-      await check();
-      const prefix = "data:image/png;base64,";
-      if (!data.startsWith(prefix)) throw Error("Expected a PNG screenshot");
-      const image = new Blob(
-        [Buffer.from(data.slice(prefix.length), "base64")],
-        {
-          type: "image/png",
-        },
-      );
-      await clipboard.write([new ClipboardItem({ "image/png": image })]);
-      result = localOnly ? tr("Screenshot copied") : "Screenshot copied";
-      continue;
-    }
-    if (a === "record") {
-      ui("record", s.seconds);
-      const data = await media("record", s.seconds);
-      if (token !== epoch) return;
-      const file = path.join(
-        app.getPath("videos"),
-        "Opensky-" + Date.now() + ".webm",
-      );
-      await fs.promises.writeFile(file, Buffer.from(data));
-      result = localOnly
-        ? tr(mac ? "Saved to Movies" : "Saved to Videos")
-        : "Saved " + path.basename(file);
-      continue;
-    }
-    if (a === "open") {
-      await openProgram(s.text);
-      if (!localOnly) await delay(220);
-      await verify();
-      if (guard.unverified) break;
-      continue;
-    }
-    if (a === "wait") {
-      await delay(400);
-      continue;
-    }
-    if (mac && !systemPreferences.isTrustedAccessibilityClient(false))
-      throw Error("Allow Accessibility in Settings to control apps.");
-    if (s.x != null && (a === "move" || pointerInput)) {
-      const p = {
-        x:
-          bounds.x +
-          Math.min(bounds.width - 1, Math.round((s.x * bounds.width) / 1000)),
-        y:
-          bounds.y +
-          Math.min(bounds.height - 1, Math.round((s.y * bounds.height) / 1000)),
-      };
-      const start = last;
-      const frames = config.slow ? 16 : 1;
-      for (let i = 1; i <= frames; i++) {
+  let batchWindow = driver.active?.() ?? null;
+  let hadWaitSinceFrame = false;
+  let pendingVerify = null;
+  try {
+    for (const [index, step] of steps.entries()) {
+      let s = step;
+      if (resolveStep) {
         await check();
-        last = {
-          x: Math.round(start.x + ((p.x - start.x) * i) / frames),
-          y: Math.round(start.y + ((p.y - start.y) * i) / frames),
-        };
-        await driver.move(
-          mac || compositor ? last : screen.dipToScreenPoint(last),
-        );
-        if (frames > 1) await delay(12);
+        s = await resolveStep(step, check);
+        await check();
+        if (!s) continue;
+        validate([s]);
       }
-      if (a.includes("click")) await delay(15);
-      if (
+      const a = s.action;
+      if (token !== epoch) throw Error("Cancelled");
+      const pointerInput =
         a.includes("click") ||
-        (a === "scroll" && process.platform === "win32")
-      )
+        a === "scroll" ||
+        a === "drag" ||
+        ((a === "hold" || a === "release") && s.text?.startsWith("mouse_"));
+      let observed;
+      if (!["label", "line", "box", "open", "record", "inspect"].includes(a))
         observed = await check();
-    }
-    if (pointerInput) {
-      if (visibility.park(last)) {
+      status(doing(s));
+      // Approval may move the pointer. Preserve the original destination for
+      // model clicks that omitted a position. Explicit built-in commands keep
+      // their existing behavior, including the local scroll shortcut.
+      if (!localOnly && a.includes("click") && s.x == null) {
+        const x = ((last.x - bounds.x) * 1000) / bounds.width,
+          y = ((last.y - bounds.y) * 1000) / bounds.height;
+        if (!(x >= 0 && y >= 0 && x < 1000 && y < 1000))
+          throw Error("Pointer outside the primary display.");
+        s = { ...s, x, y };
+      }
+      // Bind each key step before review. An earlier click may legitimately
+      // select a window, but approval must never transfer to another one.
+      const target =
+        a === "type" ||
+        a === "press" ||
+        (a === "hold" && !s.text?.startsWith("mouse_"))
+          ? await keyboardTarget(signal)
+          : null;
+      const checkKeys = async () => {
+        if (
+          target &&
+          process.platform !== "win32" &&
+          (await keyboardTarget(signal)) !== target
+        )
+          throw Error(tr("Paused · The target changed. Ask again."));
+        // A focus lookup can itself await a helper. Check takeover again.
+        await check();
+        if (process.platform === "win32" && driver.active() !== target)
+          throw Error(tr("Paused · The target changed. Ask again."));
+      };
+      const before = localOnly
+        ? {}
+        : await guard.before(s, check, { requireReview: !!resolveStep });
+      if (token !== epoch) throw Error("Cancelled");
+      if (before.reviewed) hookSnap = winHooks.snapshot();
+      const verify = async () => {
+        if (localOnly) return;
+        if (token !== epoch) throw Error("Cancelled");
+        const feedback = await guard.after(s, index < steps.length - 1);
+        if (feedback) result = [result, feedback].filter(Boolean).join(" ");
+      };
+      if (before.pressed) {
+        if (!localOnly && steps[index + 1]?.action === "wait") {
+          pendingVerify = s;
+        } else {
+          await delay(70);
+          await verify();
+          if (guard.unverified) break;
+        }
+        continue;
+      }
+      if (["label", "box", "line"].includes(a)) {
+        mark(s);
+        continue;
+      }
+      if (a === "copy_region") {
+        const data = await media("crop", s);
+        await check();
+        const prefix = "data:image/png;base64,";
+        if (!data.startsWith(prefix)) throw Error("Expected a PNG screenshot");
+        const image = new Blob(
+          [Buffer.from(data.slice(prefix.length), "base64")],
+          {
+            type: "image/png",
+          },
+        );
+        await clipboard.write([new ClipboardItem({ "image/png": image })]);
+        result = localOnly ? tr("Screenshot copied") : "Screenshot copied";
+        continue;
+      }
+      if (a === "inspect") {
+        const dataUrl = await media("crop", s);
+        if (token !== epoch) return;
+        const rx = Math.round(s.x),
+          ry = Math.round(s.y),
+          rw = Math.round(s.w),
+          rh = Math.round(s.h);
+        pendingInspects.push({ x: rx, y: ry, w: rw, h: rh, url: dataUrl });
+        result = [result, `Zoomed [${rx}, ${ry}, ${rw}, ${rh}] for next turn.`]
+          .filter(Boolean)
+          .join(" ");
+        continue;
+      }
+      if (a === "record") {
+        ui("record", s.seconds);
+        const data = await media("record", s.seconds);
+        if (token !== epoch) return;
+        const file = path.join(
+          app.getPath("videos"),
+          "Opensky-" + Date.now() + ".webm",
+        );
+        await fs.promises.writeFile(file, Buffer.from(data));
+        result = localOnly
+          ? tr(mac ? "Saved to Movies" : "Saved to Videos")
+          : "Saved " + path.basename(file);
+        continue;
+      }
+      if (a === "open") {
+        await openProgram(s.text);
+        if (!localOnly) await delay(220);
+        batchWindow = null;
+        if (!localOnly && steps[index + 1]?.action === "wait") {
+          pendingVerify = s;
+        } else {
+          await verify();
+          hadWaitSinceFrame = true;
+          if (guard.unverified) break;
+        }
+        continue;
+      }
+      if (a === "wait") {
+        await delay(400);
+        if (token !== epoch) throw Error("Cancelled");
+        guard.cached = null;
+        hadWaitSinceFrame = true;
+        if (pendingVerify && steps[index + 1]?.action !== "wait") {
+          const prev = pendingVerify;
+          pendingVerify = null;
+          if (!localOnly) {
+            const feedback = await guard.after(prev, index < steps.length - 1);
+            if (feedback) result = [result, feedback].filter(Boolean).join(" ");
+            hadWaitSinceFrame = prev.action === "open";
+            batchWindow = driver.active?.() ?? null;
+            if (guard.unverified) break;
+          }
+        }
+        continue;
+      }
+      if (mac && !systemPreferences.isTrustedAccessibilityClient(false))
+        throw Error("Allow Accessibility in Settings to control apps.");
+      const targetPoint =
+        s.x != null && (a === "move" || pointerInput)
+          ? {
+              x:
+                bounds.x +
+                Math.min(
+                  bounds.width - 1,
+                  Math.round((s.x * bounds.width) / 1000),
+                ),
+              y:
+                bounds.y +
+                Math.min(
+                  bounds.height - 1,
+                  Math.round((s.y * bounds.height) / 1000),
+                ),
+            }
+          : null;
+      let parked = false;
+      if (pointerInput && visibility.park(targetPoint || last)) {
+        parked = true;
         await delay(35);
         observed = await check();
       }
-      if (process.platform === "win32")
+      // Check target appearance before moving the pointer so hover highlights
+      // or CAD placement ghosts never spoil the pre-click patch check.
+      if (a.includes("click") && !localOnly) {
+        const sameWindow =
+          !batchWindow || (driver.active?.() ?? null) === batchWindow;
+        const freshMs =
+          !before.reviewed && !parked && !hadWaitSinceFrame && sameWindow
+            ? 300
+            : 0;
+        await guard.recheck(before, s, { freshMs });
+        if (
+          !freshMs ||
+          !before.frameAt ||
+          performance.now() - before.frameAt > freshMs
+        ) {
+          hadWaitSinceFrame = false;
+          batchWindow = driver.active?.() ?? null;
+        }
+      }
+      if (targetPoint) {
+        const start = last;
+        const frames = config.slow ? 16 : 1;
+        for (let i = 1; i <= frames; i++) {
+          await check();
+          last = {
+            x: Math.round(start.x + ((targetPoint.x - start.x) * i) / frames),
+            y: Math.round(start.y + ((targetPoint.y - start.y) * i) / frames),
+          };
+          await driver.move(
+            mac || compositor ? last : screen.dipToScreenPoint(last),
+          );
+          if (frames > 1) await delay(12);
+        }
+        if (
+          a.includes("click") ||
+          (pointerInput && process.platform === "win32")
+        )
+          observed = await check();
+      }
+      if (pointerInput && process.platform === "win32") {
+        if (!observed) observed = await check();
         alignWindowsPointer(last, observed, screen, driver.move, mode);
-    }
-    if (a.includes("click")) {
-      if (!localOnly) {
-        await guard.recheck(before, s);
-        const current = await check();
-        if (process.platform === "win32")
-          alignWindowsPointer(last, current, screen, driver.move, mode);
       }
-      await driver.click(
-        last,
-        a === "right_click" ? "right" : "left",
-        a === "double_click" ? 2 : 1,
-      );
-    }
-    if (a === "scroll") {
-      await check();
-      await driver.scroll(s.dy);
-    }
-    if (a === "press") {
-      await checkKeys();
-      // Otherwise our global stop shortcut intercepts Escape before it
-      // reaches the active app (e.g. leaving a text box in Excalidraw).
-      const sendEscape =
-        s.text.trim().toLowerCase() === "escape" &&
-        globalShortcut.isRegistered("Escape");
-      if (sendEscape) globalShortcut.unregister("Escape");
-      try {
-        await driver.press(s.text, signal);
-      } finally {
-        if (sendEscape && token === epoch && (busy || voice)) watchEscape();
+      if (a.includes("click")) {
+        await driver.click(
+          last,
+          a === "right_click"
+            ? "right"
+            : a === "middle_click"
+              ? "middle"
+              : "left",
+          a === "double_click" ? 2 : 1,
+        );
       }
-    }
-    if (a === "type" && driver.gnome && !(await driver.typable(s.text)))
-      // Terminals paste from the selection, other apps from the clipboard.
-      await paste(s.text, {
-        places: [clipboard, clipboard.selection],
-        ClipboardItem,
-        signal,
-        beforeSend: async () => {
-          await delay(60);
+      if (a === "drag") {
+        const endPoint = {
+          x:
+            bounds.x +
+            Math.min(
+              bounds.width - 1,
+              Math.round((s.x2 * bounds.width) / 1000),
+            ),
+          y:
+            bounds.y +
+            Math.min(
+              bounds.height - 1,
+              Math.round((s.y2 * bounds.height) / 1000),
+            ),
+        };
+        const start = last;
+        const button = s.button || "left";
+        const dragFrames = config.slow ? 20 : 10;
+        await check();
+        await driver.mouseDown(start, button);
+        for (let i = 1; i <= dragFrames; i++) {
+          await check();
+          last = {
+            x: Math.round(start.x + ((endPoint.x - start.x) * i) / dragFrames),
+            y: Math.round(start.y + ((endPoint.y - start.y) * i) / dragFrames),
+          };
+          await driver.move(
+            mac || compositor ? last : screen.dipToScreenPoint(last),
+          );
+          await delay(config.slow ? 16 : 8);
+        }
+        await check();
+        await driver.mouseUp(last, button);
+      }
+      if (a === "hold") {
+        if (s.text.startsWith("mouse_")) {
+          await check();
+          await driver.mouseDown(last, s.text.slice(6));
+        } else {
           await checkKeys();
-        },
-        send: async () => {
-          await driver.paste();
-          await delay(250);
-        },
-      });
-    else if (a === "type" && process.platform === "win32")
-      await typeWindowsText(
-        s.text,
-        driver,
-        check,
-        (ms) => {
-          if (!localOnly && token === epoch) live?.typingPause?.(ms);
-          return delay(ms);
-        },
-        target,
-      );
-    else if (a === "type") {
-      for (const chunk of linux && !driver.gnome
-        ? [s.text]
-        : s.text.match(/.{1,60}/gsu)) {
+          await driver.keyDown(s.text);
+        }
+      }
+      if (a === "release") {
+        if (s.text === "all") {
+          await driver.releaseAll?.();
+        } else if (s.text.startsWith("mouse_")) {
+          await check();
+          await driver.mouseUp(last, s.text.slice(6));
+        } else {
+          await check();
+          await driver.keyUp(s.text);
+        }
+      }
+      if (a === "scroll") {
+        await check();
+        await driver.scroll(s.dy || 0, s.dx || 0);
+      }
+      if (a === "press") {
         await checkKeys();
-        await driver.type(chunk, signal);
-        await delay(12);
+        // Otherwise our global stop shortcut intercepts Escape before it
+        // reaches the active app (e.g. leaving a text box in Excalidraw).
+        const sendEscape =
+          s.text.trim().toLowerCase() === "escape" &&
+          globalShortcut.isRegistered("Escape");
+        if (sendEscape) globalShortcut.unregister("Escape");
+        try {
+          await driver.press(s.text, signal);
+        } finally {
+          if (sendEscape && token === epoch && (busy || voice)) watchEscape();
+        }
+      }
+      if (a === "type" && driver.gnome && !(await driver.typable(s.text)))
+        // Terminals paste from the selection, other apps from the clipboard.
+        await paste(s.text, {
+          places: [clipboard, clipboard.selection],
+          ClipboardItem,
+          signal,
+          beforeSend: async () => {
+            await delay(60);
+            await checkKeys();
+          },
+          send: async () => {
+            await driver.paste();
+            await delay(250);
+          },
+        });
+      else if (a === "type" && process.platform === "win32")
+        await typeWindowsText(
+          s.text,
+          driver,
+          check,
+          (ms) => {
+            if (!localOnly && token === epoch) live?.typingPause?.(ms);
+            return delay(ms);
+          },
+          target,
+        );
+      else if (a === "type") {
+        for (const chunk of linux && !driver.gnome
+          ? [s.text]
+          : s.text.match(/.{1,60}/gsu)) {
+          await checkKeys();
+          await driver.type(chunk, signal);
+          await delay(12);
+        }
+      }
+      if (a === "type") guard.wrote(s.text);
+      const next = steps[index + 1];
+      const distinctPoint =
+        next &&
+        Number.isFinite(s.x) &&
+        Number.isFinite(s.y) &&
+        Number.isFinite(next.x) &&
+        Number.isFinite(next.y) &&
+        Math.hypot(next.x - s.x, next.y - s.y) >= 8;
+      const samePointerFamily =
+        (a === "drag" && next?.action === "drag") ||
+        ((a === "click" || a === "middle_click") &&
+          (next?.action === "click" || next?.action === "middle_click"));
+      const deferVerify =
+        !localOnly &&
+        !resolveStep &&
+        !before.reviewed &&
+        !before.pressed &&
+        samePointerFamily &&
+        next.effect === "none" &&
+        distinctPoint &&
+        (!batchWindow || (driver.active?.() ?? null) === batchWindow);
+      if (!localOnly && next?.action === "wait" && mutates(s)) {
+        pendingVerify = s;
+      } else if (deferVerify) {
+        await delay(config.slow ? 120 : 18);
+      } else {
+        const settleMs = config.slow
+          ? 250
+          : a.includes("click") &&
+              (next?.action === "drag" || next?.action === "type")
+            ? 140
+            : 70;
+        if (!localOnly) await delay(settleMs);
+        await verify();
+        hadWaitSinceFrame = false;
+        batchWindow = driver.active?.() ?? null;
+        if (guard.unverified) break;
       }
     }
-    if (a === "type") guard.wrote(s.text);
-    if (!localOnly) await delay(config.slow ? 250 : 55);
-    await verify();
-    if (guard.unverified) break;
+    return result;
+  } finally {
+    try {
+      await driver.releaseAll?.();
+    } catch {}
   }
-  return result;
 }
 // The model ChatGPT picked when nobody chose one.
 let chosen = "";
 function configured() {
   return Boolean(config.provider || availableKey(config, providerEnv));
+}
+function activeShortcutApp() {
+  const name = !compositor ? frontApp?.()?.name : "";
+  return name && name.toLowerCase() !== "opensky" ? name : undefined;
 }
 function connect() {
   if (waylandOnly) throw Error(tr(localOnlyMessage));
@@ -1499,6 +1826,7 @@ function connect() {
     minicpm: MiniCPM,
     openrouter: config.routerAudio ? OpenRouter : OpenRouterText,
     trustedrouter: TrustedRouter,
+    opencode: OpenCodeGo,
     vercel: Vercel,
     deepseek: DeepSeek,
     custom: CustomGateway,
@@ -1530,6 +1858,7 @@ function connect() {
       .join("\n"),
     cancel,
     shortcuts,
+    activeApp: activeShortcutApp,
     workflow: (text) => {
       request = text;
       acted = false;
@@ -1537,6 +1866,9 @@ function connect() {
     },
     observe: (frame, share = true) =>
       guard.observe(frame, share && config.shareControls === true),
+    inspects: () => pendingInspects.splice(0),
+    context: async (turn, maxTurns) =>
+      formatTurnContext(turn, maxTurns, await desktopState()),
     point: (text) => guard.point(text, config.language),
     partial: (text) => ui("partial", text),
     numbers: (text) => {
@@ -1590,6 +1922,7 @@ const links = {
     "https://vercel.com/d?to=%2F%5Bteam%5D%2F%7E%2Fai-gateway%2Fapi-keys&title=AI+Gateway+API+Keys",
   deepseek: "https://platform.deepseek.com/api_keys",
   trustedrouter: "https://trustedrouter.com/console/api-keys",
+  opencode: "https://opencode.ai/console",
   voiceGuide: "https://github.com/saadkamal/opensky/blob/main/docs/linux.md",
 };
 handle("getKey", (id) => {
@@ -1610,7 +1943,7 @@ ipcMain.on("stop", (event, reason) => {
   if (setup?.trial) return setup.failedTrial();
   if (event.sender === bar?.webContents && reason === "microphone")
     return stop("Voice stopped. Check your microphone and try again.");
-  stop();
+  stop("", { cancelNote: true });
 });
 ipcMain.on("quit", (event) => {
   if (event.sender === bar?.webContents) app.quit();
@@ -1854,7 +2187,8 @@ ipcMain.on("next", (event, act) => {
   // A live conversation has no words to repeat.
   if (!request) return ui("listen");
   const local =
-    shortcuts.match(request, config.language) || isWorkflow(request);
+    shortcuts.match(request, config.language, activeShortcutApp()) ||
+    isWorkflow(request);
   run(
     act === "retry" || local
       ? request
@@ -1863,20 +2197,39 @@ ipcMain.on("next", (event, act) => {
   );
 });
 async function run(input) {
+  if (isCancelCommand(input, config.language)) {
+    const wasActive =
+      busy || voice || pausedTask || reviewing() || numbers.active;
+    stop("", { cancelNote: true });
+    if (!wasActive) end("note", tr("Task cancelled."));
+    return;
+  }
   acted = false;
   const command = numberCommand(input, numbers.active, config.language);
   if (command === undefined) numbers.clear();
   const step =
     command === undefined
-      ? shortcuts.match(input, config.language)
+      ? shortcuts.match(input, config.language, activeShortcutApp())
       : { action: "numbers", command };
   const target = !step && pointTarget(input, config.language);
   const saved = isWorkflow(input);
+  const noteCmd = isNoteCommand(input);
   // File operations stay local on GNOME. Replay still requests sharing.
   const localWorkflow = driver.gnome && saved && managesWorkflows(input);
-  if (!saved && !step && !configured() && !target) {
+  if (!saved && !noteCmd && !step && !configured() && !target) {
     ui("draft", input);
     setup.open("ai");
+    return;
+  }
+  if (noteCmd) {
+    if (live) live.interrupt();
+    else cancel();
+    try {
+      const reply = handleNoteCommand(appNotes, input);
+      finish(reply, "reply");
+    } catch (e) {
+      stop(e.message);
+    }
     return;
   }
   if (live) live.interrupt();
@@ -1985,7 +2338,12 @@ function cleanup() {
   clearTimeout(escapeTimer);
   clearTimeout(clearMarks);
   updates.schedule(false);
+  winHooks.stop();
+  try {
+    driver.releaseAll?.();
+  } catch {}
   driver.close?.();
+  if (process.platform === "win32") require("./controls/windows").dispose?.();
   closeLabelWorker();
   live?.close();
   live = null;
@@ -1994,6 +2352,8 @@ function cleanup() {
   whisper?.close();
   onDevice?.close();
   setup?.close();
+  mcpBridge?.close();
+  mcpBridge = null;
 }
 if (relaunch) {
   app.relaunch({
@@ -2038,6 +2398,7 @@ else
         console.warn("Could not read preferences. Using defaults.");
       }
     }
+    appNotes = createAppNotes(app.getPath("userData"));
     packagedWhisper();
     useConnectorFolder(path.join(app.getPath("userData"), "connector"));
     // Voice works with every model here. Keep the choice of anyone who made one.
@@ -2089,6 +2450,107 @@ else
         showBar: show,
         remember,
       });
+      mcpBridge = createMcpBridge({
+        userDataDir: app.getPath("userData"),
+        state: () => ({
+          busy,
+          paused: pausedTask,
+          configured: configured(),
+          provider: provider(),
+          model: modelSettings(config, providerEnv)[provider()],
+          version: app.getVersion(),
+          pid: process.pid,
+        }),
+        submit: (text) => {
+          request = text;
+          return run(text);
+        },
+        act: async (steps, { includeImage = false } = {}) => {
+          validate(steps);
+          if (busy || reviewing() || executing === epoch)
+            throw Error("Paused · Another action is pending.");
+          const priorObservation =
+            guard.observation?.frame &&
+            guard.now() - (guard.observation.at ?? 0) <= 15000
+              ? { frame: guard.observation.frame, at: guard.observation.at }
+              : null;
+          cancel();
+          watchEscape();
+          clearTimeout(idleTimer);
+          const token = epoch;
+          request = "Direct actions";
+          acted = false;
+          busy = true;
+          ui("busy", true);
+          try {
+            await release();
+            if (token !== epoch) throw Error("Cancelled");
+            if (!reviewing() && visibility?.park()) await delay(55);
+            if (token !== epoch) throw Error("Cancelled");
+            if (priorObservation) {
+              await guard.observe(priorObservation.frame, false);
+              if (token !== epoch) throw Error("Cancelled");
+              if (guard.observation) guard.observation.at = priorObservation.at;
+            } else {
+              const baseline = await media("frame");
+              if (token !== epoch) throw Error("Cancelled");
+              await guard.observe(baseline, false);
+              if (token !== epoch) throw Error("Cancelled");
+            }
+            const result = await act(steps, false);
+            if (token !== epoch)
+              return { ok: false, kind: "stopped", text: "Stopped" };
+            let snapshotPayload = {};
+            if (includeImage) {
+              const snap = await desktopState();
+              const imageDataUrl = guard.takeFrame() || (await media("frame"));
+              snapshotPayload = { ...snap, imageDataUrl };
+            }
+            const unverified = guard.unverified || guard.unverifiedClick;
+            const notice = unverified ? unsure(tr) : null;
+            finish(result || tr("Done"), acted ? "done" : "reply");
+            return {
+              ok: !unverified,
+              kind: unverified ? "notice" : "done",
+              text: notice
+                ? [notice.title, notice.text].filter(Boolean).join(": ")
+                : result || "Executed",
+              ...(notice ? { notice } : {}),
+              ...snapshotPayload,
+            };
+          } catch (e) {
+            if (token === epoch) stop(e.message);
+            const msg = e?.message || "Failed";
+            return {
+              ok: false,
+              kind: msg.startsWith("Paused")
+                ? "paused"
+                : msg === "Cancelled" || msg === "Action cancelled"
+                  ? "stopped"
+                  : "error",
+              text: msg,
+            };
+          }
+        },
+        halt: () => stop("", { cancelNote: true }),
+        observe: async () => {
+          const snapshot = await desktopState();
+          const shouldRestore = visibility?.park();
+          if (shouldRestore) await delay(55);
+          try {
+            const imageDataUrl = await media("frame");
+            if (!busy && !reviewing()) {
+              await guard.observe(imageDataUrl, false).catch(() => {});
+            }
+            if (!busy && !voice && !compositor) ui("release");
+            return { ...snapshot, imageDataUrl };
+          } finally {
+            if (shouldRestore) visibility.restore();
+          }
+        },
+        notes: appNotes,
+      });
+      mcpBridge.start().catch(() => {});
     }
     const toggle = () => {
       if (!bar.isVisible() && setup?.pressed()) return;

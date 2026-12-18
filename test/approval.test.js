@@ -76,6 +76,23 @@ test("anything Opensky can’t place asks first", () => {
   assert.equal(cost(press("enter", "none"), { app: null }), "unknown");
   assert.equal(cost(press("primary+alt+shift+enter"), {}), "send");
   assert.equal(cost(press("meta+x"), { app: browser }), "unknown");
+  assert.equal(
+    cost(press("meta+x"), { app: browser, platform: "win32" }),
+    "unknown",
+  );
+  assert.equal(
+    cost(press("meta+r"), { app: browser, platform: "win32" }),
+    "unknown",
+  );
+  assert.equal(
+    cost(press("meta+s"), { app: browser, platform: "win32" }),
+    null,
+  );
+  assert.equal(cost(press("meta"), { app: browser, platform: "win32" }), null);
+  assert.equal(
+    cost(press("meta+s"), { app: browser, platform: "darwin" }),
+    "unknown",
+  );
 });
 
 test("Return runs commands in a terminal and sends in a chat", () => {
@@ -98,6 +115,10 @@ test("Return runs commands in a terminal and sends in a chat", () => {
     assert.equal(cost(press("primary+v", "none"), { app }), "run", id);
   }
   assert.equal(cost(press("enter", "none"), { app: chat }), "send");
+  assert.equal(
+    cost(press("enter", "none"), { app: { id: "QQ.exe", name: "QQ" } }),
+    "send",
+  );
   assert.equal(
     cost({ action: "type", text: "hi\n", effect: "none" }, { app: chat }),
     "send",
@@ -457,4 +478,199 @@ test("words typed in two steps are never quoted as the whole message", async () 
       await guard.before(step, async () => {}, { requireReview: true });
       assert.equal(asked[1].words, "Hello");
     }
+});
+
+test("approval dialog ignores non-function listen options such as false when painted", async () => {
+  const { EventEmitter } = require("node:events");
+  const Module = require("node:module");
+  const reviewPath = require.resolve("../app/controls/review");
+  const ipcMain = new EventEmitter();
+  const mainFrame = {};
+  let activePanel;
+  class FakeWindow extends EventEmitter {
+    webContents = Object.assign(new EventEmitter(), {
+      mainFrame,
+      setWindowOpenHandler() {},
+      send() {},
+    });
+    constructor() {
+      super();
+      activePanel = this;
+    }
+    setContentProtection() {}
+    setAlwaysOnTop() {}
+    setVisibleOnAllWorkspaces() {}
+    loadFile() {
+      return Promise.resolve();
+    }
+    getBounds() {
+      return { x: 0, y: 0, width: 320, height: 200 };
+    }
+    setBounds() {}
+    showInactive() {}
+    isDestroyed() {
+      return false;
+    }
+    destroy() {}
+  }
+  const fakeElectron = {
+    BrowserWindow: FakeWindow,
+    ipcMain,
+    globalShortcut: { register: () => false, unregister() {} },
+    screen: {
+      getPrimaryDisplay: () => ({
+        bounds: { x: 0, y: 0, width: 1280, height: 800 },
+        workArea: { x: 0, y: 0, width: 1280, height: 760 },
+      }),
+    },
+    nativeImage: {},
+  };
+  const origLoad = Module._load;
+  delete require.cache[reviewPath];
+  Module._load = (request, ...rest) =>
+    request === "electron" ? fakeElectron : origLoad(request, ...rest);
+  try {
+    const { approve } = require("../app/controls/review");
+    const controller = new AbortController();
+    const pending = approve(
+      {
+        kind: "run",
+        step: { action: "press", text: "win", effect: "none" },
+        signal: controller.signal,
+      },
+      tr,
+      {
+        display: fakeElectron.screen.getPrimaryDisplay(),
+        globalKeys: false,
+        listen: false,
+      },
+    );
+    await new Promise((r) => setImmediate(r));
+    const event = { sender: activePanel.webContents, senderFrame: mainFrame };
+    assert.doesNotThrow(() => ipcMain.emit("opensky:painted", event, 220));
+    ipcMain.emit("opensky:review", event, false);
+    assert.equal(await pending, false);
+  } finally {
+    Module._load = origLoad;
+    delete require.cache[reviewPath];
+  }
+});
+
+test("patchMatches ignores live-wallpaper full-screen drift on key steps while catching real click target swaps", () => {
+  const Module = require("node:module");
+  const reviewPath = require.resolve("../app/controls/review");
+  const makeImage = (width, height, fill = 10, diffCount = 0) => {
+    const buf = Buffer.alloc(width * height * 4, fill);
+    for (let i = 0; i < diffCount * 4; i += 4) {
+      buf[i] = 200;
+      buf[i + 1] = 200;
+      buf[i + 2] = 200;
+    }
+    return {
+      isEmpty: () => width === 0 || height === 0,
+      getSize: () => ({ width, height }),
+      crop: ({ width: cw, height: ch }) =>
+        makeImage(cw, ch, fill, Math.min(diffCount, cw * ch)),
+      toBitmap: () => buf,
+    };
+  };
+  const images = new Map([
+    ["base", makeImage(100, 100, 10, 0)],
+    ["shimmer", makeImage(100, 100, 10, 100)], // 1% changed -> within 2.5% click limit
+    ["swapped", makeImage(100, 100, 10, 800)], // 8% changed -> swapped click target
+    ["resized", makeImage(120, 100, 10, 0)],
+  ]);
+  const origLoad = Module._load;
+  delete require.cache[reviewPath];
+  Module._load = (request, ...rest) =>
+    request === "electron"
+      ? {
+          BrowserWindow: function () {},
+          ipcMain: {},
+          globalShortcut: {},
+          screen: {},
+          nativeImage: { createFromDataURL: (key) => images.get(key) },
+        }
+      : origLoad(request, ...rest);
+  try {
+    const { patchMatches } = require("../app/controls/review");
+    const stepClick = { action: "click", x: 500, y: 500 };
+    assert.equal(patchMatches("base", "shimmer", stepClick), true);
+    assert.equal(
+      patchMatches("base", "shimmer", stepClick, { strict: true }),
+      false,
+    );
+    assert.equal(patchMatches("base", "swapped", stepClick), false);
+    assert.equal(patchMatches("base", "resized", stepClick), false);
+    assert.equal(
+      patchMatches("base", "swapped", { action: "type", text: "abc" }),
+      true,
+    );
+    assert.equal(
+      patchMatches("base", "resized", { action: "press", text: "enter" }),
+      false,
+    );
+  } finally {
+    Module._load = origLoad;
+    delete require.cache[reviewPath];
+  }
+});
+
+test("drag, hold, release, and middle_click follow approval cost and question formatting", () => {
+  assert.equal(
+    cost({ action: "middle_click", x: 10, y: 10, effect: "none" }, {}),
+    null,
+  );
+  assert.equal(
+    cost({ action: "drag", x: 1, y: 1, x2: 20, y2: 20, effect: "none" }, {}),
+    null,
+  );
+  assert.equal(
+    cost({ action: "drag", x: 1, y: 1, x2: 20, y2: 20, effect: "move" }, {}),
+    "move",
+  );
+  assert.equal(
+    cost({ action: "hold", text: "shift", effect: "none" }, {}),
+    null,
+  );
+  assert.equal(
+    cost(
+      { action: "hold", text: "meta", effect: "none" },
+      { platform: "darwin" },
+    ),
+    "unknown",
+  );
+  assert.equal(
+    cost({ action: "release", text: "all", effect: "none" }, {}),
+    null,
+  );
+
+  assert.equal(
+    question(
+      { step: { action: "drag", x: 1, y: 1, x2: 20, y2: 20 }, app: browser },
+      tr,
+    ).title,
+    "Drag across the screen?",
+  );
+  assert.equal(
+    question({ step: { action: "hold", text: "shift" }, app: browser }, tr)
+      .title,
+    "Hold shift?",
+  );
+  assert.equal(
+    question({ step: { action: "release", text: "all" }, app: browser }, tr)
+      .title,
+    "Release all?",
+  );
+  assert.equal(
+    question(
+      {
+        step: { action: "middle_click", x: 10, y: 10 },
+        item: item("Tab"),
+        app: browser,
+      },
+      tr,
+    ).title,
+    "Middle-click “Tab”?",
+  );
 });

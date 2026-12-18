@@ -1,0 +1,851 @@
+const fs = require("node:fs");
+const http = require("node:http");
+const os = require("node:os");
+const path = require("node:path");
+const { spawn } = require("node:child_process");
+const { createInterface } = require("node:readline");
+const { setTimeout: delay } = require("node:timers/promises");
+const { version } = require("../../package.json");
+const { tool } = require("../commands");
+
+const PROTOCOL_VERSION = "2024-11-05";
+const ENV_FLAGS = [
+  "OPENROUTER_API_KEY",
+  "AI_GATEWAY_API_KEY",
+  "OPENCODE_API_KEY",
+  "OPENSKY_CUSTOM_BASE_URL",
+  "OPENSKY_CUSTOM_API_KEY",
+  "OPENSKY_OLLAMA_PORT",
+];
+
+function defaultGuiPath(platform = process.platform, env = process.env) {
+  if (env.OPENSKY_GUI_PATH) return env.OPENSKY_GUI_PATH;
+  if (platform === "win32") {
+    const localAppData =
+      env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+    return path.join(localAppData, "Programs", "opensky", "Opensky.exe");
+  }
+  if (platform === "darwin") {
+    return "/Applications/Opensky.app/Contents/MacOS/Opensky";
+  }
+  return "opensky";
+}
+
+function defaultBridgeFile(platform = process.platform, env = process.env) {
+  if (env.OPENSKY_BRIDGE_FILE) return env.OPENSKY_BRIDGE_FILE;
+  if (platform === "win32") {
+    const appData =
+      env.APPDATA || path.join(os.homedir(), "AppData", "Roaming");
+    return path.join(appData, "Opensky", "mcp-bridge.json");
+  }
+  if (platform === "darwin") {
+    return path.join(
+      os.homedir(),
+      "Library",
+      "Application Support",
+      "Opensky",
+      "mcp-bridge.json",
+    );
+  }
+  return path.join(
+    env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"),
+    "Opensky",
+    "mcp-bridge.json",
+  );
+}
+
+function readBridgeInfo(bridgeFile) {
+  try {
+    if (!fs.existsSync(bridgeFile)) return null;
+    const data = JSON.parse(fs.readFileSync(bridgeFile, "utf8"));
+    if (
+      typeof data?.port !== "number" ||
+      data.port <= 0 ||
+      typeof data?.token !== "string" ||
+      !data.token
+    ) {
+      return null;
+    }
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+function requestBridge(info, method, route, body = null, timeoutMs = 10000) {
+  return new Promise((resolve, reject) => {
+    const payload = body !== null ? JSON.stringify(body) : null;
+    const req = http.request(
+      {
+        host: "127.0.0.1",
+        port: info.port,
+        path: route,
+        method,
+        headers: {
+          Authorization: "Bearer " + info.token,
+          ...(payload !== null
+            ? {
+                "Content-Type": "application/json",
+                "Content-Length": Buffer.byteLength(payload),
+              }
+            : {}),
+        },
+        timeout: timeoutMs,
+      },
+      (res) => {
+        const chunks = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => {
+          const raw = Buffer.concat(chunks).toString("utf8");
+          try {
+            resolve({ status: res.statusCode, data: JSON.parse(raw) });
+          } catch {
+            reject(Error("Invalid JSON response from Opensky GUI bridge."));
+          }
+        });
+      },
+    );
+    req.on("timeout", () => {
+      req.destroy(Error("Timed out talking to Opensky GUI bridge."));
+    });
+    req.on("error", reject);
+    if (payload !== null) req.write(payload);
+    req.end();
+  });
+}
+
+async function liveBridge(bridgeFile) {
+  const info = readBridgeInfo(bridgeFile);
+  if (!info) return null;
+  try {
+    const res = await requestBridge(info, "GET", "/status", null, 2500);
+    if (res.status === 200 && res.data?.ok) {
+      return { info, status: res.data };
+    }
+  } catch {}
+  return null;
+}
+
+function envSummary(env = process.env) {
+  return Object.fromEntries(
+    ENV_FLAGS.map((name) => [name, Boolean(env[name])]),
+  );
+}
+
+function runCliProcess(
+  {
+    requests,
+    provider,
+    model,
+    slow = false,
+    timeoutMs = 90000,
+    cliPath = path.resolve(__dirname, "../../bin/opensky-cli.js"),
+  },
+  env = process.env,
+) {
+  return new Promise((resolve) => {
+    const args = [cliPath, "--json"];
+    if (provider) args.push("--provider", provider);
+    if (model) args.push("--model", model);
+    if (slow) args.push("--slow");
+    const single = requests.length === 1;
+    if (single) args.push(requests[0]);
+
+    const child = spawn(process.execPath, args, {
+      env,
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill();
+    }, timeoutMs);
+
+    child.stdout.on("data", (d) => (stdout += d.toString("utf8")));
+    child.stderr.on("data", (d) => (stderr += d.toString("utf8")));
+
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      const events = [];
+      for (const line of stdout.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        try {
+          events.push(JSON.parse(trimmed));
+        } catch {
+          events.push({ type: "raw", text: trimmed });
+        }
+      }
+      const results = events.filter(
+        (e) => e.type === "done" || e.type === "error",
+      );
+      const actions = events.filter((e) => e.type === "action");
+      const marks = events.filter((e) => e.type === "mark");
+      resolve({
+        ok: !timedOut && code === 0,
+        exitCode: code,
+        timedOut,
+        results,
+        actions,
+        marks,
+        events,
+        stderr: stderr.trim(),
+      });
+    });
+
+    child.on("error", (error) => {
+      clearTimeout(timer);
+      resolve({
+        ok: false,
+        exitCode: 1,
+        timedOut: false,
+        results: [],
+        actions: [],
+        marks: [],
+        events: [],
+        stderr: error.message,
+      });
+    });
+
+    if (single) {
+      child.stdin.end();
+    } else {
+      child.stdin.end(requests.join("\n") + "\n");
+    }
+  });
+}
+
+const TOOLS = [
+  {
+    name: "opensky_status",
+    description:
+      "Inspect local Opensky desktop GUI status, installed paths, active provider/model, and configured API key env flags (never reveals key values).",
+    inputSchema: {
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "opensky_gui_launch",
+    description:
+      "Ensure the Opensky desktop GUI application is running and its local control bridge is ready for opensky_gui_send.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        waitMs: {
+          type: "number",
+          description:
+            "Maximum milliseconds to wait for the GUI bridge after launching (default 15000).",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "opensky_gui_send",
+    description:
+      "Send a desktop control instruction, natural-language task, numbered command ('show numbers', 'click 2'), or saved workflow command to the Opensky Desktop GUI. Preserves all visual confirmation dialogs and safety checks.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        text: {
+          type: "string",
+          description:
+            "Exact Opensky prompt or built-in command (e.g. 'open downloads', 'scroll down', 'show numbers', 'point to the Search button', or a short task).",
+        },
+        autoLaunch: {
+          type: "boolean",
+          description:
+            "Launch Opensky GUI automatically if it is not running yet (default true).",
+        },
+        waitMs: {
+          type: "number",
+          description:
+            "Milliseconds to wait for completion (0 = fire and forget; default 60000; max 300000).",
+        },
+      },
+      required: ["text"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "opensky_act",
+    description:
+      "Execute validated desktop steps directly in the Opensky GUI without an extra internal model turn, while preserving full Guard safety checks and approval popups.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        steps: tool.parameters.properties.steps,
+        autoLaunch: {
+          type: "boolean",
+          description:
+            "Launch Opensky GUI automatically if it is not running yet (default true).",
+        },
+        waitMs: {
+          type: "number",
+          description:
+            "Milliseconds to wait for completion (0 = return taskId immediately; default 30000; max 300000).",
+        },
+        includeImage: {
+          type: "boolean",
+          description:
+            "Include a post-execution JPEG desktop screenshot in the MCP response (default false).",
+        },
+      },
+      required: ["steps"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "opensky_task_status",
+    description:
+      "Check status and result of a GUI task by numeric taskId returned by opensky_gui_send or opensky_act.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        taskId: {
+          type: "integer",
+          minimum: 1,
+          description: "Numeric taskId to inspect.",
+        },
+        autoLaunch: {
+          type: "boolean",
+          description:
+            "Launch Opensky GUI automatically if it is not running yet (default false).",
+        },
+      },
+      required: ["taskId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "opensky_tasks",
+    description:
+      "List recent Opensky GUI tasks and their current statuses (newest first).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: 50,
+          description: "Maximum tasks to return (default 20).",
+        },
+        autoLaunch: {
+          type: "boolean",
+          description:
+            "Launch Opensky GUI automatically if it is not running yet (default false).",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "opensky_cli_run",
+    description:
+      "Run headless opensky-cli commands without opening the GUI window. Best for instant local shortcuts ('open downloads', 'scroll down', 'type ...', 'press ...'), read-only screen QA ('what is on screen?'), or two-step click-then-type flows.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        text: {
+          type: "string",
+          description: "Single request or built-in command to run.",
+        },
+        requests: {
+          type: "array",
+          items: { type: "string" },
+          description:
+            "Multiple sequential requests (e.g. ['click the search input', 'type hello', 'press enter']). Mutually exclusive with text.",
+        },
+        provider: {
+          type: "string",
+          enum: [
+            "openrouter",
+            "vercel",
+            "custom",
+            "opencode",
+            "ollama",
+            "chatgpt",
+          ],
+          description: "Optional model provider override.",
+        },
+        model: {
+          type: "string",
+          description:
+            "Optional model ID override (required when provider='custom').",
+        },
+        slow: {
+          type: "boolean",
+          description: "Move pointer slowly (default false).",
+        },
+        timeoutMs: {
+          type: "number",
+          description: "Subprocess timeout in milliseconds (default 90000).",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "opensky_stop",
+    description:
+      "Immediately stop any active Opensky GUI task, release held input, and cancel pending operations.",
+    inputSchema: {
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "opensky_observe",
+    description:
+      "Capture a desktop screenshot along with the currently active foreground app, display bounds, and cursor position without running an AI turn. Set autoLaunch=true to start Opensky GUI if it is not running.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        autoLaunch: {
+          type: "boolean",
+          description:
+            "Automatically launch Opensky GUI if it is not running (default false).",
+        },
+        includeImage: {
+          type: "boolean",
+          description:
+            "Include the JPEG desktop screenshot as an MCP image content block (default true).",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "opensky_app_notes",
+    description:
+      "Manage persistent per-app short reference hints (sanitized against prompt injection and secrets) injected into live turn context.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          enum: ["list", "add", "remove", "clear"],
+          description: "Operation to perform (default list).",
+        },
+        app: {
+          type: "string",
+          description: "Target app name (e.g. 'lceda-pro', 'qq', 'chrome').",
+        },
+        note: {
+          type: "string",
+          description:
+            "Single-line note text for action='add' (max 200 chars).",
+        },
+        index: {
+          type: "integer",
+          minimum: 1,
+          description: "1-based note index for action='remove'.",
+        },
+        autoLaunch: {
+          type: "boolean",
+          description:
+            "Launch Opensky GUI automatically if it is not running yet (default false).",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+];
+
+function createHandlers({
+  env = process.env,
+  platform = process.platform,
+  guiPath = defaultGuiPath(platform, env),
+  bridgeFile = defaultBridgeFile(platform, env),
+  cliPath = path.resolve(__dirname, "../../bin/opensky-cli.js"),
+  spawnGui = (exe, args) => {
+    const child = spawn(exe, args, {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: false,
+    });
+    child.unref();
+    return child;
+  },
+  runCli = runCliProcess,
+} = {}) {
+  async function launchAndWait(waitMs = 15000) {
+    const existing = await liveBridge(bridgeFile);
+    if (existing) return { launched: false, ...existing };
+    if (path.isAbsolute(guiPath) && !fs.existsSync(guiPath)) {
+      throw Error(`Opensky GUI executable not found at ${guiPath}`);
+    }
+    spawnGui(guiPath, []);
+    const deadline = Date.now() + Math.max(1000, Math.min(60000, waitMs));
+    while (Date.now() < deadline) {
+      await delay(250);
+      const ready = await liveBridge(bridgeFile);
+      if (ready) return { launched: true, ...ready };
+    }
+    throw Error(
+      "Opensky GUI did not expose its local bridge before timeout. Ensure Opensky is running and not blocked by a modal dialog.",
+    );
+  }
+
+  async function ensureBridge(autoLaunch) {
+    const existing = await liveBridge(bridgeFile);
+    if (existing) return { bridge: existing, launched: false };
+    if (!autoLaunch) {
+      throw Error(
+        "Opensky GUI is not running. Start it with opensky_gui_launch or pass autoLaunch=true.",
+      );
+    }
+    const started = await launchAndWait(15000);
+    return {
+      bridge: { info: started.info, status: started.status },
+      launched: started.launched,
+    };
+  }
+
+  function extractImageResult(payload, includeImage) {
+    const { imageDataUrl, ...rest } = payload;
+    if (includeImage && typeof imageDataUrl === "string") {
+      const match =
+        /^data:(image\/[a-z0-9.+-]+);base64,([A-Za-z0-9+/=]+)$/i.exec(
+          imageDataUrl.trim(),
+        );
+      if (match) {
+        return {
+          ...rest,
+          _mcpImage: { mimeType: match[1], data: match[2] },
+        };
+      }
+    }
+    return rest;
+  }
+
+  return {
+    async opensky_status() {
+      const bridge = await liveBridge(bridgeFile);
+      return {
+        guiInstalled: path.isAbsolute(guiPath) ? fs.existsSync(guiPath) : true,
+        guiPath,
+        guiRunning: Boolean(bridge),
+        guiState: bridge?.status || null,
+        cliInstalled: fs.existsSync(cliPath),
+        cliEntry: cliPath,
+        envConfigured: envSummary(env),
+      };
+    },
+    async opensky_gui_launch({ waitMs = 15000 } = {}) {
+      const res = await launchAndWait(waitMs);
+      return {
+        ok: true,
+        launched: res.launched,
+        guiPath,
+        status: res.status,
+      };
+    },
+    async opensky_gui_send({ text, autoLaunch = true, waitMs = 60000 } = {}) {
+      if (typeof text !== "string" || !text.trim()) {
+        throw Error("text must be a non-empty string.");
+      }
+      const { bridge, launched } = await ensureBridge(autoLaunch);
+      const timeout =
+        typeof waitMs === "number" && Number.isFinite(waitMs)
+          ? Math.max(0, Math.min(300000, waitMs))
+          : 60000;
+      const res = await requestBridge(
+        bridge.info,
+        "POST",
+        "/run",
+        { text: text.trim(), waitMs: timeout },
+        timeout + 5000,
+      );
+      return { launched, httpStatus: res.status, ...res.data };
+    },
+    async opensky_act({
+      steps,
+      autoLaunch = true,
+      waitMs = 30000,
+      includeImage = false,
+    } = {}) {
+      if (!Array.isArray(steps) || !steps.length) {
+        throw Error("steps must be a non-empty array.");
+      }
+      const { bridge, launched } = await ensureBridge(autoLaunch);
+      const timeout =
+        typeof waitMs === "number" && Number.isFinite(waitMs)
+          ? Math.max(0, Math.min(300000, waitMs))
+          : 30000;
+      const res = await requestBridge(
+        bridge.info,
+        "POST",
+        "/act",
+        { steps, waitMs: timeout, includeImage: Boolean(includeImage) },
+        timeout + 5000,
+      );
+      return extractImageResult(
+        { launched, httpStatus: res.status, ...res.data },
+        Boolean(includeImage),
+      );
+    },
+    async opensky_task_status({ taskId, autoLaunch = false } = {}) {
+      if (!Number.isInteger(taskId) || taskId < 1) {
+        throw Error("taskId must be a positive integer.");
+      }
+      const { bridge, launched } = await ensureBridge(autoLaunch);
+      const res = await requestBridge(
+        bridge.info,
+        "GET",
+        `/tasks/${taskId}`,
+        null,
+        10000,
+      );
+      return { launched, httpStatus: res.status, ...res.data };
+    },
+    async opensky_tasks({ limit = 20, autoLaunch = false } = {}) {
+      if (
+        limit != null &&
+        (!Number.isInteger(limit) || limit < 1 || limit > 50)
+      ) {
+        throw Error("limit must be an integer between 1 and 50.");
+      }
+      const { bridge, launched } = await ensureBridge(autoLaunch);
+      const res = await requestBridge(
+        bridge.info,
+        "GET",
+        `/tasks?limit=${limit ?? 20}`,
+        null,
+        10000,
+      );
+      return { launched, httpStatus: res.status, ...res.data };
+    },
+    async opensky_cli_run({
+      text,
+      requests,
+      provider,
+      model,
+      slow = false,
+      timeoutMs = 90000,
+    } = {}) {
+      const list = Array.isArray(requests)
+        ? requests.map((s) => String(s).trim()).filter(Boolean)
+        : typeof text === "string" && text.trim()
+          ? [text.trim()]
+          : [];
+      if (!list.length) {
+        throw Error("Provide either a non-empty text or requests array.");
+      }
+      return runCli(
+        {
+          requests: list,
+          provider,
+          model,
+          slow: Boolean(slow),
+          timeoutMs:
+            typeof timeoutMs === "number" && Number.isFinite(timeoutMs)
+              ? Math.max(1000, Math.min(300000, timeoutMs))
+              : 90000,
+          cliPath,
+        },
+        env,
+      );
+    },
+    async opensky_stop() {
+      const bridge = await liveBridge(bridgeFile);
+      if (bridge) {
+        const res = await requestBridge(bridge.info, "POST", "/stop", {}, 5000);
+        return { ok: true, method: "bridge", ...res.data };
+      }
+      if (!path.isAbsolute(guiPath) || fs.existsSync(guiPath)) {
+        spawnGui(guiPath, ["--stop"]);
+        return { ok: true, method: "argv-stop", stopped: true };
+      }
+      return { ok: true, method: "noop", stopped: false };
+    },
+    async opensky_observe({ autoLaunch = false, includeImage = true } = {}) {
+      const { bridge, launched } = await ensureBridge(autoLaunch);
+      const res = await requestBridge(
+        bridge.info,
+        "GET",
+        "/observe",
+        null,
+        15000,
+      );
+      const data = res.data || {};
+      if (res.status !== 200 || data.ok === false) {
+        return { ok: false, launched, httpStatus: res.status, ...data };
+      }
+      return extractImageResult(
+        { ok: true, launched, ...data },
+        Boolean(includeImage),
+      );
+    },
+    async opensky_app_notes({
+      action = "list",
+      app,
+      note,
+      index,
+      autoLaunch = false,
+    } = {}) {
+      const { bridge, launched } = await ensureBridge(autoLaunch);
+      if (action === "list") {
+        const qs =
+          typeof app === "string" && app.trim()
+            ? `?app=${encodeURIComponent(app.trim())}`
+            : "";
+        const res = await requestBridge(
+          bridge.info,
+          "GET",
+          `/notes${qs}`,
+          null,
+          10000,
+        );
+        return { launched, httpStatus: res.status, ...res.data };
+      }
+      const res = await requestBridge(
+        bridge.info,
+        "POST",
+        "/notes",
+        { action, app, note, index },
+        10000,
+      );
+      return { launched, httpStatus: res.status, ...res.data };
+    },
+  };
+}
+
+function createMcpServer(options = {}) {
+  const handlers = createHandlers(options);
+
+  async function handleMessage(msg) {
+    if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0") {
+      return {
+        jsonrpc: "2.0",
+        id: msg?.id ?? null,
+        error: { code: -32600, message: "Invalid Request" },
+      };
+    }
+    const { id, method, params } = msg;
+    // Notifications have no id and expect no response.
+    if (id === undefined) return null;
+
+    if (method === "initialize") {
+      return {
+        jsonrpc: "2.0",
+        id,
+        result: {
+          protocolVersion: PROTOCOL_VERSION,
+          capabilities: { tools: {} },
+          serverInfo: { name: "opensky", version },
+        },
+      };
+    }
+    if (method === "ping") {
+      return { jsonrpc: "2.0", id, result: {} };
+    }
+    if (method === "tools/list") {
+      return { jsonrpc: "2.0", id, result: { tools: TOOLS } };
+    }
+    if (method === "tools/call") {
+      const name = params?.name;
+      if (!Object.hasOwn(handlers, name)) {
+        return {
+          jsonrpc: "2.0",
+          id,
+          error: { code: -32602, message: `Unknown tool: ${name}` },
+        };
+      }
+      try {
+        const rawResult = await handlers[name](params?.arguments || {});
+        const mcpImage = rawResult?._mcpImage;
+        const result = mcpImage
+          ? (() => {
+              const copy = { ...rawResult };
+              delete copy._mcpImage;
+              return copy;
+            })()
+          : rawResult;
+        const content = [
+          { type: "text", text: JSON.stringify(result, null, 2) },
+          ...(mcpImage
+            ? [
+                {
+                  type: "image",
+                  data: mcpImage.data,
+                  mimeType: mcpImage.mimeType,
+                },
+              ]
+            : []),
+        ];
+        return {
+          jsonrpc: "2.0",
+          id,
+          result: {
+            content,
+            isError: result?.ok === false,
+          },
+        };
+      } catch (error) {
+        return {
+          jsonrpc: "2.0",
+          id,
+          result: {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify(
+                  { ok: false, error: error?.message || String(error) },
+                  null,
+                  2,
+                ),
+              },
+            ],
+            isError: true,
+          },
+        };
+      }
+    }
+    return {
+      jsonrpc: "2.0",
+      id,
+      error: { code: -32601, message: `Method not found: ${method}` },
+    };
+  }
+
+  function startStdio(stdin = process.stdin, stdout = process.stdout) {
+    const rl = createInterface({ input: stdin, crlfDelay: Infinity });
+    const write = (obj) => stdout.write(JSON.stringify(obj) + "\n");
+    rl.on("line", async (line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return;
+      let msg;
+      try {
+        msg = JSON.parse(trimmed);
+      } catch {
+        write({
+          jsonrpc: "2.0",
+          id: null,
+          error: { code: -32700, message: "Parse error" },
+        });
+        return;
+      }
+      const reply = await handleMessage(msg);
+      if (reply) write(reply);
+    });
+    return rl;
+  }
+
+  return { handleMessage, startStdio, TOOLS, handlers };
+}
+
+module.exports = {
+  TOOLS,
+  createHandlers,
+  createMcpServer,
+  defaultBridgeFile,
+  defaultGuiPath,
+};
