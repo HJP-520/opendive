@@ -62,8 +62,16 @@ class Access {
     this.pending?.abort();
     this.adapter?.close?.();
   }
+  can(method) {
+    return typeof this.adapter?.[method] === "function";
+  }
   async run(method, target = {}) {
-    if (!this.adapter || (this.pending && method !== "snapshot")) return null;
+    if (
+      !this.adapter ||
+      !this.can(method) ||
+      (this.pending && method !== "snapshot" && method !== "probe")
+    )
+      return null;
     this.pending?.abort();
     const controller = (this.pending = new AbortController());
     const { signal } = controller;

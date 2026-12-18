@@ -13,6 +13,9 @@ const WM_MOUSEWHEEL = 0x020a;
 const WM_MOUSEHWHEEL = 0x020e;
 const WM_QUIT = 0x0012;
 const VK_ESCAPE = 0x1b;
+const RI_KEY_BREAK = 0x01;
+const LLKHF_INJECTED = 0x10;
+const RAW_MOUSE_INPUT_MASK = 0x0d55;
 
 const SLOT = {
   threadId: 0,
@@ -22,6 +25,7 @@ const SLOT = {
   userInputSeq: 4,
   userMoveSeq: 5,
   epochSeq: 6,
+  mode: 7,
 };
 
 function classifyKeyboard(wParam, vkCode, extra, eventTag = 0n) {
@@ -58,6 +62,39 @@ function isDoubleEscape(prevMs, nowMs, windowMs = 1000) {
     nowMs >= prevMs &&
     nowMs - prevMs <= windowMs
   );
+}
+
+function classifyRawMouse(
+  { hDevice, buttonFlags = 0, lastX = 0, lastY = 0, extra = 0 } = {},
+  eventTag = 0n,
+) {
+  if (eventTag && BigInt((extra ?? 0) >>> 0) === BigInt(eventTag)) return null;
+  if (BigInt(hDevice || 0) === 0n) return null;
+  if ((buttonFlags & RAW_MOUSE_INPUT_MASK) !== 0) {
+    return { userInput: true, mouseMove: false };
+  }
+  if (lastX !== 0 || lastY !== 0) {
+    return { userInput: false, mouseMove: true };
+  }
+  return null;
+}
+
+function classifyRawKeyboard(
+  { hDevice, flags = 0, vkey = 0, message = 0, extra = 0 } = {},
+  eventTag = 0n,
+) {
+  if (eventTag && BigInt((extra ?? 0) >>> 0) === BigInt(eventTag)) return null;
+  if (BigInt(hDevice || 0) === 0n) return null;
+  if (
+    (flags & RI_KEY_BREAK) !== 0 ||
+    (message !== WM_KEYDOWN && message !== WM_SYSKEYDOWN)
+  ) {
+    return null;
+  }
+  return {
+    userInput: true,
+    escape: vkey === VK_ESCAPE,
+  };
 }
 
 let postThreadMessage;
@@ -109,6 +146,7 @@ function createHookMonitor({
     reportedFail = false;
     Atomics.store(slots, SLOT.threadId, 0);
     Atomics.store(slots, SLOT.state, 0);
+    Atomics.store(slots, SLOT.mode, 0);
     lastEscapeDoubleSeq = Atomics.load(slots, SLOT.escapeDoubleSeq);
     try {
       worker = new Worker(workerPath, {
@@ -203,6 +241,10 @@ function createHookMonitor({
     return enabled && Atomics.load(slots, SLOT.state) === 1;
   }
 
+  function mode() {
+    return enabled ? Atomics.load(slots, SLOT.mode) : 0;
+  }
+
   async function waitReady(timeoutMs = 1000) {
     if (!enabled) return true;
     const initial = Atomics.load(slots, SLOT.state);
@@ -238,6 +280,7 @@ function createHookMonitor({
     start,
     stop,
     ready,
+    mode,
     waitReady,
     snapshot,
     userInputSince,
@@ -250,8 +293,12 @@ function createHookMonitor({
 
 module.exports = {
   SLOT,
+  LLKHF_INJECTED,
+  RAW_MOUSE_INPUT_MASK,
   classifyKeyboard,
   classifyMouse,
+  classifyRawMouse,
+  classifyRawKeyboard,
   isDoubleEscape,
   createHookMonitor,
 };

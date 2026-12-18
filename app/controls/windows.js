@@ -122,12 +122,15 @@ public sealed class ActiveWindow {
   AutomationElement Hit(int x, int y) {
     var hwnd = WindowFromPoint(new Pixel { x = x, y = y });
     if (hwnd == IntPtr.Zero || GetAncestor(hwnd, 2 /* GA_ROOT */) != handle) return null;
-    var element = AutomationElement.FromPoint(new Point(x, y));
+    AutomationElement element;
+    using (cache.Activate()) {
+      element = AutomationElement.FromPoint(new Point(x, y));
+    }
     // A button's caption or icon can be the deepest element at its center.
     for (int i = 0; i < 4 && element != null; i++) {
-      var type = element.Current.ControlType;
+      var type = element.Cached.ControlType;
       if (type != ControlType.Text && type != ControlType.Image) return element;
-      element = walker.GetParent(element);
+      element = walker.GetParent(element, cache);
     }
     return null;
   }
@@ -176,7 +179,7 @@ public sealed class ActiveWindow {
   public void Probe(int x, int y) {
     var hit = Hit(x, y);
     if (hit == null) return;
-    var node = hit.GetUpdatedCache(cache);
+    var node = hit;
     var ancestor = node;
     for (int depth = 0; depth < 32 && ancestor != null; depth++) {
       if (!Allowed(ancestor)) return;
@@ -249,6 +252,8 @@ while ($true) {
     if ($request.window) {
       if ($request.window -cne $view.window) { $ok = $false }
       else { $view.Probe($request.x, $request.y) }
+    } elseif ($request.probe) {
+      $view.Probe([int]$request.x, [int]$request.y)
     } else {
       $view.Walk()
     }
@@ -366,14 +371,21 @@ function createAdapter(
     workerQueue = Promise.resolve();
 
   function prepareRequest(method, options) {
-    const { window, control, signal, check } = options ?? {};
-    const reading = method === "snapshot",
-      press = method === "press";
+    const { window, control, signal, check, x, y, timeoutMs } = options ?? {};
+    const probing = method === "probe";
+    const reading = method === "snapshot" || probing;
+    const press = method === "press";
     const failure = reading ? null : false;
     if (!start || signal?.aborted) return { ok: false, failure };
     const request = { self: process.pid };
     let expected;
-    if (!reading) {
+    if (probing) {
+      if (!Number.isFinite(x) || !Number.isFinite(y))
+        return { ok: false, failure };
+      request.probe = true;
+      request.x = Math.round(x);
+      request.y = Math.round(y);
+    } else if (!reading) {
       expected = item(control);
       if (!token(window) || !expected || (press && expected.role !== "button"))
         return { ok: false, failure };
@@ -385,6 +397,7 @@ function createAdapter(
     return {
       ok: true,
       reading,
+      probing,
       press,
       failure,
       request,
@@ -392,6 +405,7 @@ function createAdapter(
       window,
       signal,
       check,
+      timeoutMs,
     };
   }
 
@@ -449,6 +463,7 @@ function createAdapter(
   function runPersistent(spec) {
     const {
       reading,
+      probing,
       press,
       failure,
       request,
@@ -456,13 +471,19 @@ function createAdapter(
       window,
       signal,
       check,
+      timeoutMs,
     } = spec;
-    const timeout = 1850;
     const job = () =>
       new Promise((resolve) => {
         if (signal?.aborted) return resolve(failure);
         clearTimeout(idleTimer);
         idleTimer = null;
+        const cold = !worker || worker.exitCode !== null || worker.killed;
+        const timeout = probing
+          ? cold
+            ? 1850
+            : Math.max(40, Math.min(1850, timeoutMs ?? 150))
+          : 1850;
         let child,
           checking = false,
           confirmed = false,
@@ -529,6 +550,7 @@ function createAdapter(
   function runSingle(spec) {
     const {
       reading,
+      probing,
       press,
       failure,
       request,
@@ -536,6 +558,7 @@ function createAdapter(
       window,
       signal,
       check,
+      timeoutMs,
     } = spec;
     return new Promise((resolve) => {
       let child,
@@ -553,7 +576,9 @@ function createAdapter(
         resolve(value);
       };
       const cancel = () => finish(failure);
-      const timeout = 1850,
+      const timeout = probing
+          ? Math.max(40, Math.min(1850, timeoutMs ?? 1850))
+          : 1850,
         deadline = performance.now() + timeout;
       const timer = setTimeout(cancel, timeout);
       try {
@@ -614,6 +639,7 @@ function createAdapter(
   }
   return {
     snapshot: (options) => run("snapshot", options),
+    probe: (options) => run("probe", options),
     matches: (options) => run("matches", options),
     press: (options) => run("press", options),
     dispose: () => dropWorker(true),

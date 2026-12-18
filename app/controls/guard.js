@@ -163,6 +163,38 @@ class Guard {
     );
     return snapshot.then((s) => (bounds ? controlMap(s, bounds) : []));
   }
+  async probe(x, y) {
+    const bounds = this.bounds();
+    if (
+      !bounds ||
+      !(bounds.width > 0) ||
+      !(bounds.height > 0) ||
+      !Number.isFinite(x) ||
+      !Number.isFinite(y)
+    ) {
+      return null;
+    }
+    const clampedX = Math.max(0, Math.min(1000, x));
+    const clampedY = Math.max(0, Math.min(1000, y));
+    const px =
+      bounds.x +
+      Math.min(bounds.width - 1, Math.round((clampedX * bounds.width) / 1000));
+    const py =
+      bounds.y +
+      Math.min(
+        bounds.height - 1,
+        Math.round((clampedY * bounds.height) / 1000),
+      );
+    const snapshot = await this.access.run("probe", {
+      x: px,
+      y: py,
+      timeoutMs: 150,
+    });
+    if (snapshot?.window) {
+      this.looked = Promise.resolve(snapshot.window);
+    }
+    return hit(snapshot ? controlMap(snapshot, bounds) : [], x, y);
+  }
   // Bind the review to the exact control shown, even when several have
   // the same name. Never replace it with a new snapshot at this position.
   async select(item) {
@@ -172,7 +204,7 @@ class Guard {
     const frame = await this.read();
     signal.throwIfAborted();
     if (!frame || hit([item], item.x, item.y) !== item) stale();
-    this.observation = { frame, map: [item], at: this.now() };
+    this.observation = { frame, map: [item], fresh: true, at: this.now() };
   }
   async point(text, language) {
     const target = pointTarget(text, language);
@@ -204,9 +236,11 @@ class Guard {
     }
     this.unverified = false;
     this.unverifiedClick = false;
+    const lazyProbe = !share && Boolean(this.access.can?.("probe"));
     const current = (this.observation = {
       frame,
-      map: this.map(),
+      map: lazyProbe ? null : this.map(),
+      fresh: true,
       at: this.now(),
     });
     if (!share) return "";
@@ -222,13 +256,24 @@ class Guard {
     const { signal, observation } = this;
     this.cached = null;
     signal.throwIfAborted();
-    if (this.unverified && !observation?.map && mutates(step))
+    if (
+      this.unverified &&
+      !observation?.fresh &&
+      !observation?.map &&
+      mutates(step)
+    )
       throw Error("Paused · Waiting for a new screen.");
     const click = step.action.includes("click");
-    const item =
-      click && step.x != null && observation
-        ? hit(await (observation.map ??= this.map()), step.x, step.y)
-        : null;
+    let item = null;
+    if (click && step.x != null && observation) {
+      if (observation.map) {
+        item = hit(await observation.map, step.x, step.y);
+      } else if (this.access.can?.("probe")) {
+        item = await this.probe(step.x, step.y);
+      } else {
+        item = hit(await (observation.map = this.map()), step.x, step.y);
+      }
+    }
     signal.throwIfAborted();
     if (mutates(step)) {
       this.attempt = signature(step, item);
@@ -387,7 +432,7 @@ class Guard {
     this.cached = { frame, at: now };
     // Another complete call can arrive in this same model response.
     // Keep its baseline, but never reuse the previous control identities.
-    this.observation = { frame, map: null, at: now };
+    this.observation = { frame, map: null, fresh: false, at: now };
     if (sent) return uncertainClick;
     return this.unverified
       ? (local ? uncertainClick : uncertain) +

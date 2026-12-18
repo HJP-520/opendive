@@ -395,3 +395,71 @@ test("persistent Windows worker reuses one helper process and respawns after tim
   adapter.dispose();
   assert.equal(children[1].killed, true);
 });
+
+test("Windows adapter probe validates coordinates, queries single-point hits, and respects short warm timeouts", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const children = [];
+  const spawnMock = () => {
+    const child = new EventEmitter();
+    child.exitCode = null;
+    child.stdin = new PassThrough();
+    child.stdout = new PassThrough();
+    child.lines = [];
+    child.stdin.on("data", (chunk) =>
+      child.lines.push(chunk.toString().trim()),
+    );
+    child.kill = () => {
+      child.killed = true;
+      child.exitCode = 1;
+      child.emit("close", 1);
+    };
+    child.send = (value) => child.stdout.write(JSON.stringify(value) + "\r\n");
+    children.push(child);
+    return child;
+  };
+
+  const single = createAdapter(spawnMock, { persistent: false });
+  assert.equal(await single.probe({ x: NaN, y: 100 }), null);
+  assert.equal(children.length, 0);
+
+  const singleProbe = single.probe({ x: 500.4, y: 400.6 });
+  await new Promise(setImmediate);
+  assert.equal(children.length, 1);
+  assert.deepEqual(JSON.parse(children[0].lines[0]), {
+    self: process.pid,
+    probe: true,
+    x: 500,
+    y: 401,
+  });
+  children[0].send(snapshot);
+  children[0].exitCode = 0;
+  children[0].emit("close", 0);
+  assert.deepEqual(await singleProbe, snapshot);
+
+  const warm = createAdapter(spawnMock, { persistent: true });
+  t.after(() => warm.dispose());
+  const first = warm.snapshot();
+  await new Promise(setImmediate);
+  children[1].send(snapshot);
+  assert.deepEqual(await first, snapshot);
+
+  const fastProbe = warm.probe({ x: 600, y: 400, timeoutMs: 100 });
+  await new Promise(setImmediate);
+  assert.equal(children.length, 2);
+  assert.deepEqual(JSON.parse(children[1].lines[1]), {
+    self: process.pid,
+    probe: true,
+    x: 600,
+    y: 400,
+  });
+  children[1].send({ window, controls: [control] });
+  assert.deepEqual(await fastProbe, { window, controls: [control] });
+
+  const timedOut = warm.probe({ x: 600, y: 400, timeoutMs: 100 });
+  await new Promise(setImmediate);
+  t.mock.timers.tick(99);
+  assert.equal(children[1].killed, undefined);
+  t.mock.timers.tick(1);
+  assert.equal(children[1].killed, true);
+  assert.equal(await timedOut, null);
+});

@@ -7,6 +7,8 @@ const {
   SLOT,
   classifyKeyboard,
   classifyMouse,
+  classifyRawMouse,
+  classifyRawKeyboard,
   isDoubleEscape,
   createHookMonitor,
 } = require("../app/win-hooks");
@@ -156,4 +158,94 @@ test("createHookMonitor tracks shared atomic epochSeq across bumpEpoch and worke
   assert.equal(monitor.epochMatches(snap2), true);
   monitor.bumpEpoch();
   assert.equal(monitor.epochMatches(snap2), false);
+});
+
+test("classifyRawMouse and classifyRawKeyboard filter EVENT_TAG and zero hDevice while preserving physical events", () => {
+  const tag = 0x4f50534bn;
+  assert.equal(
+    classifyRawMouse({ hDevice: 0n, buttonFlags: 0, lastX: 12, lastY: 0 }, tag),
+    null,
+  );
+  assert.equal(
+    classifyRawMouse(
+      { hDevice: 123n, buttonFlags: 1, lastX: 0, lastY: 0, extra: Number(tag) },
+      tag,
+    ),
+    null,
+  );
+  assert.deepEqual(
+    classifyRawMouse(
+      { hDevice: 123n, buttonFlags: 0, lastX: 8, lastY: -2, extra: 0 },
+      tag,
+    ),
+    { userInput: false, mouseMove: true },
+  );
+  assert.deepEqual(
+    classifyRawMouse(
+      { hDevice: 123n, buttonFlags: 0x0001, lastX: 0, lastY: 0, extra: 0 },
+      tag,
+    ),
+    { userInput: true, mouseMove: false },
+  );
+  assert.deepEqual(
+    classifyRawMouse(
+      { hDevice: 123n, buttonFlags: 0x0400, lastX: 0, lastY: 0, extra: 0 },
+      tag,
+    ),
+    { userInput: true, mouseMove: false },
+  );
+
+  assert.equal(
+    classifyRawKeyboard(
+      { hDevice: 0n, flags: 0, vkey: 0x41, message: 0x0100 },
+      tag,
+    ),
+    null,
+  );
+  assert.equal(
+    classifyRawKeyboard(
+      {
+        hDevice: 99n,
+        flags: 0,
+        vkey: 0x41,
+        message: 0x0100,
+        extra: Number(tag),
+      },
+      tag,
+    ),
+    null,
+  );
+  assert.equal(
+    classifyRawKeyboard(
+      { hDevice: 99n, flags: 1, vkey: 0x1b, message: 0x0101 },
+      tag,
+    ),
+    null,
+  );
+  assert.deepEqual(
+    classifyRawKeyboard(
+      { hDevice: 99n, flags: 0, vkey: 0x1b, message: 0x0100, extra: 0 },
+      tag,
+    ),
+    { userInput: true, escape: true },
+  );
+  assert.deepEqual(
+    classifyRawKeyboard(
+      { hDevice: 99n, flags: 0, vkey: 0x41, message: 0x0104, extra: 0 },
+      tag,
+    ),
+    { userInput: true, escape: false },
+  );
+});
+
+test("Windows live createHookMonitor starts cleanly and reports active mode", async (t) => {
+  if (process.platform !== "win32") return;
+  const live = createHookMonitor({ enabled: true });
+  t.after(() => live.stop());
+  live.start();
+  assert.equal(await live.waitReady(2000), true);
+  assert.equal(live.ready(), true);
+  assert.equal(live.failed(), false);
+  assert.ok([1, 2].includes(live.mode()));
+  live.stop();
 });

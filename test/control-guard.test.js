@@ -784,3 +784,57 @@ test("after with settle waits for click animation convergence using strict patch
     ),
   );
 });
+
+test("Guard uses lazy single-point probe when share is false and adapter supports probe", async () => {
+  let snapshotCalls = 0;
+  const probeCalls = [];
+  const events = [];
+  let probeResult = view(button);
+  const guard = new Guard({
+    bounds: () => bounds,
+    access: new Access(
+      {
+        snapshot: async () => {
+          snapshotCalls++;
+          return view(button);
+        },
+        probe: async (arg) => {
+          probeCalls.push({ x: arg.x, y: arg.y, timeoutMs: arg.timeoutMs });
+          return probeResult;
+        },
+        press: () => {
+          events.push("press");
+          return true;
+        },
+        matches: () => true,
+      },
+      120,
+    ),
+    read: async () => "before",
+    patchMatches: (a, b) => a === b,
+    approve: async () => {
+      events.push("ask");
+      return true;
+    },
+    delay: noop,
+  });
+
+  await guard.observe("before", false);
+  assert.equal(snapshotCalls, 0);
+
+  const beforeHit = await guard.before(click, noop);
+  assert.equal(snapshotCalls, 0);
+  assert.equal(probeCalls.length, 1);
+  assert.deepEqual(probeCalls[0], { x: 600, y: 400, timeoutMs: 150 });
+  assert.deepEqual(beforeHit, { pressed: true });
+  assert.deepEqual(events, ["ask", "press"]);
+
+  events.length = 0;
+  probeResult = null;
+  await guard.observe("before", false);
+  const fallback = await guard.before(click, noop);
+  assert.equal(snapshotCalls, 0);
+  assert.equal(probeCalls.length, 2);
+  assert.equal(fallback.pressed, undefined);
+  assert.deepEqual(events, ["ask"]);
+});
