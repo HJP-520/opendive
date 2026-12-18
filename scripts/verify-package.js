@@ -66,6 +66,8 @@ module.exports = async ({
     "/app/opencode.js",
     "/app/win-hooks.js",
     "/app/win-hooks-worker.js",
+    "/app/coordinates.js",
+    "/app/frame-ring.js",
     "/node_modules/tesseract-wasm/dist/tesseract-core.wasm",
     "/node_modules/tesseract-wasm/dist/tesseract-core-fallback.wasm",
     "/node_modules/@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz",

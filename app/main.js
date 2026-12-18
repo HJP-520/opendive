@@ -102,6 +102,8 @@ const { Guard, needsReview, mutates } = require("./controls/guard");
 const { cost } = require("./controls/cost");
 const { acquireActingLock } = require("./acting-lock");
 const { createHookMonitor } = require("./win-hooks");
+const { createFrameRing } = require("./frame-ring");
+const { normalizedToDip, normalizedToPoint } = require("./coordinates");
 const { Answer } = require("./controls/answer");
 const { frontApp } = require("./controls/front");
 const { Numbers, numberCommand } = require("./controls/numbers");
@@ -215,6 +217,7 @@ const winHooks = createHookMonitor({
   enabled: process.platform === "win32" && !waylandOnly,
   eventTag: driver.eventTag || 0n,
   onDoubleEscape: () => {
+    cooldownUntil = Date.now() + PREEMPT_COOLDOWN_MS;
     try {
       driver.releaseAll?.();
     } catch {}
@@ -281,8 +284,11 @@ const trace = (text, values) => {
   return out;
 };
 // The request as it was typed or heard, so nobody has to repeat it.
+const PREEMPT_COOLDOWN_MS = 350;
+const frameRing = createFrameRing({ capacity: 12 });
 let request = "",
   requestExternal = false,
+  cooldownUntil = 0,
   acted = false,
   pendingInspects = [];
 function problem(message) {
@@ -1043,10 +1049,18 @@ function cancel() {
   guard.reset(numbers.active);
   disarm();
   epoch++;
+  winHooks.bumpEpoch?.();
   ui("cancel");
   if (!numbers.active) clearOverlay();
 }
-function stop(message = "", { cancelNote = false } = {}) {
+function stop(message = "", { cancelNote = false, preempted = false } = {}) {
+  if (
+    preempted ||
+    (typeof message === "string" && message.includes("You took control"))
+  ) {
+    cooldownUntil = Date.now() + PREEMPT_COOLDOWN_MS;
+  }
+  frameRing.clear();
   const wasActive =
     busy || voice || pausedTask || reviewing() || numbers.active;
   numbers.clear();
@@ -1258,7 +1272,9 @@ function mark(s) {
   overlay.showInactive();
   overlay.webContents.send("mark", s);
   clearTimeout(clearMarks);
-  if (s.action !== "numbers") clearMarks = setTimeout(clearOverlay, 7000);
+  const ttl =
+    Number.isFinite(s.ttlMs) && s.ttlMs > 0 ? Math.min(30000, s.ttlMs) : 7000;
+  if (s.action !== "numbers") clearMarks = setTimeout(clearOverlay, ttl);
 }
 async function openProgram(name) {
   if (folders.includes(name)) {
@@ -1360,8 +1376,10 @@ async function act(steps, localOnly = false) {
 async function runBatch(steps, localOnly, resolveStep) {
   if (executing === epoch || reviewing())
     throw Error("Paused · Another action is pending.");
-  const token = (executing = epoch);
   const mutating = steps.some((s) => mutates(s));
+  if (!localOnly && mutating && Date.now() < cooldownUntil)
+    throw Error("Paused · You just took control. Wait a moment and try again.");
+  const token = (executing = epoch);
   let lock = null;
   try {
     if (mutating) lock = acquireActingLock();
@@ -1400,14 +1418,19 @@ async function execute(steps, localOnly, resolveStep) {
   let last = await cursor(),
     hookSnap = winHooks.snapshot(),
     result = "";
-  const check = async (reviewed = false) => {
+  const assertAtomicFence = () => {
     if (token !== epoch) throw Error("Cancelled");
+    if (winHooks.epochMatches && !winHooks.epochMatches(hookSnap))
+      throw Error("Paused · You took control");
+  };
+  const check = async (reviewed = false) => {
+    assertAtomicFence();
     const current = await cursor();
     if (reviewed) {
       last = current;
       hookSnap = winHooks.snapshot();
     }
-    if (token !== epoch) throw Error("Cancelled");
+    assertAtomicFence();
     if (winHooks.failed())
       throw Error(tr("Paused · Input monitor stopped. Ask again."));
     if (
@@ -1651,6 +1674,7 @@ async function execute(steps, localOnly, resolveStep) {
         alignWindowsPointer(last, observed, screen, driver.move, mode);
       }
       if (a.includes("click")) {
+        assertAtomicFence();
         await driver.click(
           last,
           a === "right_click"
@@ -1663,24 +1687,12 @@ async function execute(steps, localOnly, resolveStep) {
         if (targetPoint) arrived = true;
       }
       if (a === "drag") {
-        const endPoint = {
-          x:
-            bounds.x +
-            Math.min(
-              bounds.width - 1,
-              Math.round((s.x2 * bounds.width) / 1000),
-            ),
-          y:
-            bounds.y +
-            Math.min(
-              bounds.height - 1,
-              Math.round((s.y2 * bounds.height) / 1000),
-            ),
-        };
+        const endPoint = normalizedToDip(s.x2, s.y2, bounds);
         const start = last;
         const button = s.button || "left";
         const dragFrames = config.slow ? 20 : 10;
         await check();
+        assertAtomicFence();
         await driver.mouseDown(start, button);
         for (let i = 1; i <= dragFrames; i++) {
           await check();
@@ -1699,9 +1711,11 @@ async function execute(steps, localOnly, resolveStep) {
       if (a === "hold") {
         if (s.text.startsWith("mouse_")) {
           await check();
+          assertAtomicFence();
           await driver.mouseDown(last, s.text.slice(6));
         } else {
           await checkKeys();
+          assertAtomicFence();
           await driver.keyDown(s.text);
         }
       }
@@ -1718,6 +1732,7 @@ async function execute(steps, localOnly, resolveStep) {
       }
       if (a === "scroll") {
         await check();
+        assertAtomicFence();
         await driver.scroll(s.dy || 0, s.dx || 0);
       }
       if (a === "press") {
@@ -1729,6 +1744,7 @@ async function execute(steps, localOnly, resolveStep) {
           globalShortcut.isRegistered("Escape");
         if (sendEscape) globalShortcut.unregister("Escape");
         try {
+          assertAtomicFence();
           await driver.press(s.text, signal);
         } finally {
           if (sendEscape && token === epoch && (busy || voice)) watchEscape();
@@ -1765,6 +1781,7 @@ async function execute(steps, localOnly, resolveStep) {
           ? [s.text]
           : s.text.match(/.{1,60}/gsu)) {
           await checkKeys();
+          assertAtomicFence();
           await driver.type(chunk, signal);
           await delay(12);
         }
@@ -2354,8 +2371,10 @@ function windowFor(file, options) {
 }
 function cleanup() {
   numbers.clear();
+  frameRing.clear();
   guard.reset();
   epoch++;
+  winHooks.bumpEpoch?.();
   disarm();
   stopActiveWatch?.();
   stopActiveWatch = null;
@@ -2442,6 +2461,7 @@ else
       ...primary().bounds,
     });
     overlay.setIgnoreMouseEvents(true);
+    overlay.setContentProtection?.(true);
     bar = windowFor("bar", {
       ...compact,
       ...(mac ? { type: "panel" } : type),
@@ -2492,34 +2512,19 @@ else
           (typeof process.geteuid === "function"
             ? process.geteuid() === 0
             : null);
-        const mapPoint = (nx, ny) => {
-          if (!Number.isFinite(nx) || !Number.isFinite(ny) || !bounds)
-            return null;
-          const dip = {
-            x:
-              bounds.x +
-              Math.min(
-                bounds.width - 1,
-                Math.round((nx * bounds.width) / 1000),
-              ),
-            y:
-              bounds.y +
-              Math.min(
-                bounds.height - 1,
-                Math.round((ny * bounds.height) / 1000),
-              ),
-          };
-          let screenPoint = dip;
-          try {
-            screenPoint =
-              mac || compositor ? dip : screen.dipToScreenPoint(dip);
-          } catch {}
-          return {
-            normalized: { x: nx, y: ny },
-            dip,
-            screen: screenPoint,
-          };
-        };
+        const mapPoint = (nx, ny) =>
+          normalizedToPoint(nx, ny, {
+            bounds,
+            scaleFactor,
+            useDip: mac || compositor,
+            dipToScreenPoint: (dip) => {
+              try {
+                return screen.dipToScreenPoint(dip);
+              } catch {
+                return dip;
+              }
+            },
+          });
         const analyzed = steps.map((step, index) => {
           const review = needsReview(step);
           const kind = review ? cost(step, { app: appInfo }) : null;
@@ -2590,16 +2595,45 @@ else
           requestExternal = true;
           return run(text, { external: true });
         },
-        act: async (steps, { includeImage = false, dryRun = false } = {}) => {
+        act: async (
+          steps,
+          { includeImage = false, dryRun = false, sourceFrameId = null } = {},
+        ) => {
           if (dryRun) return previewSteps(steps);
           validate(steps, { requireEffect: true });
+          if (Date.now() < cooldownUntil) {
+            throw Error(
+              "Paused · You just took control. Wait a moment and try again.",
+            );
+          }
           if (busy || reviewing() || executing === epoch)
             throw Error("Paused · Another action is pending.");
-          const priorObservation =
+          let priorObservation = null;
+          if (sourceFrameId != null) {
+            const ref = frameRing.get(sourceFrameId);
+            if (!ref) {
+              throw Error(
+                "Paused · The referenced frame is no longer available. Observe the screen again.",
+              );
+            }
+            if (Date.now() - ref.capturedAt > 15000) {
+              throw Error(
+                "Paused · The referenced frame expired. Observe the screen again.",
+              );
+            }
+            priorObservation = {
+              frame: ref.frame,
+              at: ref.observedAt ?? 0,
+            };
+          } else if (
             guard.observation?.frame &&
             guard.now() - (guard.observation.at ?? 0) <= 15000
-              ? { frame: guard.observation.frame, at: guard.observation.at }
-              : null;
+          ) {
+            priorObservation = {
+              frame: guard.observation.frame,
+              at: guard.observation.at,
+            };
+          }
           cancel();
           watchEscape();
           clearTimeout(idleTimer);
@@ -2637,7 +2671,25 @@ else
                 if (token !== epoch)
                   return { ok: false, kind: "stopped", text: "Stopped" };
               }
-              snapshotPayload = { ...snap, imageDataUrl };
+              const display = compositor ? null : primary();
+              const entry = frameRing.push({
+                frame: imageDataUrl,
+                capturedAt: Date.now(),
+                observedAt: guard.now(),
+                windowId: driver.active?.() ?? "",
+                activeApp: snap.activeApp,
+                displayId: display?.id ?? null,
+                bounds: snap.bounds,
+                scaleFactor: display?.scaleFactor ?? 1,
+              });
+              snapshotPayload = {
+                ...snap,
+                imageDataUrl,
+                frameId: entry.frameId,
+                capturedAt: entry.capturedAt,
+                scaleFactor: entry.scaleFactor,
+                displayId: entry.displayId,
+              };
             }
             if (token !== epoch)
               return { ok: false, kind: "stopped", text: "Stopped" };
@@ -2672,20 +2724,57 @@ else
         halt: () => stop("", { cancelNote: true }),
         observe: async ({ includeImage = true, region = null } = {}) => {
           const snapshot = await desktopState();
-          if (!includeImage) return snapshot;
+          const display = compositor ? null : primary();
+          const displayId = display?.id ?? null;
+          const scaleFactor = display?.scaleFactor ?? 1;
+          const capturedAt = Date.now();
+          if (!includeImage) {
+            return {
+              ...snapshot,
+              capturedAt,
+              displayId,
+              scaleFactor,
+              latestFrameId: frameRing.latest()?.frameId ?? null,
+            };
+          }
           const shouldRestore = visibility?.park();
           if (shouldRestore) await delay(55);
           try {
             if (region) {
               const imageDataUrl = await media("crop", region);
-              return { ...snapshot, region, imageDataUrl };
+              return {
+                ...snapshot,
+                region,
+                imageDataUrl,
+                capturedAt,
+                displayId,
+                scaleFactor,
+                latestFrameId: frameRing.latest()?.frameId ?? null,
+              };
             }
             const imageDataUrl = await media("frame");
             if (!busy && !reviewing()) {
               await guard.observe(imageDataUrl, false).catch(() => {});
             }
+            const entry = frameRing.push({
+              frame: imageDataUrl,
+              capturedAt,
+              observedAt: guard.now(),
+              windowId: driver.active?.() ?? "",
+              activeApp: snapshot.activeApp,
+              displayId,
+              bounds: snapshot.bounds,
+              scaleFactor,
+            });
             if (!busy && !voice && !compositor) ui("release");
-            return { ...snapshot, imageDataUrl };
+            return {
+              ...snapshot,
+              imageDataUrl,
+              frameId: entry.frameId,
+              capturedAt: entry.capturedAt,
+              displayId,
+              scaleFactor,
+            };
           } finally {
             if (shouldRestore) visibility.restore();
           }
@@ -2734,6 +2823,7 @@ else
     });
     function displayChanged() {
       if (bar.isDestroyed()) return;
+      frameRing.clear();
       if (busy || reviewing() || numbers.active || numberedEpoch === epoch)
         stop(tr("Display changed. Ask again."));
       position();

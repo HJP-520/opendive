@@ -485,6 +485,17 @@ function createMcpBridge({
           error: error?.message || "Invalid steps.",
         });
       }
+      const sourceFrameId =
+        body.sourceFrameId == null ? null : body.sourceFrameId;
+      if (
+        sourceFrameId !== null &&
+        (!Number.isInteger(sourceFrameId) || sourceFrameId < 1)
+      ) {
+        return sendJson(res, 400, {
+          ok: false,
+          error: "Invalid sourceFrameId.",
+        });
+      }
       if (Boolean(body.dryRun)) {
         try {
           const preview = await act(body.steps, {
@@ -524,15 +535,29 @@ function createMcpBridge({
         act(body.steps, {
           includeImage: Boolean(body.includeImage),
           dryRun: false,
+          ...(sourceFrameId !== null ? { sourceFrameId } : {}),
         }),
       )
         .then((resPayload) => {
-          const { imageDataUrl, activeApp, bounds, cursor, ...rest } =
-            resPayload || {};
+          const {
+            imageDataUrl,
+            activeApp,
+            bounds,
+            cursor,
+            frameId,
+            capturedAt,
+            scaleFactor,
+            displayId,
+            ...rest
+          } = resPayload || {};
           const extra = {
             ...(activeApp !== undefined ? { activeApp } : {}),
             ...(bounds !== undefined ? { bounds } : {}),
             ...(cursor !== undefined ? { cursor } : {}),
+            ...(frameId !== undefined ? { frameId } : {}),
+            ...(capturedAt !== undefined ? { capturedAt } : {}),
+            ...(scaleFactor !== undefined ? { scaleFactor } : {}),
+            ...(displayId !== undefined ? { displayId } : {}),
             ...(imageDataUrl ? { imageDataUrl } : {}),
           };
           settleTask(

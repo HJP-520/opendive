@@ -66,12 +66,14 @@ const kbdCallback = koffi.register((nCode, wParam, lParam) => {
       );
       if (hit?.userInput) {
         Atomics.add(slots, SLOT.userInputSeq, 1);
+        Atomics.add(slots, SLOT.epochSeq, 1);
       }
       if (hit?.escape) {
         Atomics.add(slots, SLOT.escapeSeq, 1);
         const now = performance.now();
         if (isDoubleEscape(lastEscAt, now)) {
           Atomics.add(slots, SLOT.escapeDoubleSeq, 1);
+          Atomics.add(slots, SLOT.epochSeq, 1);
           lastEscAt = -Infinity;
         } else {
           lastEscAt = now;
@@ -92,7 +94,10 @@ const mouseCallback = koffi.register((nCode, wParam, lParam) => {
         EVENT_TAG,
       );
       if (hit?.mouseMove) Atomics.add(slots, SLOT.userMoveSeq, 1);
-      else if (hit?.userInput) Atomics.add(slots, SLOT.userInputSeq, 1);
+      else if (hit?.userInput) {
+        Atomics.add(slots, SLOT.userInputSeq, 1);
+        Atomics.add(slots, SLOT.epochSeq, 1);
+      }
     }
   } catch {}
   return CallNextHookEx(null, nCode, wParam, lParam);

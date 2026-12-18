@@ -21,6 +21,7 @@ const SLOT = {
   escapeDoubleSeq: 3,
   userInputSeq: 4,
   userMoveSeq: 5,
+  epochSeq: 6,
 };
 
 function classifyKeyboard(wParam, vkCode, extra, eventTag = 0n) {
@@ -168,7 +169,24 @@ function createHookMonitor({
     return {
       userInputSeq: Atomics.load(slots, SLOT.userInputSeq),
       escapeDoubleSeq: Atomics.load(slots, SLOT.escapeDoubleSeq),
+      epochSeq: Atomics.load(slots, SLOT.epochSeq),
     };
+  }
+
+  function epochSeq() {
+    return Atomics.load(slots, SLOT.epochSeq);
+  }
+
+  function bumpEpoch() {
+    return Atomics.add(slots, SLOT.epochSeq, 1) + 1;
+  }
+
+  function epochMatches(snap) {
+    return (
+      !snap ||
+      snap.epochSeq === undefined ||
+      Atomics.load(slots, SLOT.epochSeq) === snap.epochSeq
+    );
   }
 
   function userInputSince(snap) {
@@ -216,7 +234,18 @@ function createHookMonitor({
     current.once("exit", () => clearTimeout(timer));
   }
 
-  return { start, stop, ready, waitReady, snapshot, userInputSince, failed };
+  return {
+    start,
+    stop,
+    ready,
+    waitReady,
+    snapshot,
+    userInputSince,
+    failed,
+    epochSeq,
+    bumpEpoch,
+    epochMatches,
+  };
 }
 
 module.exports = {

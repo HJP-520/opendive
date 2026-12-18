@@ -31,8 +31,15 @@ function drawLine(el, x, y, w, h) {
   svg.innerHTML = '<line x2="100%" y2="100%"/>';
   el.append(svg);
 }
-sky.on("clear", () => document.body.replaceChildren());
+let clearTimer = null;
+sky.on("clear", () => {
+  clearTimeout(clearTimer);
+  clearTimer = null;
+  document.body.replaceChildren();
+});
 sky.on("mark", (s) => {
+  clearTimeout(clearTimer);
+  clearTimer = null;
   if (s.action === "numbers") {
     document.body.replaceChildren();
     for (const [i, { x, y }] of s.points.entries()) {
@@ -48,11 +55,18 @@ sky.on("mark", (s) => {
   const y = (s.y * innerHeight) / 1000;
   if (s.action === "label") {
     place(el, x, y, 0, 0);
-    return placeLabel(el, s);
+    placeLabel(el, s);
+  } else {
+    const w = ((s.w || 0) * innerWidth) / 1000;
+    const h = ((s.h || 0) * innerHeight) / 1000;
+    if (s.action === "line") drawLine(el, x, y, w, h);
+    else drawBox(el, x, y, w, h);
+    if (s.text) placeCaption(el, s.text);
   }
-  const w = ((s.w || 0) * innerWidth) / 1000;
-  const h = ((s.h || 0) * innerHeight) / 1000;
-  if (s.action === "line") drawLine(el, x, y, w, h);
-  else drawBox(el, x, y, w, h);
-  if (s.text) placeCaption(el, s.text);
+  const ttl =
+    Number.isFinite(s.ttlMs) && s.ttlMs > 0 ? Math.min(30000, s.ttlMs) : 7500;
+  clearTimer = setTimeout(() => {
+    clearTimer = null;
+    document.body.replaceChildren();
+  }, ttl);
 });

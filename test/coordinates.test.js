@@ -1,0 +1,92 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const {
+  clamp,
+  normalizedToDip,
+  normalizedToPoint,
+  roiToNormalized,
+  expandRegion,
+  normalizedToCropPixels,
+} = require("../app/coordinates");
+
+test("normalizedToDip and normalizedToPoint handle 100/125/150/200% scaling and negative secondary monitors", () => {
+  assert.equal(clamp(1200, 0, 1000), 1000);
+  assert.equal(clamp(-5, 0, 1000), 0);
+
+  const primary100 = normalizedToPoint(500, 500, {
+    bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+    scaleFactor: 1,
+  });
+  assert.deepEqual(primary100.dip, { x: 960, y: 540 });
+  assert.deepEqual(primary100.screen, { x: 960, y: 540 });
+
+  for (const scaleFactor of [1.25, 1.5, 2]) {
+    const scaled = normalizedToPoint(250, 500, {
+      bounds: { x: 0, y: 0, width: 1600, height: 900 },
+      scaleFactor,
+    });
+    assert.deepEqual(scaled.dip, { x: 400, y: 450 });
+    assert.deepEqual(scaled.screen, {
+      x: Math.round(400 * scaleFactor),
+      y: Math.round(450 * scaleFactor),
+    });
+  }
+
+  const secondaryLeft = normalizedToPoint(500, 500, {
+    bounds: { x: -1920, y: 120, width: 1920, height: 1080 },
+    dipToScreenPoint: (p) => ({
+      x: Math.round(p.x * 1.5),
+      y: Math.round(p.y * 1.5),
+    }),
+  });
+  assert.deepEqual(secondaryLeft.dip, { x: -960, y: 660 });
+  assert.deepEqual(secondaryLeft.screen, { x: -1440, y: 990 });
+
+  const dipOnly = normalizedToPoint(1000, 1000, {
+    bounds: { x: 0, y: 0, width: 1000, height: 800 },
+    scaleFactor: 2,
+    useDip: true,
+  });
+  assert.deepEqual(dipOnly.dip, { x: 999, y: 799 });
+  assert.deepEqual(dipOnly.screen, { x: 999, y: 799 });
+
+  assert.equal(normalizedToDip(100, 100, null), null);
+  assert.equal(
+    normalizedToDip(NaN, 100, { x: 0, y: 0, width: 100, height: 100 }),
+    null,
+  );
+});
+
+test("roiToNormalized, expandRegion, and normalizedToCropPixels handle edge clamping and downsampling", () => {
+  const mapped = roiToNormalized(500, 250, {
+    x: 100,
+    y: 200,
+    w: 200,
+    h: 400,
+  });
+  assert.deepEqual(mapped, { x: 200, y: 300 });
+
+  const padded = expandRegion(
+    { x: 10, y: 20, w: 100, h: 100 },
+    { padding: 0.25 },
+  );
+  assert.equal(padded.x, 0);
+  assert.equal(padded.y, 0);
+  assert.ok(padded.w > 100 && padded.x + padded.w <= 1000);
+
+  const crop = normalizedToCropPixels(
+    { x: 0, y: 0, w: 500, h: 500 },
+    3840,
+    2160,
+    { maxSide: 1024 },
+  );
+  assert.deepEqual(crop, {
+    x: 0,
+    y: 0,
+    width: 1920,
+    height: 1080,
+    effectiveScale: 1024 / 1920,
+    outWidth: 1024,
+    outHeight: 576,
+  });
+});

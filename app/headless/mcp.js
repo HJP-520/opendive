@@ -349,6 +349,12 @@ const TOOLS = [
           description:
             "Validate and analyze steps (normalized values, coordinate mapping, approval requirements, warnings) without capturing the screen, sending input, or pre-approving actions (default false).",
         },
+        sourceFrameId: {
+          type: "integer",
+          minimum: 1,
+          description:
+            "Optional frameId returned by an earlier opensky_observe or opensky_act call. If the frame was evicted, cancelled, or expired (>15s), execution pauses instead of acting on stale visuals.",
+        },
       },
       required: ["steps"],
       additionalProperties: false,
@@ -638,9 +644,16 @@ function createHandlers({
       waitMs = 30000,
       includeImage = false,
       dryRun = false,
+      sourceFrameId = null,
     } = {}) {
       if (!Array.isArray(steps) || !steps.length) {
         throw Error("steps must be a non-empty array.");
+      }
+      if (
+        sourceFrameId != null &&
+        (!Number.isInteger(sourceFrameId) || sourceFrameId < 1)
+      ) {
+        throw Error("sourceFrameId must be a positive integer.");
       }
       const { bridge, launched } = await ensureBridge(autoLaunch);
       const timeout =
@@ -657,6 +670,7 @@ function createHandlers({
           waitMs: timeout,
           includeImage: wantImage,
           dryRun: Boolean(dryRun),
+          ...(sourceFrameId != null ? { sourceFrameId } : {}),
         },
         timeout + 5000,
       );

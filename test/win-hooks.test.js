@@ -118,5 +118,42 @@ test("createHookMonitor tracks ready state, failure state, and rapid stop/start"
   failing.start();
   assert.equal(await failing.waitReady(1000), false);
   assert.equal(failing.failed(), true);
+  await new Promise((r) => setTimeout(r, 60));
   assert.ok(failCalls >= 1);
+});
+
+test("createHookMonitor tracks shared atomic epochSeq across bumpEpoch and worker increments", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "opensky-epoch-test-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const epochWorker = path.join(dir, "epoch-worker.js");
+  fs.writeFileSync(
+    epochWorker,
+    [
+      "const { workerData } = require('node:worker_threads');",
+      "const slots = new Int32Array(workerData.sab);",
+      "Atomics.store(slots, 1, 1);",
+      "setTimeout(() => { Atomics.add(slots, 6, 1); }, 30);",
+      "setTimeout(() => {}, 5000);",
+    ].join("\n"),
+  );
+  const monitor = createHookMonitor({
+    enabled: true,
+    workerPath: epochWorker,
+  });
+  t.after(() => monitor.stop());
+  monitor.start();
+  assert.equal(await monitor.waitReady(1000), true);
+
+  const snap = monitor.snapshot();
+  assert.equal(typeof snap.epochSeq, "number");
+  assert.equal(monitor.epochMatches(snap), true);
+
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(monitor.epochMatches(snap), false);
+
+  const snap2 = monitor.snapshot();
+  assert.equal(monitor.epochMatches(snap2), true);
+  monitor.bumpEpoch();
+  assert.equal(monitor.epochMatches(snap2), false);
 });

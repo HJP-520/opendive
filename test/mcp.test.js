@@ -822,3 +822,120 @@ test("MCP server exposes dryRun, region observe, cli exclusivity, elevated statu
   assert.ok(!cliResult.results[0].argv.includes("--help"));
   assert.deepEqual(cliResult.results[0].lines, ["--help", "中文\n换行"]);
 });
+
+test("MCP bridge and server validate and forward sourceFrameId and observe frame metadata", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "opensky-mcp-frame-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const bridgeFile = path.join(dir, "mcp-bridge.json");
+  const seenAct = [];
+  const bridge = createMcpBridge({
+    userDataDir: dir,
+    state: () => ({
+      busy: false,
+      configured: true,
+      provider: "opencode",
+      model: "hy4-flash",
+      version: "0.9.0",
+      pid: process.pid,
+      elevated: false,
+    }),
+    submit: async () => {},
+    act: async (steps, opts) => {
+      seenAct.push({ steps, opts });
+      return {
+        ok: true,
+        kind: "done",
+        text: "Executed",
+        frameId: 12,
+        capturedAt: 1797588000123,
+        scaleFactor: 1.5,
+        displayId: 1,
+        imageDataUrl: "data:image/jpeg;base64,/9j/4AAQ",
+      };
+    },
+    halt: () => {},
+    observe: async ({ includeImage }) =>
+      includeImage
+        ? {
+            activeApp: "LCEDA",
+            frameId: 11,
+            capturedAt: 1797588000000,
+            scaleFactor: 1.5,
+            displayId: 1,
+            imageDataUrl: "data:image/jpeg;base64,/9j/4AAQ",
+          }
+        : {
+            activeApp: "LCEDA",
+            capturedAt: 1797588000050,
+            scaleFactor: 1.5,
+            displayId: 1,
+            latestFrameId: 11,
+          },
+  });
+  await bridge.start();
+  t.after(() => bridge.close());
+
+  const server = createMcpServer({ bridgeFile });
+
+  const obs = await server.handleMessage({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "tools/call",
+    params: { name: "opensky_observe", arguments: {} },
+  });
+  assert.equal(JSON.parse(obs.result.content[0].text).frameId, 11);
+
+  const metaObs = await server.handleMessage({
+    jsonrpc: "2.0",
+    id: 2,
+    method: "tools/call",
+    params: { name: "opensky_observe", arguments: { includeImage: false } },
+  });
+  assert.equal(JSON.parse(metaObs.result.content[0].text).latestFrameId, 11);
+
+  const actWithFrame = await server.handleMessage({
+    jsonrpc: "2.0",
+    id: 3,
+    method: "tools/call",
+    params: {
+      name: "opensky_act",
+      arguments: {
+        sourceFrameId: 11,
+        includeImage: true,
+        steps: [{ action: "click", x: 100, y: 200, effect: "none" }],
+      },
+    },
+  });
+  assert.equal(seenAct[0].opts.sourceFrameId, 11);
+  const actBody = JSON.parse(actWithFrame.result.content[0].text);
+  assert.equal(actBody.frameId, 12);
+  assert.equal(actBody.scaleFactor, 1.5);
+
+  const badSource = await server.handleMessage({
+    jsonrpc: "2.0",
+    id: 4,
+    method: "tools/call",
+    params: {
+      name: "opensky_act",
+      arguments: {
+        sourceFrameId: 0,
+        steps: [{ action: "click", x: 100, y: 200, effect: "none" }],
+      },
+    },
+  });
+  assert.equal(badSource.result.isError, true);
+
+  const info = JSON.parse(fs.readFileSync(bridgeFile, "utf8"));
+  const badBridgeFrame = await fetch(`http://127.0.0.1:${info.port}/act`, {
+    method: "POST",
+    headers: {
+      Authorization: "Bearer " + info.token,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      sourceFrameId: -1,
+      steps: [{ action: "click", x: 100, y: 200, effect: "none" }],
+    }),
+  });
+  assert.equal(badBridgeFrame.status, 400);
+});
