@@ -7,13 +7,27 @@ const {
   nativeImage,
 } = require("electron");
 const { question } = require("./question");
+const { onTop } = require("../visibility");
 
 // Compare the same patch of the proposed and current view. This catches a
 // moving target even when the app offers no usable accessibility metadata.
-function region(frame, step, marker) {
+function region(frame, step, marker, area) {
   const image = nativeImage.createFromDataURL(frame);
   const { width, height } = image.getSize();
   if (!width || !height) throw Error("Cannot check the current screen.");
+  if (area) {
+    const edge = 2;
+    const left = Math.max(0, Math.floor((area.x * width) / 1000) - edge),
+      top = Math.max(0, Math.floor((area.y * height) / 1000) - edge);
+    const right = Math.ceil(((area.x + area.w) * width) / 1000) + edge,
+      bottom = Math.ceil(((area.y + area.h) * height) / 1000) + edge;
+    return image.crop({
+      x: left,
+      y: top,
+      width: Math.min(width, right) - left,
+      height: Math.min(height, bottom) - top,
+    });
+  }
   if (!step.action.includes("click")) return image;
   const w = Math.min(240, width),
     h = Math.min(108, height);
@@ -31,27 +45,37 @@ function region(frame, step, marker) {
   }
   return image.crop({ x, y, width: w, height: h });
 }
-function patchMatches(old, current, step, { strict = false } = {}) {
+function patchMatches(old, current, step, options) {
   if (!old || !current) return false;
   if (old === current) return !nativeImage.createFromDataURL(old).isEmpty();
-  const a = region(old, step),
-    b = region(current, step);
+  const isArea =
+    options &&
+    typeof options === "object" &&
+    Number.isFinite(options.x) &&
+    Number.isFinite(options.y) &&
+    Number.isFinite(options.w) &&
+    Number.isFinite(options.h);
+  const area = isArea ? options : null;
+  const strict = isArea ? true : Boolean(options?.strict);
+  const a = region(old, step, null, area),
+    b = region(current, step, null, area);
   const size = a.getSize(),
     other = b.getSize();
   if (!size.width || !size.height) return false;
   if (size.width !== other.width || size.height !== other.height) return false;
   // Typing and key chords already lock the active window/handle via OS checks;
   // full-screen pixel diffs break on live wallpapers (e.g. Wallpaper Engine).
-  if (!strict && !step.action.includes("click")) return true;
+  if (!strict && !area && !step.action.includes("click")) return true;
   const first = a.toBitmap(),
     second = b.toBitmap();
   if (!first.length || first.length !== second.length) return false;
-  // Strict mode checks post-action feedback (0.3% / 84 diff); non-strict before/recheck
-  // tolerates Acrylic shimmer and cursor blink over live wallpapers (2.5% / 100 diff).
+  // Strict/area mode checks focused field or post-action feedback (0.3% / 84 diff,
+  // with a 78-pixel floor for small text boxes); non-strict before/recheck tolerates
+  // Acrylic shimmer and cursor blink over live wallpapers (2.5% / 100 diff).
   let different = 0;
   const pixels = first.length / 4;
   const limit = strict
-    ? Math.min(320, Math.ceil(pixels * 0.003))
+    ? Math.min(320, Math.max(area ? 78 : 0, Math.ceil(pixels * 0.003)))
     : Math.ceil(pixels * 0.025);
   const channelThreshold = strict ? 84 : 100;
   for (let i = 0; i < first.length; i += 4) {
@@ -115,6 +139,7 @@ function approve(
     anchor,
     globalKeys = true,
     listen,
+    onClick,
     onShortcut,
     onVisible,
     onEnd,
@@ -168,6 +193,7 @@ function approve(
       event.senderFrame === panel.webContents.mainFrame;
     const respond = (event, answer) => {
       if (!trusted(event)) return;
+      onClick?.(answer === true);
       if (answer === "stop") {
         finish(false, "stop");
         onStop?.();
@@ -244,7 +270,7 @@ function approve(
     panel.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     panel.webContents.on("will-navigate", (e) => e.preventDefault());
     panel.setContentProtection(true);
-    panel.setAlwaysOnTop(true, "floating");
+    onTop(panel);
     panel.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
     panel
       .loadFile(path.join(__dirname, "review.html"))

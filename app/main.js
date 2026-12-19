@@ -96,8 +96,14 @@ const { Presence } = require("./presence");
 const { normalizeBaseUrl } = require("./gateway-url");
 const { Updates } = require("./updates");
 const { permissions, requestMicrophone, OldAccess } = require("./permissions");
-const { compact, BarBounds } = require("./bar-bounds");
-const { Visibility, letGo, mail, watchActiveWindow } = require("./visibility");
+const { compact, BarBounds, onlyRoom } = require("./bar-bounds");
+const {
+  Visibility,
+  letGo,
+  mail,
+  onTop,
+  watchActiveWindow,
+} = require("./visibility");
 const { Guard, needsReview, mutates } = require("./controls/guard");
 const { cost } = require("./controls/cost");
 const { acquireActingLock } = require("./acting-lock");
@@ -126,6 +132,7 @@ const {
   movedDuringAction,
   watchMovement,
   alignWindowsPointer,
+  foreground,
   typeWindowsText,
 } = require("./input-guard");
 const { language, translate } = require("./i18n");
@@ -355,7 +362,8 @@ const guard = new Guard({
   read: () => media("frame"),
   front: frontApp,
   approve: async (proposal) => {
-    let keyboard = false;
+    let keyboard = false,
+      clicked = false;
     const spoken = await canHearAnswer(proposal.signal);
     const allowed = await approve(proposal, tr, {
       locale,
@@ -370,6 +378,9 @@ const guard = new Guard({
       onVisible: (visible) => {
         ui("review", visible);
         visibility.review(visible);
+      },
+      onClick: (allow) => {
+        clicked = allow;
       },
       onShortcut: () => {
         keyboard = true;
@@ -395,8 +406,11 @@ const guard = new Guard({
     // The click on Allow belongs to the review. Subsequent input still pauses.
     if (allowed && driver.gnome && !proposal.signal.aborted)
       await driver.reviewed();
-    return allowed;
+    return allowed && (clicked ? "click" : keyboard ? "keys" : true);
   },
+  clicks: () => driver.clicks?.(),
+  strokes: () => driver.strokes?.(),
+  inFront: frontNow,
   reviewMode,
   patchMatches,
 });
@@ -1099,7 +1113,18 @@ function listeningTip() {
 function finish(message, kind = "done") {
   if (guard.unverified || guard.unverifiedClick) {
     kind = "notice";
-    message = unsure(tr);
+    // It held the rest back, because the keys would have gone somewhere else.
+    message = guard.lost
+      ? {
+          title: tr("Paused"),
+          text: tr("Paused · The target changed. Ask again.").replace(
+            /^[^·]+· /,
+            "",
+          ),
+          left: { label: tr("Stop"), act: "dismiss" },
+          right: { label: tr("Carry on"), act: "carry" },
+        }
+      : unsure(tr);
   }
   pausedTask = kind === "paused";
   guard.reset(numbers.active);
@@ -1371,6 +1396,32 @@ async function act(steps, localOnly = false) {
     acted = true;
   return runBatch(steps, localOnly);
 }
+// Whether opening this app brings back a window that's in front already. On
+// Windows, most apps open another one, and text has to wait for that.
+function alreadyThere(name) {
+  const target = programs[name]?.[mac ? 0 : 1];
+  const app = target && frontApp();
+  if (!app) return false;
+  if (mac) return app.file === target + ".app";
+  return (
+    app.id.toLowerCase() === target.replace(/:$/, ".exe") && /:$/.test(target)
+  );
+}
+// Count the person's clicks and keys as they come, from the first picture until
+// nothing is running and the microphone is off. Windows forgets a short click
+// that brought another window to the front.
+let counting;
+function countInput() {
+  if (counting || process.platform !== "win32") return;
+  counting = setInterval(() => {
+    driver.clicks?.();
+    driver.strokes?.();
+    if (busy || voice || executing !== undefined) return;
+    clearInterval(counting);
+    counting = undefined;
+  }, 10);
+  counting.unref?.();
+}
 // A workflow resolves names as the desktop changes. Keep ownership of the
 // desktop and the expected pointer for the entire sequence, including waits.
 async function runBatch(steps, localOnly, resolveStep) {
@@ -1380,6 +1431,7 @@ async function runBatch(steps, localOnly, resolveStep) {
   if (!localOnly && mutating && Date.now() < cooldownUntil)
     throw Error("Paused · You just took control. Wait a moment and try again.");
   const token = (executing = epoch);
+  countInput();
   let lock = null;
   try {
     if (mutating) lock = acquireActingLock();
@@ -1398,14 +1450,25 @@ async function runBatch(steps, localOnly, resolveStep) {
     if (executing === token) executing = undefined;
   }
 }
-async function keyboardTarget(signal) {
+// The same without waiting, or null. Only Windows can tell at once.
+function frontNow() {
+  const window = process.platform === "win32" && driver.active();
+  return window && !driver.passing?.(window) ? window : null;
+}
+// The window that has the keyboard, once Windows has finished moving it.
+const inFront = (check, expected) =>
+  foreground(driver.active, check, delay, {
+    expected,
+    passing: driver.passing,
+  });
+async function keyboardTarget(signal, check, expected) {
   signal.throwIfAborted();
   let target;
-  if (process.platform === "win32") target = driver.active();
+  if (process.platform === "win32") target = await inFront(check, expected);
   else if (driver.keyboardTarget) target = await driver.keyboardTarget(signal);
   else return null;
   signal.throwIfAborted();
-  if (!target) throw Error(tr("Paused · The target changed. Ask again."));
+  if (!target) throw Error("Paused · The target changed. Ask again.");
   return target;
 }
 async function execute(steps, localOnly, resolveStep) {
@@ -1425,6 +1488,8 @@ async function execute(steps, localOnly, resolveStep) {
   };
   const check = async (reviewed = false) => {
     assertAtomicFence();
+    // The question just closed. Its app may not have the keyboard back yet.
+    if (reviewed && process.platform === "win32") await inFront(() => check());
     const current = await cursor();
     if (reviewed) {
       last = current;
@@ -1482,19 +1547,30 @@ async function execute(steps, localOnly, resolveStep) {
         a === "type" ||
         a === "press" ||
         (a === "hold" && !s.text?.startsWith("mouse_"))
-          ? await keyboardTarget(signal)
+          ? await keyboardTarget(signal, check)
           : null;
       const checkKeys = async () => {
+        const changedMsg = "Paused · The target changed. Ask again.";
         if (
           target &&
           process.platform !== "win32" &&
-          (await keyboardTarget(signal)) !== target
+          (await keyboardTarget(signal, check, target)) !== target
         )
-          throw Error(tr("Paused · The target changed. Ask again."));
+          throw Error(changedMsg);
+        await stays?.();
         // A focus lookup can itself await a helper. Check takeover again.
         await check();
-        if (process.platform === "win32" && driver.active() !== target)
-          throw Error(tr("Paused · The target changed. Ask again."));
+        // The window can be away for a moment. A click meanwhile still counts.
+        const both = async () => {
+          await check();
+          await stays?.();
+        };
+        if (
+          process.platform === "win32" &&
+          (await inFront(both, target)) !== target
+        )
+          throw Error(changedMsg);
+        await stays?.();
       };
       const before = localOnly
         ? {}
@@ -1502,16 +1578,36 @@ async function execute(steps, localOnly, resolveStep) {
       if (token !== epoch) throw Error("Cancelled");
       if (before.reviewed) hookSnap = winHooks.snapshot();
       let arrived = false;
+      // What the person does from here on isn't part of this step. `own` is what
+      // Opensky is about to add to the counts.
+      let hand;
+      const starts = (own = {}) => {
+        hand = {
+          ...guard.hands(),
+          own,
+          window: frontNow(),
+          there: a === "open" && alreadyThere(s.text),
+          // Whether keys follow. They must not go where the person just clicked.
+          keys: steps
+            .slice(index + 1)
+            .some(({ action }) => action === "type" || action === "press"),
+        };
+      };
+      starts({ strokes: mac && a === "press" ? 1 : 0 });
+      const stays = !localOnly && target ? guard.stays() : null;
       const verify = async () => {
         if (localOnly) return;
         if (token !== epoch) throw Error("Cancelled");
-        const feedback = await guard.after(s, index < steps.length - 1, {
+        if (a === "move") return guard.hover(s, before);
+        const feedback = await guard.after(s, steps[index + 1], {
           arrived,
           settle: true,
+          hand,
         });
         if (feedback) result = [result, feedback].filter(Boolean).join(" ");
       };
       if (before.pressed) {
+        if (before.hands) Object.assign(hand, before.hands);
         if (!localOnly && steps[index + 1]?.action === "wait") {
           pendingVerify = { step: s, arrived };
         } else {
@@ -1676,6 +1772,8 @@ async function execute(steps, localOnly, resolveStep) {
       }
       if (a.includes("click")) {
         assertAtomicFence();
+        const double = a === "double_click" ? 2 : 1;
+        starts({ clicks: mac ? double : 1 });
         await driver.click(
           last,
           a === "right_click"
@@ -1683,8 +1781,9 @@ async function execute(steps, localOnly, resolveStep) {
             : a === "middle_click"
               ? "middle"
               : "left",
-          a === "double_click" ? 2 : 1,
+          double,
         );
+        driver.clicks?.();
         if (targetPoint) arrived = true;
       }
       if (a === "drag") {
@@ -1770,7 +1869,10 @@ async function execute(steps, localOnly, resolveStep) {
         await typeWindowsText(
           s.text,
           driver,
-          check,
+          async () => {
+            await check();
+            await stays?.();
+          },
           (ms) => {
             if (!localOnly && token === epoch) live?.typingPause?.(ms);
             return delay(ms);
@@ -1938,23 +2040,26 @@ function connect() {
     preview: () => visibility?.restore(),
     error: stop,
     status: (text) => {
-      // They started to speak. A pause in the sentence no longer hides the bar,
-      // so give the keyboard back now, well before anything is sent.
-      if (text === "Listening…") handBack();
       busy = true;
       ui("busy", true);
       watchEscape();
       progress(text);
     },
-    frame: async (background = false) => {
+    frame: async (background = false, working = false) => {
       const token = epoch;
       // Keep the sharing indicator and Stop button visible between commands.
       if (background !== true) prepare();
       await settled;
       if (token !== epoch || reviewing()) return "";
       const count = reviewCount();
-      const frame =
-        (background !== true && guard.takeFrame()) || (await media("frame"));
+      countInput();
+      const { frame, hands } = (background !== true &&
+        guard.takeFrameInfo?.()) || {
+        hands: guard.hands?.(),
+        frame: await media("frame"),
+      };
+      if (token === epoch && (background !== true || working))
+        guard.saw?.(frame, hands);
       return token === epoch && count === reviewCount() && !reviewing()
         ? frame
         : "";
@@ -2368,7 +2473,7 @@ function windowFor(file, options) {
     },
     ...options,
   });
-  win.setAlwaysOnTop(true, "floating");
+  onTop(win);
   win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("will-navigate", (e) => e.preventDefault());
@@ -2827,8 +2932,9 @@ else
       )
         open();
     });
-    function displayChanged() {
+    function displayChanged(_, display, metrics) {
       if (bar.isDestroyed()) return;
+      if (onlyRoom(metrics)) return position();
       frameRing.clear();
       if (busy || reviewing() || numbers.active || numberedEpoch === epoch)
         stop(tr("Display changed. Ask again."));

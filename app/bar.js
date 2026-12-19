@@ -409,7 +409,8 @@ async function beginVoice(automatic = false) {
 $("stop").onclick = () => sky.send("stop");
 $("carry").onclick = () => sky.send("next", "carry");
 document.onkeydown = (e) => {
-  if (e.isComposing || e.key !== "Escape") return;
+  if (e.isComposing) return;
+  if (e.key !== "Escape") return typeInstead(e);
   if (!$("settings").hidden) settingsBack();
   else if (!$("sheet").hidden) {
     const { kind } = $("sheet").dataset;
@@ -425,6 +426,30 @@ document.onkeydown = (e) => {
     sky.send("stop");
   } else sky.send("hide");
 };
+// Typing instead of waiting on a paused bar goes straight into the prompt.
+function typeInstead(e) {
+  const paused = mode === "paused";
+  if (!paused || !$("settings").hidden || !$("sheet").hidden) return;
+  if (
+    e.ctrlKey ||
+    e.metaKey ||
+    e.altKey ||
+    e.isComposing ||
+    !e.key ||
+    e.key.length !== 1 ||
+    ["INPUT", "TEXTAREA", "SELECT"].includes(e.target?.tagName)
+  )
+    return;
+  e.preventDefault();
+  show("idle");
+  if (voice) {
+    reset();
+    sky.send("stop");
+  }
+  input.value += e.key;
+  refresh();
+  input.focus();
+}
 function capture() {
   if (opening) return opening;
   const v = displayVersion;
@@ -530,6 +555,10 @@ sky.on("ui", async (name, data) => {
       break;
     case "focus":
       if ($("settings").hidden) input.focus();
+      break;
+    case "opened":
+      // Opening the bar again starts something new.
+      if (mode === "paused") show("idle");
       break;
     case "draft":
       input.value = data;

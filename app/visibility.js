@@ -41,6 +41,12 @@ class Visibility {
   }
 }
 
+// Above other windows. Windows puts the usual level right behind the taskbar,
+// which a full-screen window pushes down, and Opensky would go down with it.
+function onTop(win, platform = process.platform) {
+  win.setAlwaysOnTop(true, platform === "win32" ? "pop-up-menu" : "floating");
+}
+
 function watchActiveWindow(win, onActive, intervalMs = 200) {
   const timer = setInterval(() => {
     if (win.isDestroyed()) {
@@ -84,4 +90,4 @@ function mail(page) {
   };
 }
 
-module.exports = { Visibility, watchActiveWindow, letGo, mail };
+module.exports = { Visibility, onTop, watchActiveWindow, letGo, mail };

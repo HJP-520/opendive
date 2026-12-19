@@ -1,6 +1,6 @@
 const { spawn } = require("node:child_process");
 const { win32: path } = require("node:path");
-const { cleanName } = require("./map");
+const { cleanName, focusData } = require("./map");
 
 // Windows PowerShell ships with the .NET Framework UI Automation client. Keep
 // it out of Electron's UI thread: a single provider call can block indefinitely.
@@ -37,6 +37,21 @@ public sealed class ControlInfo {
     return other != null && id == other.id && role == other.role && name == other.name &&
       x == other.x && y == other.y && width == other.width && height == other.height;
   }
+}
+
+public sealed class Place {
+  public string id;
+  public double x, y, width, height;
+
+  public static Place From(Rect box) {
+    return box.IsEmpty || box.Width < 1 || box.Height < 1 ? null :
+      new Place { x = box.X, y = box.Y, width = box.Width, height = box.Height };
+  }
+}
+
+public sealed class FocusInfo {
+  public string window;
+  public Place frame, field;
 }
 
 public sealed class ActiveWindow {
@@ -96,6 +111,29 @@ public sealed class ActiveWindow {
     return handle != IntPtr.Zero && GetForegroundWindow() == handle &&
       GetWindowThreadProcessId(handle, out pid) != 0 && pid == owner &&
       IsWindowVisible(handle) && IsWindowEnabled(handle) && !IsIconic(handle);
+  }
+
+  // Which control gets the keys. Only an opaque ID and a place. Its name, kind
+  // and text are never asked for.
+  public static FocusInfo Focus(int self) {
+    var view = new ActiveWindow(self);
+    var info = new FocusInfo {
+      window = view.window, frame = Place.From(view.root.Current.BoundingRectangle)
+    };
+    try {
+      var element = AutomationElement.FocusedElement;
+      if (element != null && element.Current.ProcessId != self && element.Current.HasKeyboardFocus &&
+          !Automation.Compare(element, view.root)) {
+        var field = Place.From(element.Current.BoundingRectangle);
+        if (field != null) {
+          field.id = Identity(element, view.window);
+          info.field = field;
+        }
+      }
+    } catch (Exception) {
+      info.field = null;
+    }
+    return view.Active() ? info : null;
   }
 
   bool Allowed(AutomationElement element) {
@@ -247,6 +285,12 @@ while ($true) {
   if ($null -eq $line) { exit 0 }
   $request = ConvertFrom-Json -InputObject $line
   try {
+    if ($request.focus) {
+      $focus = $null
+      if ($request.self) { try { $focus = [ActiveWindow]::Focus($request.self) } catch {} }
+      $writer.WriteLine((ConvertTo-Json -InputObject $focus -Depth 4 -Compress))
+      continue
+    }
     $view = [ActiveWindow]::new($request.self)
     $ok = $true
     if ($request.window) {
@@ -373,13 +417,16 @@ function createAdapter(
   function prepareRequest(method, options) {
     const { window, control, signal, check, x, y, timeoutMs } = options ?? {};
     const probing = method === "probe";
-    const reading = method === "snapshot" || probing;
+    const focusing = method === "focus";
+    const reading = method === "snapshot" || probing || focusing;
     const press = method === "press";
     const failure = reading ? null : false;
     if (!start || signal?.aborted) return { ok: false, failure };
     const request = { self: process.pid };
     let expected;
-    if (probing) {
+    if (focusing) {
+      request.focus = true;
+    } else if (probing) {
       if (!Number.isFinite(x) || !Number.isFinite(y))
         return { ok: false, failure };
       request.probe = true;
@@ -398,6 +445,7 @@ function createAdapter(
       ok: true,
       reading,
       probing,
+      focusing,
       press,
       failure,
       request,
@@ -464,6 +512,7 @@ function createAdapter(
     const {
       reading,
       probing,
+      focusing,
       press,
       failure,
       request,
@@ -479,11 +528,16 @@ function createAdapter(
         clearTimeout(idleTimer);
         idleTimer = null;
         const cold = !worker || worker.exitCode !== null || worker.killed;
-        const timeout = probing
-          ? cold
-            ? 1850
-            : Math.max(40, Math.min(1850, timeoutMs ?? 150))
-          : 1850;
+        const timeout =
+          probing || focusing
+            ? cold
+              ? 1850
+              : Math.max(
+                  40,
+                  Math.min(1850, timeoutMs ?? (focusing ? 300 : 150)),
+                )
+            : 1850;
+        const unknown = reading ? null : press ? "unsent" : "late";
         let child,
           checking = false,
           confirmed = false,
@@ -505,7 +559,9 @@ function createAdapter(
           resolve(value);
         };
         const cancel = () => finish(failure, false);
-        const timer = setTimeout(cancel, timeout);
+        const late = () =>
+          finish(confirmed || checking || !cold ? failure : unknown, false);
+        const timer = setTimeout(late, timeout);
         try {
           child = ensureWorker();
           workerActivity(child, true);
@@ -516,6 +572,7 @@ function createAdapter(
               if (done || checking) return;
               try {
                 const reply = JSON.parse(raw);
+                if (focusing) return finish(focusData(reply, token));
                 if (reading) return finish(snapshotData(reply));
                 if (confirmed) return finish(reply === true);
                 if (signal?.aborted || !sameTarget(reply, window, expected))
@@ -527,8 +584,9 @@ function createAdapter(
                   checking = false;
                   if (allowed === false) return cancel();
                 }
-                if (done || signal?.aborted || performance.now() >= deadline)
-                  return cancel();
+                if (done || signal?.aborted) return cancel();
+                if (performance.now() >= deadline - 400)
+                  return finish(unknown, true);
                 confirmed = true;
                 child.stdin.write("invoke\n");
               } catch {
@@ -551,6 +609,7 @@ function createAdapter(
     const {
       reading,
       probing,
+      focusing,
       press,
       failure,
       request,
@@ -576,9 +635,10 @@ function createAdapter(
         resolve(value);
       };
       const cancel = () => finish(failure);
-      const timeout = probing
-          ? Math.max(40, Math.min(1850, timeoutMs ?? 1850))
-          : 1850,
+      const timeout =
+          probing || focusing
+            ? Math.max(40, Math.min(1850, timeoutMs ?? 1850))
+            : 1850,
         deadline = performance.now() + timeout;
       const timer = setTimeout(cancel, timeout);
       try {
@@ -603,6 +663,7 @@ function createAdapter(
           try {
             const reply = JSON.parse(buffer);
             buffer = "";
+            if (focusing) return (result = focusData(reply, token));
             if (reading) return (result = snapshotData(reply));
             if (confirmed) return (result = reply === true);
             if (signal?.aborted || !sameTarget(reply, window, expected))
@@ -637,11 +698,18 @@ function createAdapter(
     if (!spec.ok) return Promise.resolve(spec.failure);
     return persistent ? runPersistent(spec) : runSingle(spec);
   }
+  function warm() {
+    if (!start || !persistent) return;
+    if (worker && worker.exitCode === null && !worker.killed) return;
+    runPersistent(prepareRequest("focus", {})).catch(() => {});
+  }
   return {
     snapshot: (options) => run("snapshot", options),
     probe: (options) => run("probe", options),
+    focus: (options) => run("focus", options),
     matches: (options) => run("matches", options),
     press: (options) => run("press", options),
+    warm,
     dispose: () => dropWorker(true),
   };
 }

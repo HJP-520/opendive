@@ -2,7 +2,10 @@
 const crypto = require("node:crypto");
 const ffi = require("koffi");
 const {
+  windowsKeys,
   windowsTyping,
+  countPresses,
+  countStrokes,
   waitForApprovalRelease,
   waitForEnterRelease,
 } = require("./input-guard");
@@ -194,7 +197,9 @@ function windows() {
   const send = lib.func("uint32_t SendInput(uint32_t, const void *, int)");
   const active = lib.func("void *GetForegroundWindow()");
   const focus = lib.func("int SetForegroundWindow(void *)");
-  const held = lib.func("int16_t GetAsyncKeyState(int)");
+  const classOf = lib.func("int GetClassNameW(void *, void *, int)");
+  const held = countPresses(lib.func("int16_t GetAsyncKeyState(int)"));
+  const strokes = countStrokes(held);
   const device = lib.func(
     "int EnumDisplayDevicesW(const void *, uint32_t, void *, uint32_t)",
   );
@@ -270,9 +275,21 @@ function windows() {
   return {
     active,
     focus,
+    // The taskbar has the keyboard for a moment while it moves between apps.
+    passing(window) {
+      const name = Buffer.alloc(64);
+      const length = classOf(window, name, 32);
+      return /^Shell_(?:Secondary)?TrayWnd$/.test(
+        name.toString("utf16le", 0, length * 2),
+      );
+    },
     isElevated,
     typing: () => windowsTyping(held),
+    pressing: () => [1, 2, 4].some((button) => held(button) < 0),
+    clicks: () => held.clicks(),
+    strokes,
     enterHeld: () => held(13) < 0,
+    heldKeys: () => [...windowsKeys(held)],
     // The number Windows gives the main display, or null if that's unclear.
     // Chromium numbers the screens it captures in the same order.
     primaryScreen() {

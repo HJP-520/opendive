@@ -207,7 +207,10 @@ test("Chinese pointing leaves ambiguous, stale and compound requests alone", asy
 test("centered navigation buttons require approval before native activation", async () => {
   const { guard, events } = setup({ screen: ["before", "after"] });
   await guard.observe("before");
-  assert.deepEqual(await guard.before(click, noop), { pressed: true });
+  assert.deepEqual(await guard.before(click, noop), {
+    pressed: true,
+    hands: { clicks: null, strokes: null },
+  });
   assert.deepEqual(events, ["ask", "press"]);
   assert.match(await guard.after(click, false), /screen changed/);
   assert.equal(guard.takeFrame(), "after");
@@ -372,7 +375,7 @@ test("reducing model prompts never waives sensitive workflow approvals", async (
 
 test("if an approved target changes, or a native press fails, never retry with the pointer", async () => {
   for (const options of [
-    { screen: ["changed"] },
+    { screen: ["changed", "changed", "changed", "changed"] },
     { press: () => false },
     {
       press: () => {
@@ -773,7 +776,7 @@ test("after with settle waits for click animation convergence using strict patch
   assert.match(feedback, /screen changed/);
   assert.equal(guard.unverified, false);
   assert.equal(guard.takeFrame(), "ring-final:w3");
-  assert.deepEqual(delays, [65, 100, 100, 100]);
+  assert.deepEqual(delays, [65, 100, 100, 100, 100]);
   assert.ok(
     patchCalls.some(
       (c) =>
@@ -826,7 +829,10 @@ test("Guard uses lazy single-point probe when share is false and adapter support
   assert.equal(snapshotCalls, 0);
   assert.equal(probeCalls.length, 1);
   assert.deepEqual(probeCalls[0], { x: 600, y: 400, timeoutMs: 150 });
-  assert.deepEqual(beforeHit, { pressed: true });
+  assert.deepEqual(beforeHit, {
+    pressed: true,
+    hands: { clicks: null, strokes: null },
+  });
   assert.deepEqual(events, ["ask", "press"]);
 
   events.length = 0;
