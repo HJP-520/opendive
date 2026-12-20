@@ -25,16 +25,61 @@ function normalizedToDip(nx, ny, bounds) {
   };
 }
 
+function displayPixels(screen, driver, display) {
+  const estimate = screen.dipToScreenRect(null, display.bounds);
+  if (!driver?.monitorPixels) return estimate;
+  const physical = driver.monitorPixels(estimate);
+  const tolerance = Math.ceil(display.scaleFactor || 1) + 1;
+  if (
+    !physical ||
+    !["x", "y", "width", "height"].every(
+      (key) =>
+        Number.isSafeInteger(physical[key]) &&
+        Math.abs(physical[key] - estimate[key]) <= tolerance,
+    ) ||
+    physical.width <= 0 ||
+    physical.height <= 0
+  )
+    throw Error("Display changed. Ask again.");
+  return physical;
+}
+
+function gridPixel(bounds, { x, y }) {
+  if (![x, y].every((v) => Number.isFinite(v) && v >= 0 && v <= 1000))
+    throw Error("Invalid position");
+  const axis = (origin, extent, value) =>
+    origin + Math.min(extent - 1, Math.round((extent * value) / 1000));
+  return {
+    x: axis(bounds.x, bounds.width, x),
+    y: axis(bounds.y, bounds.height, y),
+  };
+}
+
 function normalizedToPoint(
   nx,
   ny,
-  { bounds, scaleFactor = 1, dipToScreenPoint = null, useDip = false } = {},
+  {
+    bounds,
+    physicalBounds = null,
+    scaleFactor = 1,
+    dipToScreenPoint = null,
+    useDip = false,
+  } = {},
 ) {
   const dip = normalizedToDip(nx, ny, bounds);
   if (!dip) return null;
   let screenPoint;
   if (useDip) {
     screenPoint = { ...dip };
+  } else if (
+    physicalBounds &&
+    physicalBounds.width > 0 &&
+    physicalBounds.height > 0
+  ) {
+    screenPoint = gridPixel(physicalBounds, {
+      x: clamp(nx, 0, 1000),
+      y: clamp(ny, 0, 1000),
+    });
   } else if (typeof dipToScreenPoint === "function") {
     screenPoint = dipToScreenPoint(dip);
   } else {
@@ -138,6 +183,8 @@ function normalizedToCropPixels(
 
 module.exports = {
   clamp,
+  displayPixels,
+  gridPixel,
   normalizedToDip,
   normalizedToPoint,
   roiToNormalized,

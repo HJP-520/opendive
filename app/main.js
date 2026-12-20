@@ -108,13 +108,17 @@ const { Guard, needsReview, mutates } = require("./controls/guard");
 const { cost } = require("./controls/cost");
 const { acquireActingLock } = require("./acting-lock");
 const { createHookMonitor } = require("./win-hooks");
-const { createFrameRing } = require("./frame-ring");
-const { normalizedToDip, normalizedToPoint } = require("./coordinates");
+const { createFrameRing, createControlLeaseStore } = require("./frame-ring");
+const {
+  displayPixels,
+  normalizedToDip,
+  normalizedToPoint,
+} = require("./coordinates");
 const { Answer } = require("./controls/answer");
 const { frontApp } = require("./controls/front");
 const { Numbers, numberCommand } = require("./controls/numbers");
 const { platformAccess } = require("./controls/platform");
-const { pointTarget } = require("./controls/map");
+const { controlMap, pointTarget } = require("./controls/map");
 const { closeLabelWorker } = require("./pointing");
 const { isWorkflow, managesWorkflows, workflow } = require("./workflows");
 const {
@@ -125,7 +129,7 @@ const {
 } = require("./controls/review");
 const { paste } = require("./paste");
 const { portalDisplay, portalSource } = require("./gnome");
-const { createShare, primarySource } = require("./share");
+const { createShare, WorkScreen } = require("./share");
 const { Login, LOGIN_FLAG } = require("./login");
 const {
   pointerMode,
@@ -293,6 +297,7 @@ const trace = (text, values) => {
 // The request as it was typed or heard, so nobody has to repeat it.
 const PREEMPT_COOLDOWN_MS = 350;
 const frameRing = createFrameRing({ capacity: 12 });
+const controlLeases = createControlLeaseStore({ capacity: 8, ttlMs: 15000 });
 let request = "",
   requestExternal = false,
   cooldownUntil = 0,
@@ -335,9 +340,10 @@ function problem(message) {
   );
 }
 const primary = () => screen.getPrimaryDisplay();
+const workScreen = new WorkScreen(screen);
 // On GNOME the person picks which display to share.
 const shared = () => {
-  if (!driver.gnome) return primary();
+  if (!driver.gnome) return workScreen.display();
   const display = portalDisplay(screen.getAllDisplays(), driver.portal.bounds);
   if (!display) throw Error("Can't verify the display selected in GNOME.");
   return display;
@@ -351,12 +357,10 @@ const guard = new Guard({
       (mac && !systemPreferences.isTrustedAccessibilityClient(false))
     )
       return null;
-    const display = primary();
+    const display = shared();
     if (mac) return display.bounds;
     if (linux && display.scaleFactor !== 1) return null;
-    return linux
-      ? display.bounds
-      : screen.dipToScreenRect(null, display.bounds);
+    return linux ? display.bounds : displayPixels(screen, driver, display);
   },
   showLabel: mark,
   read: () => media("frame"),
@@ -451,7 +455,7 @@ function listenForAnswer({ words, answer: reply, level }) {
 }
 const numbers = new Numbers({
   guard,
-  size: () => primary().bounds,
+  size: () => shared().bounds,
   show: (points) => mark({ action: "numbers", points }),
   hide: clearOverlay,
   click: (step) => act([step]),
@@ -540,6 +544,14 @@ function write(next) {
 }
 // The text of a setting's window never decides more than that setting.
 function change(name, value) {
+  if (!linux && name === "workScreen") {
+    workScreen.choose(value);
+    // Discard the old stream, pending shares, context and any Carry on.
+    stop();
+    request = "";
+    refreshSettings();
+    return settings();
+  }
   const next = setOption(config, name, value);
   // Sharing names is a choice for the current AI. Voice off means off.
   if (name === "voice" && !value) next.autoListen = false;
@@ -596,6 +608,7 @@ function settings() {
     shortcutKeys: labels(shortcut),
     shortcutFixed: !!driver.gnome,
     show: config.show || "both",
+    screens: linux ? [] : workScreen.options(),
     startAtLogin: loginStatus.enabled,
     startAtLoginAvailable: loginStatus.available,
     startAtLoginError: loginStatus.error,
@@ -997,6 +1010,37 @@ async function testSharing() {
     }
   }
 }
+let barFocusVersion = 0;
+let voiceHandoff;
+// Windows can report the destination before Electron reports the blur. Wait
+// within the usual foreground deadline and only for this handoff.
+async function voiceReleased(target, version, token) {
+  if (!target) return false;
+  const current = () =>
+    token === epoch && version === barFocusVersion && !bar.isDestroyed();
+  const active = () => {
+    const window = driver.active();
+    return window === target && bar.isFocused() ? null : window;
+  };
+  try {
+    const window = await foreground(
+      active,
+      () => {
+        if (!current()) throw Error("Cancelled");
+      },
+      delay,
+      { expected: target, passing: driver.passing },
+    );
+    return (
+      current() &&
+      window === target &&
+      !bar.isFocused() &&
+      driver.active() === target
+    );
+  } catch {
+    return false;
+  }
+}
 async function release() {
   await share();
   if (!bar || bar.isDestroyed()) return;
@@ -1014,7 +1058,11 @@ async function release() {
     if (driver.gnome) await driver.release();
     return;
   }
-  return letGo(bar, previous, driver.focus);
+  let window;
+  const forced = letGo(bar, previous, (target) => {
+    window = driver.focus?.(target) ? target : undefined;
+  });
+  return { forced, window };
 }
 function watchEscape() {
   if (!globalShortcut.isRegistered("Escape"))
@@ -1050,8 +1098,7 @@ const sharing = createShare(async () => {
     types: ["screen"],
     thumbnailSize: { width: 0, height: 0 },
   });
-  if (!driver.gnome)
-    return primarySource(sources, primary().id, driver.primaryScreen);
+  if (!driver.gnome) return workScreen.source(sources, driver.primaryScreen);
   return selected === driver.portal.bounds
     ? portalSource(sources, screen.getAllDisplays(), selected)
     : null;
@@ -1062,6 +1109,7 @@ function cancel() {
   pendingInspects = [];
   guard.reset(numbers.active);
   disarm();
+  voiceHandoff = undefined;
   epoch++;
   winHooks.bumpEpoch?.();
   ui("cancel");
@@ -1075,6 +1123,7 @@ function stop(message = "", { cancelNote = false, preempted = false } = {}) {
     cooldownUntil = Date.now() + PREEMPT_COOLDOWN_MS;
   }
   frameRing.clear();
+  controlLeases.clear();
   const wasActive =
     busy || voice || pausedTask || reviewing() || numbers.active;
   numbers.clear();
@@ -1131,6 +1180,7 @@ function finish(message, kind = "done") {
   visibility?.restore();
   presence?.setToolTip(voice ? listeningTip() : "Opensky");
   disarm();
+  voiceHandoff = undefined;
   busy = false;
   end(kind, message);
   ui("busy", false);
@@ -1154,7 +1204,7 @@ async function desktopState() {
   let bounds = null,
     point = null;
   try {
-    bounds = compositor ? await driver.monitor() : primary().bounds;
+    bounds = compositor ? await driver.monitor() : shared().bounds;
     const raw = await cursor();
     if (raw) {
       point = { x: raw.x, y: raw.y };
@@ -1216,8 +1266,10 @@ function arm() {
     async () => {
       if (reading) return;
       reading = true;
-      let current;
+      let current, failed;
       try {
+        if (voiceHandoff) failed = !(await voiceHandoff);
+        if (id !== monitor) return;
         current = await cursor();
       } catch (e) {
         if (id === monitor) stop(e.message);
@@ -1228,6 +1280,7 @@ function arm() {
       if (id !== monitor) return;
       if (bar.isDestroyed()) return disarm();
       if (
+        failed ||
         moved(current) ||
         driver.typing() ||
         bar.isFocused() ||
@@ -1386,7 +1439,7 @@ function progress(text) {
   ui("answering", text);
 }
 let executing;
-async function act(steps, localOnly = false) {
+async function act(steps, localOnly = false, checkCapture) {
   validate(steps);
   if (
     !steps.every((s) =>
@@ -1394,7 +1447,7 @@ async function act(steps, localOnly = false) {
     )
   )
     acted = true;
-  return runBatch(steps, localOnly);
+  return runBatch(steps, localOnly, undefined, checkCapture);
 }
 // Whether opening this app brings back a window that's in front already. On
 // Windows, most apps open another one, and text has to wait for that.
@@ -1424,7 +1477,7 @@ function countInput() {
 }
 // A workflow resolves names as the desktop changes. Keep ownership of the
 // desktop and the expected pointer for the entire sequence, including waits.
-async function runBatch(steps, localOnly, resolveStep) {
+async function runBatch(steps, localOnly, resolveStep, checkCapture) {
   if (executing === epoch || reviewing())
     throw Error("Paused · Another action is pending.");
   const mutating = steps.some((s) => mutates(s));
@@ -1445,7 +1498,7 @@ async function runBatch(steps, localOnly, resolveStep) {
       if (!hookReady)
         throw Error(tr("Paused · Input monitor stopped. Ask again."));
     }
-    return await execute(steps, localOnly, resolveStep);
+    return await execute(steps, localOnly, resolveStep, checkCapture);
   } finally {
     lock?.release();
     if (executing === token) executing = undefined;
@@ -1472,17 +1525,24 @@ async function keyboardTarget(signal, check, expected) {
   if (!target) throw Error("Paused · The target changed. Ask again.");
   return target;
 }
-async function execute(steps, localOnly, resolveStep) {
+async function execute(steps, localOnly, resolveStep, checkCapture) {
+  checkCapture?.();
   disarm();
   if (!localOnly) shortcuts.reset();
   const token = epoch;
   const { signal } = guard;
-  const bounds = compositor ? await driver.monitor() : primary().bounds;
+  if (voiceHandoff) {
+    const ready = await voiceHandoff;
+    signal.throwIfAborted();
+    if (!ready) throw Error("Paused · You took control");
+  }
+  const bounds = compositor ? await driver.monitor() : shared().bounds;
   const mode = pointerMode(config.pointerMode);
   let last = await cursor(),
     hookSnap = winHooks.snapshot(),
     result = "";
   const assertAtomicFence = () => {
+    checkCapture?.();
     if (token !== epoch) throw Error("Cancelled");
     if (winHooks.epochMatches && !winHooks.epochMatches(hookSnap))
       throw Error("Paused · You took control");
@@ -2016,6 +2076,10 @@ function connect() {
     },
     observe: (frame, share = true) =>
       guard.observe(frame, share && config.shareControls === true),
+    bind: (frame) =>
+      guard.bind(frame, (steps, checkCapture) =>
+        act(steps, false, checkCapture),
+      ),
     inspects: () => pendingInspects.splice(0),
     context: async (turn, maxTurns) =>
       formatTurnContext(turn, maxTurns, await desktopState()),
@@ -2186,9 +2250,11 @@ async function startListening(requested, automatic) {
   }
   if (requested !== epoch) return;
   const target = previous;
-  let forced = false;
+  const version = barFocusVersion;
+  let released = true;
   try {
-    forced = await release();
+    if ((await release())?.forced)
+      released = await voiceReleased(target, version, requested);
   } catch (e) {
     // Stop closes the GNOME session that release() was waiting for.
     if (requested === epoch) throw e;
@@ -2196,7 +2262,7 @@ async function startListening(requested, automatic) {
   if (requested !== epoch) return;
   // Windows wouldn't let go of the bar at first. Make sure that the window
   // people came from has the keyboard. A later refocus still interrupts.
-  if (forced && (!target || bar.isFocused() || driver.active() !== target)) {
+  if (!released) {
     stop("Paused · Click the window you want to use, then try again.");
     return;
   }
@@ -2288,23 +2354,44 @@ async function waylandCommand(event, input) {
     if (token === epoch) stop(e.message);
   }
 }
-async function waitInputRelease(token) {
+// Wait until the keys that started this are up and a window has the keyboard.
+// Windows can name none for a moment, or the taskbar, but another one, or
+// anything else the person presses, is a takeover. `window` is the one that was
+// given the keyboard. Without it, the first one that shows up has to stay.
+async function waitKeys(lifted, { signal, window, releasing, ...options }) {
   const origin = screen.getCursorScreenPoint();
-  const window = driver.active?.();
-  await driver.waitForEnterRelease({
-    signal: guard.signal,
-    interrupted: () =>
-      token !== epoch ||
-      bar?.isDestroyed() ||
-      bar?.isFocused() ||
-      !window ||
-      driver.active?.() !== window ||
+  let waitingForBlur = releasing !== undefined;
+  const interrupted = () => {
+    if (bar?.isDestroyed()) return true;
+    const focused = bar?.isFocused();
+    if (!focused) waitingForBlur = false;
+    let now = driver.active?.();
+    if (now && now !== window && driver.passing?.(now)) now = null;
+    window ||= now;
+    return (
+      (focused && !waitingForBlur) ||
+      (releasing !== undefined && releasing !== barFocusVersion) ||
+      (!!now && now !== window) ||
       movedDuringAction(
         config.pointerMode,
         origin,
         screen.getCursorScreenPoint(),
-      ),
+      )
+    );
+  };
+  await lifted({
+    ...options,
+    signal,
+    interrupted,
+    ready: () => !waitingForBlur,
   });
+  const now = await inFront(() => {
+    signal.throwIfAborted();
+    if (interrupted() || driver.typing?.() || driver.pressing?.())
+      throw Error("Paused · You took control");
+  }, window);
+  if (!now || (window && now !== window))
+    throw Error("Paused · The target changed. Ask again.");
 }
 ipcMain.on("command", (event, input) => {
   if (event.sender !== bar?.webContents || typeof input !== "string") return;
@@ -2392,13 +2479,25 @@ async function run(input, { external = false } = {}) {
     // Only grant a release window to Enter already held at submission.
     // A button submit or a later keypress must use the normal input guard.
     const enterHeld = driver.enterHeld?.();
+    const keys = enterHeld ? driver.heldKeys?.() : [];
+    let window, forced;
+    const focusVersion = barFocusVersion;
     // Wayland has no local control map. Don't open GNOME's screen-sharing
     // dialog just to report that a number command has no matching control.
     if (!localWorkflow && (command === undefined || !compositor))
-      await release();
+      ({ window, forced } = (await release()) ?? {});
     if (token !== epoch) return;
-    if (enterHeld) {
-      await waitInputRelease(token);
+    if (
+      driver.waitForEnterRelease &&
+      (enterHeld ||
+        (window && (forced || ["press", "type"].includes(step?.action))))
+    ) {
+      await waitKeys(driver.waitForEnterRelease, {
+        signal: guard.signal,
+        window,
+        releasing: forced && window ? focusVersion : undefined,
+        keys,
+      });
       if (token !== epoch) return;
     }
 
@@ -2485,6 +2584,7 @@ function windowFor(file, options) {
 function cleanup() {
   numbers.clear();
   frameRing.clear();
+  controlLeases.clear();
   guard.reset();
   epoch++;
   winHooks.bumpEpoch?.();
@@ -2585,6 +2685,9 @@ else
       bar.on("blur", () => {
         previous = undefined;
       });
+    bar.on("focus", () => {
+      barFocusVersion++;
+    });
     bar.setBounds(layout.place(primary().workArea, null));
     if (process.platform === "win32")
       stopActiveWatch = watchActiveWindow(bar, () => {
@@ -2609,16 +2712,66 @@ else
         showBar: show,
         remember,
       });
-      async function previewSteps(rawSteps) {
+      function resolveControlSteps(rawSteps, { sourceFrameId = null } = {}) {
+        const resolvedByIndex = new Map();
+        const leasedItems = [];
+        const seenControls = new Set();
+        const resolvedSteps = rawSteps.map((raw, index) => {
+          const s = raw && typeof raw === "object" ? { ...raw } : raw;
+          if (!s || s.controlId == null) return s;
+          const res = controlLeases.resolve(s.controlId, { sourceFrameId });
+          if (!res.ok) {
+            throw Error(
+              "Paused · The referenced control is no longer available. Observe the screen again.",
+            );
+          }
+          const { item, lease } = res;
+          if (s.x != null || s.y != null) {
+            if (
+              !Number.isFinite(s.x) ||
+              !Number.isFinite(s.y) ||
+              s.x < item.left - 2 ||
+              s.x > item.left + item.w + 2 ||
+              s.y < item.top - 2 ||
+              s.y > item.top + item.h + 2
+            ) {
+              throw Error(
+                "Paused · Coordinates do not match the referenced control.",
+              );
+            }
+          }
+          s.x = item.x;
+          s.y = item.y;
+          resolvedByIndex.set(index, { controlId: s.controlId, item });
+          for (const candidate of lease.items) {
+            const key = candidate?.target?.control?.id ?? candidate;
+            if (!seenControls.has(key)) {
+              seenControls.add(key);
+              leasedItems.push(candidate);
+            }
+          }
+          return s;
+        });
+        return { steps: resolvedSteps, resolvedByIndex, leasedItems };
+      }
+      async function previewSteps(rawSteps, { sourceFrameId = null } = {}) {
         const cloned = Array.isArray(rawSteps)
           ? rawSteps.map((s) => (s && typeof s === "object" ? { ...s } : s))
           : rawSteps;
-        const steps = validate(cloned, { requireEffect: true });
+        const validated = validate(cloned, { requireEffect: true });
+        const resolved = resolveControlSteps(validated, { sourceFrameId });
+        const steps = resolved.steps;
         const appInfo = await Promise.resolve(frontApp?.()).catch(() => null);
-        const display = compositor ? null : primary();
+        const display = compositor ? null : shared();
         const bounds = compositor
           ? await driver.monitor().catch(() => null)
           : display?.bounds || null;
+        let physicalBounds = null;
+        if (!mac && !compositor && display) {
+          try {
+            physicalBounds = displayPixels(screen, driver, display);
+          } catch {}
+        }
         const scaleFactor = display?.scaleFactor ?? 1;
         const elevated =
           driver.isElevated?.() ??
@@ -2628,6 +2781,7 @@ else
         const mapPoint = (nx, ny) =>
           normalizedToPoint(nx, ny, {
             bounds,
+            physicalBounds,
             scaleFactor,
             useDip: mac || compositor,
             dipToScreenPoint: (dip) => {
@@ -2639,9 +2793,11 @@ else
             },
           });
         const analyzed = steps.map((step, index) => {
+          const bound = resolved.resolvedByIndex.get(index) || null;
+          const item = bound?.item ?? null;
           const review = needsReview(step);
-          const kind = review ? cost(step, { app: appInfo }) : null;
-          const wouldAsk = review ? guard.asks(step, null, kind) : false;
+          const kind = review ? cost(step, { item, app: appInfo }) : null;
+          const wouldAsk = review ? guard.asks(step, item, kind) : false;
           const unsupported =
             driver.gnome && step.action === "scroll" && Boolean(step.dx)
               ? "Horizontal scroll is not supported on GNOME."
@@ -2652,7 +2808,9 @@ else
           const warnings = [];
           if (step.action.includes("click") || step.action === "drag") {
             warnings.push(
-              "Live UIA control lookup and target pixel checks only run during real execution.",
+              item
+                ? "Control handle resolved from cached UIA lease; live UIA re-verification still runs at execution."
+                : "Live UIA control lookup and target pixel checks only run during real execution.",
             );
           }
           if (step.action === "inspect") {
@@ -2663,6 +2821,18 @@ else
           return {
             index,
             step,
+            ...(bound
+              ? {
+                  control: {
+                    controlId: bound.controlId,
+                    role: item.role,
+                    name: item.name,
+                    ...(typeof item.target?.control?.state === "boolean"
+                      ? { state: item.target.control.state }
+                      : {}),
+                  },
+                }
+              : {}),
             needsReview: review,
             cost: kind,
             wouldAsk,
@@ -2712,8 +2882,11 @@ else
           steps,
           { includeImage = false, dryRun = false, sourceFrameId = null } = {},
         ) => {
-          if (dryRun) return previewSteps(steps);
-          validate(steps, { requireEffect: true });
+          if (dryRun) return previewSteps(steps, { sourceFrameId });
+          const validatedSteps = validate(steps, { requireEffect: true });
+          const resolved = resolveControlSteps(validatedSteps, {
+            sourceFrameId,
+          });
           if (Date.now() < cooldownUntil) {
             throw Error(
               "Paused · You just took control. Wait a moment and try again.",
@@ -2760,17 +2933,27 @@ else
             if (token !== epoch) throw Error("Cancelled");
             if (!reviewing() && visibility?.park()) await delay(55);
             if (token !== epoch) throw Error("Cancelled");
+            let baselineFrame;
             if (priorObservation) {
-              await guard.observe(priorObservation.frame, false);
+              baselineFrame = priorObservation.frame;
+              await guard.observe(baselineFrame, false);
               if (token !== epoch) throw Error("Cancelled");
               if (guard.observation) guard.observation.at = priorObservation.at;
             } else {
-              const baseline = await media("frame");
+              baselineFrame = await media("frame");
               if (token !== epoch) throw Error("Cancelled");
-              await guard.observe(baseline, false);
+              await guard.observe(baselineFrame, false);
               if (token !== epoch) throw Error("Cancelled");
             }
-            const result = await act(steps, false);
+            if (resolved.leasedItems.length > 0 && guard.observation) {
+              guard.observation.map = Promise.resolve(resolved.leasedItems);
+            }
+            const dispatch = guard.bind(
+              baselineFrame,
+              (s, checkCapture) => act(s, false, checkCapture),
+              { allowMultiClick: true },
+            );
+            const result = await dispatch(resolved.steps);
             if (token !== epoch)
               return { ok: false, kind: "stopped", text: "Stopped" };
             let snapshotPayload = {};
@@ -2784,7 +2967,7 @@ else
                 if (token !== epoch)
                   return { ok: false, kind: "stopped", text: "Stopped" };
               }
-              const display = compositor ? null : primary();
+              const display = compositor ? null : shared();
               const entry = frameRing.push({
                 frame: imageDataUrl,
                 capturedAt: Date.now(),
@@ -2835,19 +3018,60 @@ else
           }
         },
         halt: () => stop("", { cancelNote: true }),
-        observe: async ({ includeImage = true, region = null } = {}) => {
+        observe: async ({
+          includeImage = true,
+          region = null,
+          includeControls = false,
+        } = {}) => {
           const snapshot = await desktopState();
-          const display = compositor ? null : primary();
+          const display = compositor ? null : shared();
           const displayId = display?.id ?? null;
           const scaleFactor = display?.scaleFactor ?? 1;
           const capturedAt = Date.now();
+          const captureControls = async () => {
+            if (!includeControls) return null;
+            try {
+              const bounds = guard.bounds();
+              const raw = bounds ? await guard.access.run("snapshot") : null;
+              const items = raw && bounds ? controlMap(raw, bounds) : [];
+              return {
+                items,
+                truncated: Boolean(raw?.truncated),
+                windowId: raw?.window || (driver.active?.() ?? ""),
+              };
+            } catch {
+              return {
+                items: [],
+                truncated: false,
+                windowId: driver.active?.() ?? "",
+              };
+            }
+          };
           if (!includeImage) {
+            const ctrl = await captureControls();
+            const lease = ctrl
+              ? controlLeases.save({
+                  frameId: null,
+                  items: ctrl.items,
+                  truncated: ctrl.truncated,
+                  windowId: ctrl.windowId,
+                  activeApp: snapshot.activeApp,
+                  capturedAt,
+                })
+              : null;
             return {
               ...snapshot,
               capturedAt,
               displayId,
               scaleFactor,
               latestFrameId: frameRing.latest()?.frameId ?? null,
+              ...(lease
+                ? {
+                    controls: lease.list,
+                    controlsTruncated: lease.truncated,
+                    controlsLeaseId: lease.leaseId,
+                  }
+                : {}),
             };
           }
           const shouldRestore = visibility?.park();
@@ -2855,6 +3079,17 @@ else
           try {
             if (region) {
               const imageDataUrl = await media("crop", region);
+              const ctrl = await captureControls();
+              const lease = ctrl
+                ? controlLeases.save({
+                    frameId: null,
+                    items: ctrl.items,
+                    truncated: ctrl.truncated,
+                    windowId: ctrl.windowId,
+                    activeApp: snapshot.activeApp,
+                    capturedAt,
+                  })
+                : null;
               return {
                 ...snapshot,
                 region,
@@ -2863,6 +3098,13 @@ else
                 displayId,
                 scaleFactor,
                 latestFrameId: frameRing.latest()?.frameId ?? null,
+                ...(lease
+                  ? {
+                      controls: lease.list,
+                      controlsTruncated: lease.truncated,
+                      controlsLeaseId: lease.leaseId,
+                    }
+                  : {}),
               };
             }
             const imageDataUrl = await media("frame");
@@ -2879,6 +3121,17 @@ else
               bounds: snapshot.bounds,
               scaleFactor,
             });
+            const ctrl = await captureControls();
+            const lease = ctrl
+              ? controlLeases.save({
+                  frameId: entry.frameId,
+                  items: ctrl.items,
+                  truncated: ctrl.truncated,
+                  windowId: ctrl.windowId,
+                  activeApp: snapshot.activeApp,
+                  capturedAt: entry.capturedAt,
+                })
+              : null;
             if (!busy && !voice && !compositor) ui("release");
             return {
               ...snapshot,
@@ -2887,6 +3140,13 @@ else
               capturedAt: entry.capturedAt,
               displayId,
               scaleFactor,
+              ...(lease
+                ? {
+                    controls: lease.list,
+                    controlsTruncated: lease.truncated,
+                    controlsLeaseId: lease.leaseId,
+                  }
+                : {}),
             };
           } finally {
             if (shouldRestore) visibility.restore();
@@ -2938,13 +3198,24 @@ else
       if (bar.isDestroyed()) return;
       if (onlyRoom(metrics)) return position();
       frameRing.clear();
-      if (busy || reviewing() || numbers.active || numberedEpoch === epoch)
+      controlLeases.clear();
+      if (
+        busy ||
+        voice ||
+        reviewing() ||
+        numbers.active ||
+        numberedEpoch === epoch
+      )
         stop(tr("Display changed. Ask again."));
+      if (!linux) refreshSettings();
       position();
     }
     screen.on("display-metrics-changed", displayChanged);
-    screen.on("display-removed", displayChanged);
-    if (waylandOnly) screen.on("display-added", displayChanged);
+    screen.on("display-removed", (event, display) => {
+      workScreen.removed(display.id);
+      displayChanged(event, display);
+    });
+    if (!linux || waylandOnly) screen.on("display-added", displayChanged);
     // A login launch waits in the tray; the shortcut and tray menu still work.
     bar.once("ready-to-show", () => {
       barReady = true;

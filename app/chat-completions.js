@@ -172,6 +172,7 @@ class ChatCompletions {
         repeatStreak = 0;
       for (let i = 0; i < 20; i++) {
         this.arm();
+        let dispatch = null;
         if (!dialogue) {
           this.status("Looking…");
           const url = await this.frame();
@@ -179,6 +180,7 @@ class ChatCompletions {
           curFrame = url;
           const hint = this.observe && (await this.observe(url));
           if (turn.signal.aborted) return;
+          dispatch = this.bind ? this.bind(url) : null;
           const state = this.context && (await this.context(i + 1, 20));
           if (turn.signal.aborted) return;
           const zooms = (i > 0 && this.inspects ? this.inspects() : []) || [];
@@ -287,7 +289,7 @@ class ChatCompletions {
           repeatStreak = 0;
         }
         prevSig = sig;
-        const result = await this.act(steps);
+        const result = await (dispatch ? dispatch(steps) : this.act(steps));
         if (turn.signal.aborted) return;
         prevFrame = curFrame;
         prevResult = result || "";

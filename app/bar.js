@@ -297,11 +297,12 @@ function release() {
 function releaseDisplay() {
   displayVersion++;
   if (recorder?.state === "recording") recorder.stop();
-  display?.getTracks().forEach((t) => t.stop());
+  const current = display;
   display = null;
+  opening = null;
   video.srcObject = null;
   frameCanvas.width = 0;
-  opening = null;
+  current?.getTracks().forEach((t) => t.stop());
 }
 function reset() {
   release();
@@ -453,16 +454,17 @@ function typeInstead(e) {
 function capture() {
   if (opening) return opening;
   const v = displayVersion;
+  const screenCancelled = Error("Cancelled");
   opening = (async () => {
     const s = await navigator.mediaDevices
       .getDisplayMedia({ video: { frameRate: 24 }, audio: false })
       .catch((cause) => {
-        if (v !== displayVersion) throw Error("Cancelled");
+        if (v !== displayVersion) throw screenCancelled;
         throw Error("Opensky couldn’t see the screen.", { cause });
       });
     if (v !== displayVersion) {
       s.getTracks().forEach((t) => t.stop());
-      throw Error("Cancelled");
+      throw screenCancelled;
     }
     display = s;
     s.getVideoTracks()[0].onended = () => {
@@ -470,10 +472,11 @@ function capture() {
     };
     video.srcObject = s;
     await video.play();
-  })();
-  // The next request starts over instead of repeating an old failure.
-  opening.catch(() => {
+    if (v !== displayVersion) throw screenCancelled;
+    opening = null;
+  })().catch((error) => {
     if (v === displayVersion) releaseDisplay();
+    throw error;
   });
   return opening;
 }
@@ -490,7 +493,9 @@ async function media(kind, arg, fresh = false) {
       if (current === displayVersion) releaseDisplay();
     }
   }
+  const current = displayVersion;
   await capture();
+  if (current !== displayVersion) throw Error("Cancelled");
   if (kind === "record") {
     const parts = [];
     const blob = await new Promise((resolve, reject) => {
@@ -566,6 +571,8 @@ sky.on("ui", async (name, data) => {
       break;
     case "listen":
       if (!voice) beginVoice();
+      // Carry on can arrive before the first transcript, with the mic still on.
+      else if (mode === "paused") show("listening");
       break;
     case "review":
       // The question has its own window, right on top of the bar.
@@ -625,7 +632,10 @@ sky.on("ui", async (name, data) => {
       release();
       break;
     case "cancel":
-      if (recorder?.state === "recording") recorder.stop();
+      // Keep a ready stream for this voice session. A pending open belongs
+      // to the cancelled command and must not hold up its replacement.
+      if (opening) releaseDisplay();
+      else if (recorder?.state === "recording") recorder.stop();
       break;
     case "media":
       try {

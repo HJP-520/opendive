@@ -2,6 +2,8 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
   clamp,
+  displayPixels,
+  gridPixel,
   normalizedToDip,
   normalizedToPoint,
   roiToNormalized,
@@ -89,4 +91,54 @@ test("roiToNormalized, expandRegion, and normalizedToCropPixels handle edge clam
     outWidth: 1024,
     outHeight: 576,
   });
+});
+
+test("displayPixels, gridPixel, and physicalBounds avoid 150% DIP double-rounding drift", () => {
+  const screenMock = {
+    dipToScreenRect: (_win, rect) => ({
+      x: 0,
+      y: 0,
+      width: Math.round(rect.width * 1.5),
+      height: Math.round(rect.height * 1.5),
+    }),
+  };
+  const display = {
+    bounds: { x: 0, y: 0, width: 1707, height: 960 },
+    scaleFactor: 1.5,
+  };
+  // 1707 * 1.5 = 2560.5 -> 2561 estimate, but real monitor is 2560 wide
+  const exactDriver = {
+    monitorPixels: () => ({ x: 0, y: 0, width: 2560, height: 1440 }),
+  };
+  const physical = displayPixels(screenMock, exactDriver, display);
+  assert.deepEqual(physical, { x: 0, y: 0, width: 2560, height: 1440 });
+
+  assert.deepEqual(displayPixels(screenMock, {}, display), {
+    x: 0,
+    y: 0,
+    width: 2561,
+    height: 1440,
+  });
+
+  assert.throws(
+    () =>
+      displayPixels(
+        screenMock,
+        { monitorPixels: () => ({ x: 0, y: 0, width: 1920, height: 1080 }) },
+        display,
+      ),
+    /Display changed/,
+  );
+
+  assert.deepEqual(gridPixel(physical, { x: 1000, y: 1000 }), {
+    x: 2559,
+    y: 1439,
+  });
+
+  const mapped = normalizedToPoint(1000, 500, {
+    bounds: display.bounds,
+    physicalBounds: physical,
+    scaleFactor: 1.5,
+  });
+  assert.deepEqual(mapped.screen, { x: 2559, y: 720 });
 });

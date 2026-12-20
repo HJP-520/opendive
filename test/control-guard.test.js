@@ -844,3 +844,67 @@ test("Guard uses lazy single-point probe when share is false and adapter support
   assert.equal(fallback.pressed, undefined);
   assert.deepEqual(events, ["ask"]);
 });
+
+test("Guard falls back to watched pointer recheck on 'pointer' response and supports bind() modes", async () => {
+  const clicks = () => 1;
+  const strokes = () => 2;
+  const inFront = () => button.window || "win-1";
+  const guard = new Guard({
+    bounds: () => bounds,
+    clicks,
+    strokes,
+    inFront,
+    access: new Access(
+      {
+        snapshot: async () => view(button),
+        press: async () => "pointer",
+        matches: async () => true,
+      },
+      120,
+    ),
+    read: async () => "before",
+    patchMatches: (a, b) => a === b,
+    approve: async () => true,
+    delay: noop,
+  });
+
+  await guard.observe("before");
+  const beforeResult = await guard.before(click, noop);
+  assert.equal(typeof beforeResult.verify, "function");
+  await guard.recheck(beforeResult, click);
+
+  // Strict bind (default allowMultiClick=false) rejects duplicate dispatch & post-mutating clicks.
+  await guard.observe("obs-1");
+  const strictDispatch = guard.bind("obs-1", async (steps) => steps.length);
+  await assert.rejects(
+    strictDispatch([click, click]),
+    /Waiting for a new screen/,
+  );
+
+  await guard.observe("obs-2");
+  const single = guard.bind("obs-2", async (steps) => steps.length);
+  assert.equal(await single([click]), 1);
+  await assert.rejects(single([click]), /target changed/);
+
+  // Multi-click bind (MCP allowMultiClick=true) allows batch clicks but still rejects stale/reused captures.
+  await guard.observe("obs-3");
+  const mcpDispatch = guard.bind("obs-3", async (steps) => steps.length, {
+    allowMultiClick: true,
+  });
+  assert.equal(await mcpDispatch([click, click]), 2);
+  await assert.rejects(mcpDispatch([click]), /target changed/);
+
+  await guard.observe("obs-4");
+  const staleDispatch = guard.bind("obs-4", async (steps) => steps.length, {
+    allowMultiClick: true,
+  });
+  await guard.observe("obs-5");
+  await assert.rejects(staleDispatch([click]), /target changed/);
+
+  await guard.observe("obs-6");
+  const abortedDispatch = guard.bind("obs-6", async (steps) => steps.length, {
+    allowMultiClick: true,
+  });
+  guard.reset();
+  await assert.rejects(abortedDispatch([click]), { name: "AbortError" });
+});

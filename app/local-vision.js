@@ -345,6 +345,7 @@ class LocalVision {
           throw Error("Missing screen image.");
         const hint = this.observe && (await this.observe(frame));
         if (signal.aborted) return;
+        const dispatch = this.bind ? this.bind(frame) : null;
         const prompt = target
           ? "Point to the center of the " +
             target +
@@ -372,7 +373,8 @@ class LocalVision {
         const content = await this.complete(messages, !!target, signal);
         if (signal.aborted) return;
         if (target) {
-          await this.act(marker(content, target));
+          const steps = marker(content, target);
+          await (dispatch ? dispatch(steps) : this.act(steps));
           if (!signal.aborted) this.done("Marked · " + target);
           return;
         }
@@ -419,7 +421,7 @@ class LocalVision {
             ". Nothing changed on screen. Reply again for the same request and follow the schema exactly.";
           continue;
         }
-        const result = await this.act(checked);
+        const result = await (dispatch ? dispatch(checked) : this.act(checked));
         if (signal.aborted) return;
         acted = true;
         if (result) messages.push({ role: "user", content: result });

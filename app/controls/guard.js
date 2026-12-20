@@ -416,7 +416,7 @@ class Guard {
   }
   // The connector keeps this closure locally alongside the pending model
   // response. Two identical images are still two separate observations.
-  bind(frame, dispatch) {
+  bind(frame, dispatch, { allowMultiClick = false } = {}) {
     const { capture, signal } = this;
     if (!frame || capture?.observation.frame !== frame) stale();
     const check = () => {
@@ -429,11 +429,13 @@ class Guard {
       capture.used = true;
       // The result of a click, scroll or app change cannot be the picture
       // used to choose a subsequent point. Reject the entire plan up front.
-      let changed = false;
-      for (const step of steps) {
-        if (changed && step.action.includes("click"))
-          throw Error("Paused · Waiting for a new screen.");
-        changed ||= mutates(step);
+      if (!allowMultiClick) {
+        let changed = false;
+        for (const step of steps) {
+          if (changed && step.action.includes("click"))
+            throw Error("Paused · Waiting for a new screen.");
+          changed ||= mutates(step);
+        }
       }
       return dispatch(steps, check, region);
     };
@@ -636,6 +638,14 @@ class Guard {
       }
       if (paused) throw paused;
       signal.throwIfAborted();
+      // A Windows button without InvokePattern was positively identified.
+      // Require the same control again at the final pointer check. A slow
+      // helper and a matching picture alone cannot substitute for that answer.
+      if (ok === "pointer") {
+        const watch = before.watch ?? this.watchClick(check);
+        if (!watch) stale();
+        return { ...before, verify: watch };
+      }
       // The button didn't answer in time and nothing was pressed. The pointer
       // clicks it instead, if it still looks the same.
       if (ok === "unsent" && before.verify) stale();

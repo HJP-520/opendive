@@ -200,6 +200,7 @@ async function waitForRelease(
   {
     signal,
     interrupted,
+    ready = () => true,
     delay = require("node:timers/promises").setTimeout,
     now = () => performance.now(),
   },
@@ -216,7 +217,7 @@ async function waitForRelease(
       down.some((key) => !remaining.has(key))
     )
       throw Error("Paused · You took control");
-    if (!down.length) return;
+    if (!down.length && ready()) return;
     remaining = new Set(down);
     await delay(12);
   }

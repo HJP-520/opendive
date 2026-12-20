@@ -296,6 +296,7 @@ function createMcpBridge({
         });
       }
       const includeImage = url.searchParams.get("image") !== "false";
+      const includeControls = url.searchParams.get("controls") === "true";
       let region = null;
       try {
         region = parseObserveRegion(url.searchParams);
@@ -312,7 +313,11 @@ function createMcpBridge({
         });
       }
       try {
-        const snapshot = await observe({ includeImage, region });
+        const snapshot = await observe({
+          includeImage,
+          region,
+          ...(includeControls ? { includeControls: true } : {}),
+        });
         return sendJson(res, 200, { ok: true, ...state(), ...snapshot });
       } catch (error) {
         return sendJson(res, 500, { ok: false, error: error.message });
@@ -501,6 +506,7 @@ function createMcpBridge({
           const preview = await act(body.steps, {
             includeImage: false,
             dryRun: true,
+            ...(sourceFrameId !== null ? { sourceFrameId } : {}),
           });
           return sendJson(res, 200, {
             ok: true,

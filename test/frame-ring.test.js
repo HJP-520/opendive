@@ -1,6 +1,10 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { createFrameRing } = require("../app/frame-ring");
+const {
+  createFrameRing,
+  createControlLeaseStore,
+  publicControls,
+} = require("../app/frame-ring");
 
 test("createFrameRing assigns monotonic IDs, evicts oldest entries, strips frames in meta(), and keeps nextId across clear()", () => {
   const ring = createFrameRing({ capacity: 3 });
@@ -41,4 +45,76 @@ test("createFrameRing assigns monotonic IDs, evicts oldest entries, strips frame
   assert.equal(ring.latest(), null);
   const f5 = ring.push({ frame: "data:image/jpeg;base64,5", capturedAt: 5000 });
   assert.equal(f5.frameId, 5);
+});
+
+test("publicControls sanitizes UIA controls and createControlLeaseStore resolves by frameId or latest within TTL", () => {
+  const sampleItems = [
+    {
+      name: "Row 1",
+      role: "listitem",
+      left: 10,
+      top: 100,
+      w: 200,
+      h: 40,
+      x: 110,
+      y: 120,
+      target: { window: "win-1", control: { id: "li1", role: "listitem" } },
+    },
+    {
+      name: "Save",
+      role: "button",
+      left: 50.126,
+      top: 20.444,
+      w: 80.5,
+      h: 32,
+      x: 90,
+      y: 36,
+      target: {
+        window: "win-1",
+        control: { id: "btn1", role: "button", state: true },
+      },
+    },
+  ];
+  const projected = publicControls(sampleItems);
+  assert.equal(projected.list.length, 2);
+  // Primary interactive control is prioritized before listitem
+  assert.deepEqual(projected.list[0], {
+    controlId: "c1",
+    role: "button",
+    name: "Save",
+    x: 90,
+    y: 36,
+    left: 50.13,
+    top: 20.44,
+    w: 80.5,
+    h: 32,
+    state: true,
+  });
+  assert.equal("target" in projected.list[0], false);
+  assert.equal(projected.list[1].controlId, "c2");
+
+  let clock = 1000;
+  const store = createControlLeaseStore({
+    capacity: 2,
+    ttlMs: 5000,
+    now: () => clock,
+  });
+  const l1 = store.save({ frameId: 10, items: sampleItems });
+  assert.equal(l1.leaseId, 1);
+  assert.equal(store.resolve("c1", { sourceFrameId: 10 }).item.name, "Save");
+  assert.equal(store.resolve("c1").item.name, "Save");
+  assert.equal(store.resolve("c99").reason, "unknown_control");
+
+  store.save({ frameId: 11, items: [sampleItems[1]] });
+  store.save({ frameId: 12, items: [sampleItems[0]] });
+  assert.equal(store.size, 2);
+  assert.equal(store.resolve("c1", { sourceFrameId: 10 }).reason, "missing");
+
+  clock = 7001;
+  assert.equal(store.resolve("c1", { sourceFrameId: 12 }).reason, "expired");
+
+  store.clear();
+  assert.equal(store.size, 0);
+  const l4 = store.save({ frameId: null, items: [sampleItems[1]] });
+  assert.equal(l4.leaseId, 4);
 });

@@ -83,4 +83,131 @@ function createFrameRing({ capacity = 12 } = {}) {
   };
 }
 
-module.exports = { createFrameRing };
+function round2(value) {
+  return Math.round(value * 100) / 100;
+}
+
+function publicControls(items, limit = 64) {
+  const maxItems = Math.max(1, Number.isInteger(limit) ? limit : 64);
+  const safeItems = Array.isArray(items) ? items : [];
+  const primary = [];
+  const secondary = [];
+  for (const item of safeItems) {
+    if (!item || typeof item !== "object") continue;
+    (item.role === "listitem" ? secondary : primary).push(item);
+  }
+  const selectedItems = [...primary, ...secondary].slice(0, maxItems);
+  const list = [];
+  const byId = new Map();
+  for (let i = 0; i < selectedItems.length; i++) {
+    const item = selectedItems[i];
+    const controlId = `c${i + 1}`;
+    const state = item.target?.control?.state;
+    list.push({
+      controlId,
+      role: item.role,
+      name: item.name,
+      x: item.x,
+      y: item.y,
+      left: round2(item.left),
+      top: round2(item.top),
+      w: round2(item.w),
+      h: round2(item.h),
+      ...(typeof state === "boolean" ? { state } : {}),
+    });
+    byId.set(controlId, item);
+  }
+  return { list, byId, items: selectedItems };
+}
+
+function createControlLeaseStore({
+  capacity = 8,
+  ttlMs = 15000,
+  now = () => Date.now(),
+} = {}) {
+  const maxEntries = Number.isInteger(capacity) && capacity > 0 ? capacity : 8;
+  const maxAgeMs = Number.isFinite(ttlMs) && ttlMs > 0 ? ttlMs : 15000;
+  let nextLeaseId = 1;
+  const leases = new Map();
+  const frameIndex = new Map();
+
+  function evictIfNeeded() {
+    while (leases.size > maxEntries) {
+      const oldestKey = leases.keys().next().value;
+      const oldest = leases.get(oldestKey);
+      leases.delete(oldestKey);
+      if (
+        oldest?.frameId != null &&
+        frameIndex.get(oldest.frameId) === oldest
+      ) {
+        frameIndex.delete(oldest.frameId);
+      }
+    }
+  }
+
+  function save({
+    frameId = null,
+    items = [],
+    truncated = false,
+    windowId = "",
+    activeApp = "",
+    capturedAt = now(),
+    limit = 64,
+  } = {}) {
+    const { list, byId, items: selectedItems } = publicControls(items, limit);
+    const lease = {
+      leaseId: nextLeaseId++,
+      frameId: Number.isInteger(frameId) ? frameId : null,
+      capturedAt,
+      windowId: String(windowId ?? ""),
+      activeApp: String(activeApp ?? ""),
+      truncated: Boolean(truncated),
+      list,
+      byId,
+      items: selectedItems,
+    };
+    leases.set(lease.leaseId, lease);
+    if (lease.frameId !== null) {
+      frameIndex.set(lease.frameId, lease);
+    }
+    evictIfNeeded();
+    return lease;
+  }
+
+  function latest() {
+    let last = null;
+    for (const lease of leases.values()) last = lease;
+    return last;
+  }
+
+  function resolve(controlId, { sourceFrameId = null } = {}) {
+    const lease =
+      sourceFrameId != null
+        ? (frameIndex.get(sourceFrameId) ?? null)
+        : latest();
+    if (!lease) return { ok: false, reason: "missing" };
+    if (now() - lease.capturedAt > maxAgeMs) {
+      return { ok: false, reason: "expired" };
+    }
+    const item = lease.byId.get(controlId);
+    if (!item) return { ok: false, reason: "unknown_control" };
+    return { ok: true, item, lease };
+  }
+
+  function clear() {
+    leases.clear();
+    frameIndex.clear();
+  }
+
+  return {
+    save,
+    resolve,
+    latest,
+    clear,
+    get size() {
+      return leases.size;
+    },
+  };
+}
+
+module.exports = { createFrameRing, createControlLeaseStore, publicControls };

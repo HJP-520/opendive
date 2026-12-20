@@ -939,3 +939,141 @@ test("MCP bridge and server validate and forward sourceFrameId and observe frame
   });
   assert.equal(badBridgeFrame.status, 400);
 });
+
+test("MCP bridge and server support includeControls on observe and controlId on click steps", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "opensky-mcp-ctrl-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const bridgeFile = path.join(dir, "mcp-bridge.json");
+  const observeCalls = [];
+  const actCalls = [];
+
+  const bridge = createMcpBridge({
+    userDataDir: dir,
+    state: () => ({
+      busy: false,
+      configured: true,
+      provider: "opencode",
+      model: "hy4-flash",
+      version: "0.9.0",
+      pid: process.pid,
+    }),
+    submit: async () => {},
+    act: async (steps, opts) => {
+      actCalls.push({ steps, opts });
+      return {
+        ok: true,
+        kind: opts.dryRun ? "dry_run" : "done",
+        dryRun: Boolean(opts.dryRun),
+        text: "ok",
+        steps: steps.map((step, index) => ({
+          index,
+          step,
+          ...(step.controlId
+            ? {
+                control: {
+                  controlId: step.controlId,
+                  role: "button",
+                  name: "Send",
+                },
+              }
+            : {}),
+        })),
+      };
+    },
+    halt: () => {},
+    observe: async (opts) => {
+      observeCalls.push(opts);
+      return {
+        activeApp: "QQ",
+        latestFrameId: 21,
+        ...(opts.includeControls
+          ? {
+              controlsLeaseId: 5,
+              controlsTruncated: false,
+              controls: [
+                {
+                  controlId: "c1",
+                  role: "button",
+                  name: "Send",
+                  x: 820,
+                  y: 740,
+                  left: 790,
+                  top: 725,
+                  w: 60,
+                  h: 30,
+                },
+              ],
+            }
+          : {}),
+      };
+    },
+  });
+  await bridge.start();
+  t.after(() => bridge.close());
+
+  const server = createMcpServer({ bridgeFile });
+
+  const obsCtrl = await server.handleMessage({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "tools/call",
+    params: {
+      name: "opensky_observe",
+      arguments: { includeImage: false, includeControls: true },
+    },
+  });
+  assert.equal(obsCtrl.result.isError, false);
+  assert.equal(obsCtrl.result.content.length, 1);
+  const obsPayload = JSON.parse(obsCtrl.result.content[0].text);
+  assert.equal(obsPayload.controlsLeaseId, 5);
+  assert.equal(obsPayload.controls[0].controlId, "c1");
+  assert.deepEqual(observeCalls[0], {
+    includeImage: false,
+    region: null,
+    includeControls: true,
+  });
+
+  const info = JSON.parse(fs.readFileSync(bridgeFile, "utf8"));
+  const badId = await fetch(`http://127.0.0.1:${info.port}/act`, {
+    method: "POST",
+    headers: {
+      Authorization: "Bearer " + info.token,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      steps: [{ action: "click", controlId: "x1", effect: "none" }],
+    }),
+  });
+  assert.equal(badId.status, 400);
+
+  const nonClickId = await fetch(`http://127.0.0.1:${info.port}/act`, {
+    method: "POST",
+    headers: {
+      Authorization: "Bearer " + info.token,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      steps: [{ action: "type", text: "hi", controlId: "c1", effect: "none" }],
+    }),
+  });
+  assert.equal(nonClickId.status, 400);
+
+  const dryByControl = await server.handleMessage({
+    jsonrpc: "2.0",
+    id: 2,
+    method: "tools/call",
+    params: {
+      name: "opensky_act",
+      arguments: {
+        dryRun: true,
+        sourceFrameId: 21,
+        steps: [{ action: "click", controlId: "c1", effect: "none" }],
+      },
+    },
+  });
+  assert.equal(dryByControl.result.isError, false);
+  assert.equal(actCalls[0].opts.dryRun, true);
+  assert.equal(actCalls[0].opts.sourceFrameId, 21);
+  const dryPayload = JSON.parse(dryByControl.result.content[0].text);
+  assert.equal(dryPayload.steps[0].control.controlId, "c1");
+});

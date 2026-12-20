@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
 const { PassThrough } = require("node:stream");
 const { spawnSync } = require("node:child_process");
-const { createAdapter } = require("../app/controls/windows");
+const { createAdapter, windowsFocus } = require("../app/controls/windows");
 
 const window = "a".repeat(64);
 const control = {
@@ -462,4 +462,68 @@ test("Windows adapter probe validates coordinates, queries single-point hits, an
   t.mock.timers.tick(1);
   assert.equal(children[1].killed, true);
   assert.equal(await timedOut, null);
+});
+
+test("Windows press returns 'pointer' for pointerOnly buttons and preserves persistent worker", async (t) => {
+  const children = [];
+  const spawnMock = () => {
+    const child = bridge();
+    children.push(child);
+    return child;
+  };
+  const single = createAdapter(spawnMock, { persistent: false });
+  const singlePress = single.press(target);
+  await new Promise(setImmediate);
+  children[0].send({ window, controls: [control], pointerOnly: true });
+  assert.equal(await singlePress, "pointer");
+  assert.equal(
+    children[0].lines.some((l) => l.includes("invoke")),
+    false,
+  );
+
+  const warm = createAdapter(spawnMock, { persistent: true });
+  t.after(() => warm.dispose());
+  const warmPress = warm.press(target);
+  await new Promise(setImmediate);
+  children[1].send({ window, controls: [control], pointerOnly: true });
+  assert.equal(await warmPress, "pointer");
+  assert.equal(children[1].killed, undefined);
+  assert.equal(
+    children[1].lines.some((l) => l.includes("invoke")),
+    false,
+  );
+});
+
+test("windowsFocus trims maximized invisible borders when outer matches and visible encloses field", () => {
+  const outer = { x: -8, y: -8, width: 1936, height: 1096 };
+  const visible = { x: 0, y: 0, width: 1920, height: 1080 };
+  const field = { id: "c".repeat(64), x: 100, y: 120, width: 200, height: 40 };
+
+  const trimmed = windowsFocus({
+    window,
+    frame: { ...outer },
+    outer,
+    visible,
+    field,
+  });
+  assert.deepEqual(trimmed.frame, visible);
+  assert.deepEqual(trimmed.field, { ...field });
+
+  const mismatch = windowsFocus({
+    window,
+    frame: { x: 0, y: 0, width: 800, height: 600 },
+    outer,
+    visible,
+    field,
+  });
+  assert.deepEqual(mismatch.frame, { x: 0, y: 0, width: 800, height: 600 });
+
+  const fieldOutside = windowsFocus({
+    window,
+    frame: { ...outer },
+    outer,
+    visible: { x: 500, y: 500, width: 400, height: 400 },
+    field,
+  });
+  assert.deepEqual(fieldOutside.frame, outer);
 });

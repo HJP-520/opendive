@@ -202,6 +202,9 @@ function windows() {
   const keyboard = windowsKeyboard(lib.func("int16_t GetAsyncKeyState(int)"));
   const held = countPresses(keyboard);
   const strokes = countStrokes(held);
+  const cursorPixel = lib.func("int GetCursorPos(void *)");
+  const monitorFrom = lib.func("void *MonitorFromRect(const void *, uint32_t)");
+  const monitorInfo = lib.func("int GetMonitorInfoW(void *, void *)");
   const device = lib.func(
     "int EnumDisplayDevicesW(const void *, uint32_t, void *, uint32_t)",
   );
@@ -293,6 +296,30 @@ function windows() {
     strokes,
     enterHeld: () => held(13) < 0,
     heldKeys: () => [...windowsKeys(held)],
+    monitorPixels({ x, y, width, height }) {
+      const box = Buffer.alloc(16);
+      [x, y, x + width, y + height].forEach((v, i) =>
+        box.writeInt32LE(v, i * 4),
+      );
+      const handle = monitorFrom(box, 0);
+      const info = Buffer.alloc(40);
+      info.writeUInt32LE(info.length);
+      if (!handle || !monitorInfo(handle, info)) return null;
+      const left = info.readInt32LE(4),
+        top = info.readInt32LE(8);
+      return {
+        x: left,
+        y: top,
+        width: info.readInt32LE(12) - left,
+        height: info.readInt32LE(16) - top,
+      };
+    },
+    cursorPixels() {
+      const point = Buffer.alloc(8);
+      if (!cursorPixel(point))
+        throw Error("Paused · The pointer moved off target");
+      return { x: point.readInt32LE(0), y: point.readInt32LE(4) };
+    },
     // The number Windows gives the main display, or null if that's unclear.
     // Chromium numbers the screens it captures in the same order.
     primaryScreen() {

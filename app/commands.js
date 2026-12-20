@@ -387,6 +387,11 @@ const tool = {
               type: "number",
               description: "Recording length, 1–15 seconds",
             },
+            controlId: {
+              type: "string",
+              description:
+                "Optional control handle (e.g. 'c1') returned by opensky_observe(includeControls=true) for click actions. Coordinates x and y may be omitted when controlId is provided.",
+            },
             effect: {
               type: "string",
               enum: effects,
@@ -412,6 +417,15 @@ function validate(steps, { requireEffect = false } = {}) {
     )
       throw Error("Invalid effect");
     const { action: a, x, y, w, h } = s;
+    if (s.controlId !== undefined) {
+      if (
+        typeof s.controlId !== "string" ||
+        !/^c[1-9]\d{0,3}$/.test(s.controlId)
+      )
+        throw Error("Invalid controlId");
+      if (!a.includes("click"))
+        throw Error("controlId is only valid on click actions");
+    }
     if (
       ["open", "type", "press", "label", "hold", "release"].includes(a) &&
       (typeof s.text !== "string" || !s.text || s.text.length > 5000)

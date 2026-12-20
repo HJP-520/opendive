@@ -324,7 +324,7 @@ const TOOLS = [
   {
     name: "opensky_act",
     description:
-      "Execute validated desktop steps directly in the Opensky GUI without an extra internal model turn, while preserving full Guard safety checks and approval popups.",
+      "Execute validated desktop steps directly in the Opensky GUI without an extra internal model turn, while preserving full Guard safety checks and approval popups. Click steps may target a controlId returned by opensky_observe(includeControls=true), with optional sourceFrameId verification and dryRun resolution.",
     inputSchema: {
       type: "object",
       properties: {
@@ -463,7 +463,7 @@ const TOOLS = [
   {
     name: "opensky_observe",
     description:
-      "Capture a desktop screenshot along with the currently active foreground app, display bounds, and cursor position without running an AI turn. Set autoLaunch=true to start Opensky GUI if it is not running.",
+      "Capture a desktop screenshot along with the currently active foreground app, display bounds, and cursor position without running an AI turn. Set autoLaunch=true to start Opensky GUI if it is not running, or includeControls=true to return sanitized interactive UIA controls with short controlId handles (works with includeImage=true or includeImage=false).",
     inputSchema: {
       type: "object",
       properties: {
@@ -476,6 +476,11 @@ const TOOLS = [
           type: "boolean",
           description:
             "Include the JPEG desktop screenshot as an MCP image content block (default true).",
+        },
+        includeControls: {
+          type: "boolean",
+          description:
+            "Include sanitized interactive UIA controls with short controlId handles (default false). Works with includeImage=true or includeImage=false.",
         },
         region: {
           type: "object",
@@ -761,6 +766,7 @@ function createHandlers({
     async opensky_observe({
       autoLaunch = false,
       includeImage = true,
+      includeControls = false,
       region = null,
     } = {}) {
       if (region != null) {
@@ -785,6 +791,7 @@ function createHandlers({
       }
       const query = new URLSearchParams();
       if (!includeImage) query.set("image", "false");
+      if (includeControls) query.set("controls", "true");
       if (region) {
         query.set("x", String(region.x));
         query.set("y", String(region.y));
