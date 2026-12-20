@@ -1435,6 +1435,7 @@ async function runBatch(steps, localOnly, resolveStep) {
   let lock = null;
   try {
     if (mutating) lock = acquireActingLock();
+    driver.beginInput?.();
     winHooks.start();
     if (mutating && process.platform === "win32" && !waylandOnly) {
       const hookReady = winHooks.waitReady
@@ -1603,6 +1604,7 @@ async function execute(steps, localOnly, resolveStep) {
           arrived,
           settle: true,
           hand,
+          target: before.target,
         });
         if (feedback) result = [result, feedback].filter(Boolean).join(" ");
       };

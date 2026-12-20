@@ -395,7 +395,7 @@ test("other Whisper commands go to ChatGPT as text with a fresh frame, even on a
     push(8, true);
     // They may be thinking about the rest, so it waits longer than for a
     // command that can run here.
-    push(44);
+    push(59);
     await tick();
     assert.deepEqual(events, []);
     push(1);
@@ -491,7 +491,7 @@ test("local speech segmentation rejects short noises and sends a WAV after pause
   for (let i = 0; i < 30; i++) speech.push(quiet);
   assert.equal(starts, 0);
   for (let i = 0; i < 10; i++) speech.push(loud);
-  for (let i = 0; i < 18; i++) speech.push(quiet);
+  for (let i = 0; i < 60; i++) speech.push(quiet);
   assert.equal(starts, 1);
   assert.equal(clips.length, 1);
   assert.equal(clips[0].toString("ascii", 0, 4), "RIFF");
@@ -515,7 +515,7 @@ test("Fast requires an advertised tier and explicit selection", async () => {
     const { bot } = client(transport, { speed });
     await bot.ask("test");
     assert.equal(bot.server.messages.at(-1).p.serviceTierForTurn, expected);
-    assert.equal(bot.speech.pauseBlocks, expected ? 13 : 18);
+    assert.equal(bot.speech.pauseBlocks, expected ? 13 : 60);
   }
 });
 

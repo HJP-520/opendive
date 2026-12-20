@@ -187,12 +187,12 @@ for (const Client of [LocalVision, Vercel, CustomGateway]) {
       assert.deepEqual(heard, []);
       input(20, true);
       assert(signals[0].aborted);
-      input(44);
+      input(59);
       await tick();
       assert.deepEqual(log, []);
       input(1);
       await tick();
-      assert.deepEqual(log, ["bar hidden", "Transcribing locally…"]);
+      assert.deepEqual(log, ["Transcribing locally…"]);
       assert.deepEqual(heard, [words]);
       assert.deepEqual(actions, []);
       assert.deepEqual(errors, []);
@@ -253,7 +253,7 @@ test("a short noise in a pause neither ends nor prolongs it", async () => {
   input(30);
   await tick();
   input(2, true);
-  input(12);
+  input(27);
   await tick();
   assert.deepEqual(heard, []);
   input(1);
