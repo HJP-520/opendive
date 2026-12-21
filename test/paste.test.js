@@ -235,3 +235,29 @@ test("say so if the clipboard can't be put back", async () => {
   };
   await assert.rejects(run([clipboard]), /put your clipboard back/);
 });
+
+test("ownership check bounds slow mark reads by limit", async () => {
+  const clipboard = place({ "text/plain": "old" });
+  const origWrite = clipboard.write;
+  clipboard.write = async (items) => {
+    await origWrite(items);
+    const slowItem = new ClipboardItem({
+      "text/plain": "planned",
+      [MARK]: () => new Promise(() => {}),
+    });
+    clipboard.read = async () => [slowItem];
+  };
+  let sent = false;
+  await assert.rejects(
+    paste("planned", {
+      places: [clipboard],
+      ClipboardItem,
+      limit: 30,
+      send: () => {
+        sent = true;
+      },
+    }),
+    /Clipboard changed/,
+  );
+  assert.equal(sent, false);
+});

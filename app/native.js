@@ -205,6 +205,11 @@ function windows() {
   const cursorPixel = lib.func("int GetCursorPos(void *)");
   const monitorFrom = lib.func("void *MonitorFromRect(const void *, uint32_t)");
   const monitorInfo = lib.func("int GetMonitorInfoW(void *, void *)");
+  const winFromPoint = lib.func("void *WindowFromPoint(int64_t)");
+  const getAncestor = lib.func("void *GetAncestor(void *, uint32_t)");
+  const winEnabled = lib.func("int IsWindowEnabled(void *)");
+  const getWindow = lib.func("void *GetWindow(void *, uint32_t)");
+  const getWindowText = lib.func("int GetWindowTextW(void *, void *, int)");
   const device = lib.func(
     "int EnumDisplayDevicesW(const void *, uint32_t, void *, uint32_t)",
   );
@@ -251,6 +256,8 @@ function windows() {
   // Page Up through the arrows and Delete share scan codes with the keypad.
   // Without the extended flag, Num Lock makes Windows release Shift around them.
   const extended = new Set([33, 34, 35, 36, 37, 38, 39, 40, 46]);
+  // Browser apps use these extended scan codes to identify the arrow keys.
+  const arrows = { 37: 0x4b, 38: 0x48, 39: 0x4d, 40: 0x50 };
   const mouseFlags = {
     left: [0x0002, 0x0004],
     right: [0x0008, 0x0010],
@@ -261,7 +268,8 @@ function windows() {
   function key(code, down, unicode = false) {
     const b = Buffer.alloc(40);
     b.writeUInt32LE(1, 0);
-    b.writeUInt16LE(code, unicode ? 10 : 8);
+    b.writeUInt16LE(unicode ? 0 : code, 8);
+    b.writeUInt16LE(unicode ? code : (arrows[code] ?? 0), 10);
     b.writeUInt32LE(
       (unicode ? 4 : extended.has(code) ? 1 : 0) | (down ? 0 : 2),
       12,
@@ -319,6 +327,32 @@ function windows() {
       if (!cursorPixel(point))
         throw Error("Paused · The pointer moved off target");
       return { x: point.readInt32LE(0), y: point.readInt32LE(4) };
+    },
+    blockingPopup(point = null) {
+      try {
+        let hwnd;
+        if (point && Number.isFinite(point.x) && Number.isFinite(point.y)) {
+          const packed = BigInt.asIntN(
+            64,
+            (BigInt(Math.round(point.y) | 0) << 32n) |
+              BigInt(Math.round(point.x) >>> 0),
+          );
+          hwnd = winFromPoint(packed);
+        } else {
+          hwnd = active();
+        }
+        if (!hwnd) return null;
+        const root = getAncestor(hwnd, 2) || hwnd;
+        if (winEnabled(root)) return null;
+        const popup = getWindow(root, 6);
+        if (!popup || popup === root) return null;
+        const buf = Buffer.alloc(256);
+        const len = getWindowText(popup, buf, 128);
+        const title = len > 0 ? buf.toString("utf16le", 0, len * 2).trim() : "";
+        return { blocked: true, title: title || "Modal dialog" };
+      } catch {
+        return null;
+      }
     },
     // The number Windows gives the main display, or null if that's unclear.
     // Chromium numbers the screens it captures in the same order.

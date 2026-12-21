@@ -63,11 +63,13 @@ class Access {
     this.adapter = adapter;
     this.limit = limit;
     this.keys = keys;
+    this.focusVersion = 0;
   }
-  close() {
+  close(options) {
+    this.focusVersion++;
     this.pending?.abort();
-    this.adapter?.close?.();
-    this.keys?.close();
+    this.adapter?.close?.(options);
+    this.keys?.close?.(options);
   }
   can(method) {
     return typeof this.adapter?.[method] === "function";
@@ -75,15 +77,22 @@ class Access {
   // The window and the control that would get a key now, and where they are.
   // Null when the system can't say. One question at a time, oldest first.
   focus() {
-    if (!this.keys) return this.can("focus") ? this.run("focus") : null;
+    // A queued request has no AbortController until it starts. Closing this
+    // turn must also invalidate reads still waiting behind another request.
+    const version = this.focusVersion;
+    if (!this.keys) {
+      return this.can("focus") && version === this.focusVersion
+        ? this.run("focus")
+        : null;
+    }
     return (this.asked = Promise.resolve(this.asked).then(() =>
-      this.keys.run("focus"),
+      version === this.focusVersion ? this.keys.run("focus") : null,
     ));
   }
-  // Windows needs a few seconds to get ready for that question.
-  warm() {
-    this.keys?.adapter?.warm?.();
-    this.adapter?.warm?.();
+  // Only a cold Windows reader needs time to start. In that case, return
+  // a promise so an input can wait without delaying ordinary picture reads.
+  warm(signal) {
+    return this.keys?.adapter?.warm?.(signal) ?? this.adapter?.warm?.(signal);
   }
   async run(method, target = {}) {
     if (
@@ -92,19 +101,21 @@ class Access {
       (this.pending &&
         method !== "snapshot" &&
         method !== "probe" &&
-        method !== "focus")
+        method !== "focus" &&
+        method !== "ime")
     )
       return null;
     this.pending?.abort();
     const controller = (this.pending = new AbortController());
     const { signal } = controller;
     const walk = method === "snapshot" && target.named === true && !target.at;
-    const timer = setTimeout(
-      () => controller.abort(),
-      (walk ? this.namedLimit : undefined) ??
-        this.limit ??
-        (method === "snapshot" ? 310 : 520),
-    );
+    const limitMs =
+      method === "ime"
+        ? 250
+        : ((walk ? this.namedLimit : undefined) ??
+          this.limit ??
+          (method === "snapshot" ? 310 : 520));
+    const timer = setTimeout(() => controller.abort(), limitMs);
     try {
       const result = await this.adapter[method]({ ...target, signal });
       return signal.aborted ? null : result;

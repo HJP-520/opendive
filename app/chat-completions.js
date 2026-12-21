@@ -2,7 +2,7 @@ const { conversation } = require("./conversation");
 const { Speech, noTranscript } = require("./speech");
 const { readMessage, IncompleteResponseError } = require("./chat-stream");
 const { instructions } = require("./realtime");
-const { tool, validate, LocalCommands } = require("./commands");
+const { tool, validate, validateModel, LocalCommands } = require("./commands");
 
 // This check only adds a hint to the displayed answer. Some gateways leave
 // a closing tool tag and an extra brace after the JSON. Never dispatch it.
@@ -273,7 +273,7 @@ class ChatCompletions {
         } catch {
           throw Error("Invalid tool arguments from " + label + ".");
         }
-        const steps = validate(parsed?.steps);
+        const steps = validateModel(parsed?.steps);
         const mutating = steps.some((s) => !passive.has(s.action));
         const sig = mutating ? stepsSignature(steps) : null;
         const unchanged =

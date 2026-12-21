@@ -256,7 +256,9 @@ test("an invalid later tool cannot leak its arguments or run a partial batch", a
     type: "function_call",
     name: "desktop",
     call_id: "one",
-    arguments: JSON.stringify({ steps: [{ action: "scroll", dy: 200 }] }),
+    arguments: JSON.stringify({
+      steps: [{ action: "scroll", effect: "none", dy: 200 }],
+    }),
   };
   await assert.rejects(
     client.receive({

@@ -1077,3 +1077,141 @@ test("MCP bridge and server support includeControls on observe and controlId on 
   const dryPayload = JSON.parse(dryByControl.result.content[0].text);
   assert.equal(dryPayload.steps[0].control.controlId, "c1");
 });
+
+test("MCP v0.9.9+ extensions: diagnostics, skeleton/subtree observe, headless act, and CLI --doctor", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "opensky-mcp-ext-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const bridgeFile = path.join(dir, "mcp-bridge.json");
+  const observeCalls = [];
+  const actCalls = [];
+
+  const bridge = createMcpBridge({
+    userDataDir: dir,
+    state: () => ({ busy: false, version: "0.9.0", elevated: true }),
+    submit: () => {},
+    diagnostics: () => ({
+      platform: "win32",
+      elevated: true,
+      displays: [{ id: 1, scaleFactor: 1.5 }],
+      uia: { ready: true, lastLatencyMs: 22.1 },
+    }),
+    workflows: () => [
+      { name: "find-text", steps: ["find on page"], fields: [] },
+    ],
+    act: async (steps, opts) => {
+      actCalls.push({ steps, opts });
+      return {
+        ok: true,
+        kind: "done",
+        outcome: "confirmed",
+        verification: { visibleChange: true, controlStateChanged: true },
+        text: "Activated",
+      };
+    },
+    halt: () => {},
+    observe: async (opts) => {
+      observeCalls.push(opts);
+      return {
+        activeApp: "LCEDA-Pro",
+        controls: [
+          {
+            controlId: "c1",
+            role: "panel",
+            name: "Properties",
+            container: true,
+            childCount: 8,
+            x: 850,
+            y: 400,
+            left: 700,
+            top: 100,
+            w: 300,
+            h: 600,
+          },
+        ],
+      };
+    },
+  });
+  await bridge.start();
+  t.after(() => bridge.close());
+
+  const server = createMcpServer({ bridgeFile });
+  assert.equal(server.TOOLS.length, 10);
+
+  const st = await server.handleMessage({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "tools/call",
+    params: { name: "opensky_status", arguments: { diagnostics: true } },
+  });
+  const stPayload = JSON.parse(st.result.content[0].text);
+  assert.equal(stPayload.diagnostics.elevated, true);
+  assert.equal(stPayload.diagnostics.uia.lastLatencyMs, 22.1);
+
+  const skel = await server.handleMessage({
+    jsonrpc: "2.0",
+    id: 2,
+    method: "tools/call",
+    params: {
+      name: "opensky_observe",
+      arguments: {
+        includeImage: false,
+        includeControls: true,
+        controlsMode: "skeleton",
+        controlRootId: "c1",
+      },
+    },
+  });
+  assert.equal(skel.result.isError, false);
+  assert.deepEqual(observeCalls[0], {
+    includeImage: false,
+    region: null,
+    includeControls: true,
+    controlsMode: "skeleton",
+    controlRootId: "c1",
+  });
+
+  const actRes = await server.handleMessage({
+    jsonrpc: "2.0",
+    id: 3,
+    method: "tools/call",
+    params: {
+      name: "opensky_act",
+      arguments: {
+        steps: [
+          {
+            action: "click",
+            controlId: "c1",
+            headless: true,
+            effect: "none",
+          },
+        ],
+      },
+    },
+  });
+  const actPayload = JSON.parse(actRes.result.content[0].text);
+  assert.equal(actCalls[0].steps[0].headless, true);
+  assert.equal(actPayload.outcome, "confirmed");
+  assert.equal(actPayload.verification.controlStateChanged, true);
+
+  // Validate /workflows endpoint
+  const info = JSON.parse(fs.readFileSync(bridgeFile, "utf8"));
+  const wfRes = await fetch(`http://127.0.0.1:${info.port}/workflows`, {
+    headers: { Authorization: "Bearer " + info.token },
+  });
+  assert.equal(wfRes.status, 200);
+  const wfData = await wfRes.json();
+  assert.equal(wfData.workflows[0].name, "find-text");
+
+  // CLI --doctor --json runs without API keys
+  const { main: cliMain } = require("../app/headless/cli");
+  let out = "";
+  const code = await cliMain({
+    argv: ["--doctor", "--json"],
+    env: {},
+    stdout: { write: (s) => (out += s) },
+    stderr: { write: () => {} },
+  });
+  assert.equal(code, 0);
+  const doctor = JSON.parse(out);
+  assert.equal(doctor.platform, process.platform);
+});

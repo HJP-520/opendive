@@ -908,3 +908,110 @@ test("Guard falls back to watched pointer recheck on 'pointer' response and supp
   guard.reset();
   await assert.rejects(abortedDispatch([click]), { name: "AbortError" });
 });
+
+test("Access.focus() invalidates queued focus reads on close()", async () => {
+  let reads = 0;
+  const keys = new Access(
+    {
+      focus({ signal }) {
+        if (++reads > 1) return { window: "new" };
+        return new Promise((resolve) =>
+          signal.addEventListener("abort", () => resolve({ window: "old" })),
+        );
+      },
+    },
+    500,
+  );
+  const access = new Access(null, 500, keys);
+  const first = access.focus();
+  const queued = access.focus();
+  await new Promise(setImmediate);
+  assert.equal(reads, 1);
+  access.close();
+  assert.deepEqual(await Promise.all([first, queued]), [null, null]);
+  assert.equal(reads, 1);
+  assert.deepEqual(await access.focus(), { window: "new" });
+  assert.equal(reads, 2);
+});
+
+test("Guard reports IME pending composition, scrollChanged outcome, and blocks repeated stalled inputs", async () => {
+  let imeState = true;
+  const guard = new Guard({
+    bounds: () => bounds,
+    access: new Access(
+      {
+        snapshot: async () => view(button),
+        ime: async () => imeState,
+      },
+      120,
+    ),
+    read: async () => "same-frame",
+    patchMatches: (a, b) => a === b,
+    scrollChanged: () => false,
+    approve: async () => true,
+    delay: noop,
+  });
+
+  await guard.observe("same-frame");
+  const typeStep = { action: "type", text: "nihao" };
+  await guard.before(typeStep, noop);
+  const msg = await guard.after(typeStep, null, { settle: false });
+  assert.match(msg, /IME composition is still pending/);
+  assert.equal(guard.lastOutcome.status, "unverified");
+  assert.equal(guard.lastOutcome.reason, "ime");
+  assert.equal(guard.lastOutcome.verification.imeComposing, true);
+
+  // Repeat typing while stalled (even after a fresh observation) is blocked before executing
+  await guard.observe("same-frame");
+  await assert.rejects(guard.before(typeStep, noop), /no visible effect/);
+  assert.equal(guard.blocked, true);
+
+  // Scroll without motion records scrollMoved: false
+  guard.reset();
+  imeState = false;
+  await guard.observe("same-frame");
+  await guard.after({ action: "scroll", dy: 240 }, null, {
+    settle: false,
+    hand: { scroll: { x: 500, y: 500 } },
+  });
+  assert.equal(guard.lastOutcome.status, "unverified");
+  assert.equal(guard.lastOutcome.verification.scrollMoved, false);
+});
+
+test("Guard headless click passes headless flag and falls back to watchClick on 'pointer'", async () => {
+  const seenPress = [];
+  const checkbox = {
+    ...button,
+    role: "checkbox",
+    name: "Enable",
+    state: false,
+  };
+  const guard = new Guard({
+    bounds: () => bounds,
+    clicks: () => 1,
+    strokes: () => 2,
+    inFront: () => "win-1",
+    access: new Access(
+      {
+        snapshot: async () => view(checkbox),
+        press: async (opts) => {
+          seenPress.push(opts);
+          return "pointer";
+        },
+        matches: async () => true,
+      },
+      120,
+    ),
+    read: async () => "before",
+    patchMatches: (a, b) => a === b,
+    approve: async () => true,
+    delay: noop,
+  });
+  await guard.observe("before");
+  const res = await guard.before(
+    { action: "click", x: click.x, y: click.y, headless: true },
+    noop,
+  );
+  assert.equal(seenPress[0].headless, true);
+  assert.equal(typeof res.verify, "function");
+});

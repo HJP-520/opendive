@@ -23,43 +23,45 @@ require.cache[koffi] = {
 };
 const driver = require("../app/native");
 const events = () =>
-  sent
-    .splice(0)
-    .map((b) => ({ vk: b.readUInt16LE(8), flags: b.readUInt32LE(12) }));
+  sent.splice(0).map((b) => ({
+    vk: b.readUInt16LE(8),
+    scan: b.readUInt16LE(10),
+    flags: b.readUInt32LE(12),
+  }));
 
-test("Windows marks navigation keys as extended so Shift survives Num Lock", () => {
+test("Windows marks navigation keys as extended and sets arrow scan codes", () => {
   driver.press("shift+home");
   assert.deepEqual(events(), [
-    { vk: 16, flags: 0 },
-    { vk: 36, flags: 1 },
-    { vk: 36, flags: 3 },
-    { vk: 16, flags: 2 },
+    { vk: 16, scan: 0, flags: 0 },
+    { vk: 36, scan: 0, flags: 1 },
+    { vk: 36, scan: 0, flags: 3 },
+    { vk: 16, scan: 0, flags: 2 },
   ]);
   driver.press("ctrl+shift+left");
   assert.deepEqual(events(), [
-    { vk: 17, flags: 0 },
-    { vk: 16, flags: 0 },
-    { vk: 37, flags: 1 },
-    { vk: 37, flags: 3 },
-    { vk: 16, flags: 2 },
-    { vk: 17, flags: 2 },
+    { vk: 17, scan: 0, flags: 0 },
+    { vk: 16, scan: 0, flags: 0 },
+    { vk: 37, scan: 0x4b, flags: 1 },
+    { vk: 37, scan: 0x4b, flags: 3 },
+    { vk: 16, scan: 0, flags: 2 },
+    { vk: 17, scan: 0, flags: 2 },
   ]);
   const navigation = {
-    pageup: 33,
-    pagedown: 34,
-    end: 35,
-    home: 36,
-    left: 37,
-    up: 38,
-    right: 39,
-    down: 40,
-    delete: 46,
+    pageup: [33, 0],
+    pagedown: [34, 0],
+    end: [35, 0],
+    home: [36, 0],
+    left: [37, 0x4b],
+    up: [38, 0x48],
+    right: [39, 0x4d],
+    down: [40, 0x50],
+    delete: [46, 0],
   };
-  for (const [name, vk] of Object.entries(navigation)) {
+  for (const [name, [vk, scan]] of Object.entries(navigation)) {
     driver.press(name);
     assert.deepEqual(events(), [
-      { vk, flags: 1 },
-      { vk, flags: 3 },
+      { vk, scan, flags: 1 },
+      { vk, scan, flags: 3 },
     ]);
   }
   // Main keyboard keys and typed text keep their existing flags.
@@ -69,11 +71,44 @@ test("Windows marks navigation keys as extended so Shift survives Num Lock", () 
   ]) {
     driver.press(name);
     assert.deepEqual(events(), [
-      { vk, flags: 0 },
-      { vk, flags: 2 },
+      { vk, scan: 0, flags: 0 },
+      { vk, scan: 0, flags: 2 },
     ]);
   }
   driver.type("!%&'(");
   for (const { vk, flags } of events())
     assert.ok(vk === 0 && (flags === 4 || flags === 6));
+});
+
+test("Windows blockingPopup detects disabled root window with enabled modal popup", () => {
+  const prevFunc = user32.func;
+  user32.func = (signature) => {
+    if (signature.includes("GetForegroundWindow")) return () => 100n;
+    if (signature.includes("WindowFromPoint")) return () => 101n;
+    if (signature.includes("GetAncestor")) return (h) => h;
+    if (signature.includes("IsWindowEnabled")) return () => 0;
+    if (signature.includes("GetWindow(")) return () => 200n;
+    if (signature.includes("GetWindowTextW"))
+      return (_h, buf) => {
+        const text = "Save Changes";
+        buf.write(text, 0, "utf16le");
+        return text.length;
+      };
+    return prevFunc(signature);
+  };
+  try {
+    delete require.cache[require.resolve("../app/native")];
+    const winDriver = require("../app/native");
+    assert.deepEqual(winDriver.blockingPopup(), {
+      blocked: true,
+      title: "Save Changes",
+    });
+    assert.deepEqual(winDriver.blockingPopup({ x: 100, y: 200 }), {
+      blocked: true,
+      title: "Save Changes",
+    });
+  } finally {
+    user32.func = prevFunc;
+    delete require.cache[require.resolve("../app/native")];
+  }
 });

@@ -117,4 +117,38 @@ test("publicControls sanitizes UIA controls and createControlLeaseStore resolves
   assert.equal(store.size, 0);
   const l4 = store.save({ frameId: null, items: [sampleItems[1]] });
   assert.equal(l4.leaseId, 4);
+
+  const containerItems = [
+    ...sampleItems,
+    {
+      name: "Inspector",
+      role: "panel",
+      container: true,
+      childCount: 4,
+      left: 700,
+      top: 0,
+      w: 300,
+      h: 900,
+      x: 850,
+      y: 450,
+      target: { window: "win-1", control: { id: "panel-1" } },
+    },
+  ];
+  assert.equal(
+    publicControls(containerItems).list.some((c) => c.container),
+    false,
+  );
+  const skel = publicControls(containerItems, 64, { includeContainers: true });
+  const panelEntry = skel.list.find((c) => c.role === "panel");
+  assert.equal(panelEntry.container, true);
+  assert.equal(panelEntry.childCount, 4);
+  const skelLease = store.save({
+    frameId: 20,
+    items: containerItems,
+    mode: "skeleton",
+    rootControlId: "c1",
+  });
+  assert.equal(skelLease.mode, "skeleton");
+  assert.equal(skelLease.rootControlId, "c1");
+  assert.ok(skelLease.list.some((c) => c.role === "panel"));
 });

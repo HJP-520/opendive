@@ -392,6 +392,11 @@ const tool = {
               description:
                 "Optional control handle (e.g. 'c1') returned by opensky_observe(includeControls=true) for click actions. Coordinates x and y may be omitted when controlId is provided.",
             },
+            headless: {
+              type: "boolean",
+              description:
+                "Optional for click actions with controlId: prefer direct UIA pattern invocation without moving the physical mouse, falling back to pointer click if unsupported.",
+            },
             effect: {
               type: "string",
               enum: effects,
@@ -425,6 +430,11 @@ function validate(steps, { requireEffect = false } = {}) {
         throw Error("Invalid controlId");
       if (!a.includes("click"))
         throw Error("controlId is only valid on click actions");
+    }
+    if (s.headless !== undefined) {
+      if (typeof s.headless !== "boolean") throw Error("Invalid headless flag");
+      if (s.headless && (!a.includes("click") || s.controlId == null))
+        throw Error("headless requires controlId on click actions");
     }
     if (
       ["open", "type", "press", "label", "hold", "release"].includes(a) &&
@@ -494,6 +504,11 @@ function validate(steps, { requireEffect = false } = {}) {
   }
   return steps;
 }
+// Only model tool calls must declare an effect. Opensky's own commands
+// are checked locally without a model supplying their consequences.
+function validateModel(steps) {
+  return validate(steps, { requireEffect: true });
+}
 module.exports = {
   chineseCommands,
   spoken,
@@ -507,6 +522,7 @@ module.exports = {
   programs,
   folders,
   validate,
+  validateModel,
   tool,
   maxSteps,
 };

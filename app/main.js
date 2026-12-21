@@ -105,6 +105,8 @@ const {
   watchActiveWindow,
 } = require("./visibility");
 const { Guard, needsReview, mutates } = require("./controls/guard");
+const { scrollCheck } = require("./controls/outcome");
+const { machineDiagnostics } = require("./diagnostics");
 const { cost } = require("./controls/cost");
 const { acquireActingLock } = require("./acting-lock");
 const { createHookMonitor } = require("./win-hooks");
@@ -120,7 +122,13 @@ const { Numbers, numberCommand } = require("./controls/numbers");
 const { platformAccess } = require("./controls/platform");
 const { controlMap, pointTarget } = require("./controls/map");
 const { closeLabelWorker } = require("./pointing");
-const { isWorkflow, managesWorkflows, workflow } = require("./workflows");
+const {
+  isWorkflow,
+  managesWorkflows,
+  workflow,
+  listWorkflows,
+} = require("./workflows");
+const { learningCommand, WorkflowLesson } = require("./workflow-learning");
 const {
   approve,
   patchMatches,
@@ -301,6 +309,9 @@ const controlLeases = createControlLeaseStore({ capacity: 8, ttlMs: 15000 });
 let request = "",
   requestExternal = false,
   cooldownUntil = 0,
+  lastScrollAt = 0,
+  lesson = null,
+  lessonTimer = null,
   acted = false,
   pendingInspects = [];
 function problem(message) {
@@ -351,6 +362,9 @@ const shared = () => {
 const apiKey = () => readKey(provider(), config, safeStorage, providerEnv);
 const guard = new Guard({
   access: platformAccess(),
+  scrollChanged: nativeImage?.createFromDataURL
+    ? scrollCheck(nativeImage)
+    : null,
   bounds: () => {
     if (
       compositor ||
@@ -1103,11 +1117,29 @@ const sharing = createShare(async () => {
     ? portalSource(sources, screen.getAllDisplays(), selected)
     : null;
 });
-function cancel() {
+function forgetLesson() {
+  if (lessonTimer) clearTimeout(lessonTimer);
+  lessonTimer = null;
+  lesson = null;
+}
+function touchLesson() {
+  if (lessonTimer) clearTimeout(lessonTimer);
+  if (!lesson) return;
+  lessonTimer = setTimeout(
+    () => {
+      if (busy) return;
+      forgetLesson();
+      end("note", tr("Workflow draft discarded."));
+    },
+    5 * 60 * 1000,
+  );
+  lessonTimer.unref?.();
+}
+function cancel({ keepWarm = true } = {}) {
   // Whisper interrupts at speech onset, before we know the next command.
   pausedTask = false;
   pendingInspects = [];
-  guard.reset(numbers.active);
+  guard.reset(numbers.active, { keepWarm });
   disarm();
   voiceHandoff = undefined;
   epoch++;
@@ -1124,13 +1156,14 @@ function stop(message = "", { cancelNote = false, preempted = false } = {}) {
   }
   frameRing.clear();
   controlLeases.clear();
+  forgetLesson();
   const wasActive =
     busy || voice || pausedTask || reviewing() || numbers.active;
   numbers.clear();
   shortcuts.reset();
   clearTimeout(idleTimer);
   clearTimeout(escapeTimer);
-  cancel();
+  cancel({ keepWarm: false });
   if (!message) request = "";
   sharing.end();
   live?.close();
@@ -1176,7 +1209,7 @@ function finish(message, kind = "done") {
       : unsure(tr);
   }
   pausedTask = kind === "paused";
-  guard.reset(numbers.active);
+  guard.reset(numbers.active, { keepWarm: true });
   visibility?.restore();
   presence?.setToolTip(voice ? listeningTip() : "Opensky");
   disarm();
@@ -1447,7 +1480,15 @@ async function act(steps, localOnly = false, checkCapture) {
     )
   )
     acted = true;
-  return runBatch(steps, localOnly, undefined, checkCapture);
+  const current = lesson;
+  const token = epoch;
+  const out = await runBatch(steps, localOnly, undefined, checkCapture);
+  if (current && current === lesson && token === epoch) {
+    if (guard.unverified || guard.unverifiedClick) current.failed = true;
+    else current.add(steps);
+    touchLesson();
+  }
+  return out;
 }
 // Whether opening this app brings back a window that's in front already. On
 // Windows, most apps open another one, and text has to wait for that.
@@ -1518,8 +1559,16 @@ const inFront = (check, expected) =>
 async function keyboardTarget(signal, check, expected) {
   signal.throwIfAborted();
   let target;
-  if (process.platform === "win32") target = await inFront(check, expected);
-  else if (driver.keyboardTarget) target = await driver.keyboardTarget(signal);
+  if (process.platform === "win32") {
+    const warming = guard.access?.warm?.(signal);
+    if (warming) {
+      await warming;
+      signal.throwIfAborted();
+      await check();
+    }
+    target = await inFront(check, expected);
+  } else if (driver.keyboardTarget)
+    target = await driver.keyboardTarget(signal);
   else return null;
   signal.throwIfAborted();
   if (!target) throw Error("Paused · The target changed. Ask again.");
@@ -1643,11 +1692,32 @@ async function execute(steps, localOnly, resolveStep, checkCapture) {
       // Opensky is about to add to the counts.
       let hand;
       const starts = (own = {}) => {
+        const scrollPoint =
+          a === "scroll" && bounds?.width > 0 && bounds?.height > 0
+            ? {
+                x:
+                  s.x ??
+                  Math.max(
+                    0,
+                    Math.min(1000, ((last.x - bounds.x) * 1000) / bounds.width),
+                  ),
+                y:
+                  s.y ??
+                  Math.max(
+                    0,
+                    Math.min(
+                      1000,
+                      ((last.y - bounds.y) * 1000) / bounds.height,
+                    ),
+                  ),
+              }
+            : null;
         hand = {
           ...guard.hands(),
           own,
           window: frontNow(),
           there: a === "open" && alreadyThere(s.text),
+          ...(scrollPoint ? { scroll: scrollPoint } : {}),
           // Whether keys follow. They must not go where the person just clicked.
           keys: steps
             .slice(index + 1)
@@ -1832,6 +1902,30 @@ async function execute(steps, localOnly, resolveStep, checkCapture) {
         if (!observed) observed = await check();
         alignWindowsPointer(last, observed, screen, driver.move, mode);
       }
+      if (
+        !localOnly &&
+        process.platform === "win32" &&
+        typeof driver.blockingPopup === "function" &&
+        (a.includes("click") || a === "type" || a === "press")
+      ) {
+        const checkPoint =
+          a.includes("click") && targetPoint
+            ? mac || compositor
+              ? targetPoint
+              : screen.dipToScreenPoint
+                ? screen.dipToScreenPoint(targetPoint)
+                : targetPoint
+            : null;
+        const modal = driver.blockingPopup(checkPoint);
+        if (modal?.blocked) {
+          throw Object.assign(
+            Error(
+              `Paused · Blocked by modal dialog: ${modal.title}. Handle the dialog first.`,
+            ),
+            { blockingModal: modal },
+          );
+        }
+      }
       if (a.includes("click")) {
         assertAtomicFence();
         const double = a === "double_click" ? 2 : 1;
@@ -1896,6 +1990,7 @@ async function execute(steps, localOnly, resolveStep, checkCapture) {
         await check();
         assertAtomicFence();
         await driver.scroll(s.dy || 0, s.dx || 0);
+        lastScrollAt = Date.now();
       }
       if (a === "press") {
         await checkKeys();
@@ -2440,6 +2535,51 @@ async function run(input, { external = false } = {}) {
     if (!wasActive) end("note", tr("Task cancelled."));
     return;
   }
+  const learnCmd = learningCommand(input);
+  if (learnCmd) {
+    if (external) {
+      finish(tr("Type workflow learning commands in the bar."), "reply");
+      return;
+    }
+    if (learnCmd.action === "cancel") {
+      forgetLesson();
+      stop();
+      end("note", tr("Workflow draft discarded."));
+      return;
+    }
+    if (learnCmd.action === "invalid") {
+      end(
+        "reply",
+        lesson
+          ? tr("Type “review workflow” or “cancel workflow” first.")
+          : tr("Type “learn workflow” followed by a short name."),
+      );
+      return;
+    }
+    if (learnCmd.action === "learn") {
+      stop();
+      lesson = new WorkflowLesson(learnCmd.name);
+      touchLesson();
+      end(
+        "reply",
+        tr(
+          "Workflow learning started. Run steps, then type “review workflow” or “cancel workflow”.",
+        ),
+      );
+      return;
+    }
+    if (learnCmd.action === "review") {
+      const draft = lesson?.draft();
+      if (!draft) {
+        end("reply", tr("Try a command like “scroll down” first."));
+        return;
+      }
+      const summary = lesson.lines.map((line) => "- " + line).join("\n");
+      forgetLesson();
+      end("reply", draft + "\n" + summary);
+      return;
+    }
+  }
   acted = false;
   const command = numberCommand(input, numbers.active, config.language);
   if (command === undefined) numbers.clear();
@@ -2585,7 +2725,8 @@ function cleanup() {
   numbers.clear();
   frameRing.clear();
   controlLeases.clear();
-  guard.reset();
+  forgetLesson();
+  guard.reset(false, { keepWarm: false });
   epoch++;
   winHooks.bumpEpoch?.();
   disarm();
@@ -2991,12 +3132,16 @@ else
               return { ok: false, kind: "stopped", text: "Stopped" };
             const unverified = guard.unverified || guard.unverifiedClick;
             const notice = unverified ? unsure(tr) : null;
+            const outcome = unverified ? "unverified" : "confirmed";
+            const verification = guard.lastOutcome?.verification ?? null;
             if (token !== epoch)
               return { ok: false, kind: "stopped", text: "Stopped" };
             finish(result || tr("Done"), acted ? "done" : "reply");
             return {
               ok: !unverified,
               kind: unverified ? "notice" : "done",
+              outcome,
+              ...(verification ? { verification } : {}),
               text: notice
                 ? [notice.title, notice.text].filter(Boolean).join(": ")
                 : result || "Executed",
@@ -3013,27 +3158,109 @@ else
                 : msg === "Cancelled" || msg === "Action cancelled"
                   ? "stopped"
                   : "error",
+              outcome: "failed",
+              ...(e?.blockingModal ? { blockingModal: e.blockingModal } : {}),
               text: msg,
             };
           }
         },
         halt: () => stop("", { cancelNote: true }),
+        diagnostics: () => {
+          const current = compositor ? null : shared();
+          const allDisplays = compositor
+            ? []
+            : (screen.getAllDisplays?.() ?? [current].filter(Boolean));
+          return machineDiagnostics({
+            platform: process.platform,
+            version: app.getVersion(),
+            elevated:
+              driver.isElevated?.() ??
+              (typeof process.geteuid === "function"
+                ? process.geteuid() === 0
+                : null),
+            displays: allDisplays.map((d) => {
+              let physicalBounds = null;
+              if (!mac && d) {
+                try {
+                  physicalBounds = displayPixels(screen, driver, d);
+                } catch {}
+              }
+              return {
+                id: d?.id ?? null,
+                primary: d?.id === screen.getPrimaryDisplay?.()?.id,
+                bounds: d?.bounds ?? null,
+                physicalBounds,
+                scaleFactor: d?.scaleFactor ?? 1,
+              };
+            }),
+            selectedDisplayId: current?.id ?? null,
+            uia: guard.access?.adapter?.stats?.() ?? null,
+            inputMonitor: {
+              enabled: process.platform === "win32" && !waylandOnly,
+              failed: Boolean(winHooks.failed?.()),
+            },
+            permissions: permissionState(),
+            voice: {
+              enabled: config.voice !== false,
+              packaged: Boolean(whisper),
+              active: voice,
+            },
+            workflows: listWorkflows(app.getPath("userData")),
+          });
+        },
+        workflows: () => listWorkflows(app.getPath("userData")),
         observe: async ({
           includeImage = true,
           region = null,
           includeControls = false,
+          controlsMode = "interactive",
+          controlRootId = null,
         } = {}) => {
           const snapshot = await desktopState();
           const display = compositor ? null : shared();
           const displayId = display?.id ?? null;
           const scaleFactor = display?.scaleFactor ?? 1;
           const capturedAt = Date.now();
+          const includeContainers = controlsMode === "skeleton";
           const captureControls = async () => {
             if (!includeControls) return null;
+            let rootId = null;
+            if (controlRootId != null) {
+              const resolved = controlLeases.resolve(controlRootId);
+              if (!resolved.ok) {
+                throw Object.assign(
+                  Error(
+                    "The referenced controlRootId is no longer available. Observe the screen again.",
+                  ),
+                  { status: 400 },
+                );
+              }
+              rootId = resolved.item?.target?.control?.id ?? null;
+              if (!rootId) {
+                throw Object.assign(
+                  Error("The referenced controlRootId cannot be expanded."),
+                  { status: 400 },
+                );
+              }
+            }
             try {
               const bounds = guard.bounds();
-              const raw = bounds ? await guard.access.run("snapshot") : null;
-              const items = raw && bounds ? controlMap(raw, bounds) : [];
+              const snapOpts = {
+                ...(controlsMode !== "interactive"
+                  ? { mode: controlsMode }
+                  : {}),
+                ...(rootId ? { rootId } : {}),
+              };
+              const raw = bounds
+                ? await guard.access.run(
+                    "snapshot",
+                    Object.keys(snapOpts).length ? snapOpts : undefined,
+                  )
+                : null;
+              const items =
+                raw && bounds
+                  ? controlMap(raw, bounds, false, { includeContainers })
+                  : [];
               return {
                 items,
                 truncated: Boolean(raw?.truncated),
@@ -3057,6 +3284,9 @@ else
                   windowId: ctrl.windowId,
                   activeApp: snapshot.activeApp,
                   capturedAt,
+                  mode: controlsMode,
+                  rootControlId,
+                  includeContainers,
                 })
               : null;
             return {
@@ -3070,6 +3300,8 @@ else
                     controls: lease.list,
                     controlsTruncated: lease.truncated,
                     controlsLeaseId: lease.leaseId,
+                    controlsMode,
+                    ...(controlRootId ? { controlRootId } : {}),
                   }
                 : {}),
             };
@@ -3088,6 +3320,9 @@ else
                     windowId: ctrl.windowId,
                     activeApp: snapshot.activeApp,
                     capturedAt,
+                    mode: controlsMode,
+                    rootControlId,
+                    includeContainers,
                   })
                 : null;
               return {
@@ -3103,9 +3338,15 @@ else
                       controls: lease.list,
                       controlsTruncated: lease.truncated,
                       controlsLeaseId: lease.leaseId,
+                      controlsMode,
+                      ...(controlRootId ? { controlRootId } : {}),
                     }
                   : {}),
               };
+            }
+            const sinceScroll = Date.now() - lastScrollAt;
+            if (lastScrollAt > 0 && sinceScroll >= 0 && sinceScroll < 250) {
+              await delay(Math.min(120, 250 - sinceScroll));
             }
             const imageDataUrl = await media("frame");
             if (!busy && !reviewing()) {
@@ -3130,6 +3371,9 @@ else
                   windowId: ctrl.windowId,
                   activeApp: snapshot.activeApp,
                   capturedAt: entry.capturedAt,
+                  mode: controlsMode,
+                  rootControlId,
+                  includeContainers,
                 })
               : null;
             if (!busy && !voice && !compositor) ui("release");
@@ -3145,6 +3389,8 @@ else
                     controls: lease.list,
                     controlsTruncated: lease.truncated,
                     controlsLeaseId: lease.leaseId,
+                    controlsMode,
+                    ...(controlRootId ? { controlRootId } : {}),
                   }
                 : {}),
             };

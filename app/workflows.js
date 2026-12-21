@@ -187,13 +187,37 @@ async function replay(steps, { guard, run }) {
     : "Workflow complete";
 }
 
+function listWorkflows(directory) {
+  const file = path.join(directory, "workflows.json");
+  if (!fs.existsSync(file)) return [];
+  const workflows = json(fs.readFileSync(file, "utf8"));
+  if (!workflows || typeof workflows !== "object" || Array.isArray(workflows))
+    return [];
+  return Object.keys(workflows)
+    .sort()
+    .map((name) => {
+      const lines = Array.isArray(workflows[name]) ? workflows[name] : [];
+      let fields = [];
+      try {
+        fields = compile(lines).fields;
+      } catch {}
+      return { name, steps: lines, fields };
+    });
+}
+
+function formatWorkflowSkill(name, lines) {
+  const { fields } = compile(lines);
+  const args = fields.length
+    ? fields.map((f) => `- \`${f}\`: required string input`).join("\n")
+    : "- None";
+  const steps = lines.map((line, i) => `${i + 1}. \`${line}\``).join("\n");
+  return `### Workflow: ${name}\n\nInputs:\n${args}\n\nSteps:\n${steps}\n\nRun with: \`run workflow ${name}${fields.length === 1 ? ` with <${fields[0]}>` : fields.length > 1 ? ` {${fields.map((f) => `"${f}":"..."`).join(",")}}` : ""}\``;
+}
+
 async function workflow(text, options) {
   const { directory, voice } = options;
-  const line = voice
-    ? request(text)
-        .replace(/[.?!。]+$/u, "")
-        .trimEnd()
-    : request(text);
+  const raw = request(text);
+  const line = voice ? raw.replace(/[.?!。！？]+$/u, "").trimEnd() : raw;
   const file = path.join(directory, "workflows.json");
   const workflows = fs.existsSync(file)
     ? json(fs.readFileSync(file, "utf8"))
@@ -207,11 +231,21 @@ async function workflow(text, options) {
       line,
     );
   if (!match) throw Error("Check the workflow name and arguments.");
-  const [, operation, words, single, argument] = match;
+  const [, operation, words, singleRaw, argument] = match;
   const verb = operation.toLowerCase();
   if (voice && verb !== "run")
     throw Error("Type changes to saved workflows in the bar.");
-  const name = words.trim().toLowerCase().replace(/\s+/g, "-");
+  const single =
+    singleRaw !== undefined && voice
+      ? singleRaw.trim() || undefined
+      : singleRaw;
+  if (voice && singleRaw !== undefined && !single)
+    throw Error("Check the workflow name and arguments.");
+  const name = words
+    .replace(/[.?!。！？]+$/u, "")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, "-");
   if (!/^[a-z][a-z0-9-]{0,47}$/.test(name))
     throw Error("Use a short workflow name with letters, numbers or hyphens.");
   const exists = Object.hasOwn(workflows, name);
@@ -233,4 +267,10 @@ async function workflow(text, options) {
   return replay(bind(compile(workflows[name]), argument, single), options);
 }
 
-module.exports = { isWorkflow, managesWorkflows, workflow };
+module.exports = {
+  isWorkflow,
+  managesWorkflows,
+  workflow,
+  listWorkflows,
+  formatWorkflowSkill,
+};

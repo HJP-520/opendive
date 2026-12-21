@@ -357,6 +357,17 @@ const korean = {
   "Carry on": "계속하기",
   "Cancel task": "작업 취소",
   "Task cancelled.": "작업이 취소되었습니다.",
+  "Type workflow learning commands in the bar.":
+    "워크플로 학습 명령은 입력 막대에서 직접 입력하세요.",
+  "Type “review workflow” or “cancel workflow” first.":
+    "먼저 “review workflow” 또는 “cancel workflow”를 입력하세요.",
+  "Type “learn workflow” followed by a short name.":
+    "“learn workflow” 뒤에 짧은 이름을 입력하세요.",
+  "Workflow learning started. Run steps, then type “review workflow” or “cancel workflow”.":
+    "워크플로 학습을 시작했습니다. 단계를 실행한 뒤 “review workflow” 또는 “cancel workflow”를 입력하세요.",
+  "Try a command like “scroll down” first.":
+    "먼저 “scroll down” 같은 명령을 실행해 보세요.",
+  "Workflow draft discarded.": "워크플로 초안이 삭제되었습니다.",
   Later: "나중에",
   "You can keep working.": "계속 작업하셔도 됩니다.",
   "Opensky asks again": "Opensky가 다시 확인을 요청합니다",
@@ -1107,6 +1118,17 @@ const simplifiedChinese = {
   "Carry on": "继续",
   "Cancel task": "取消任务",
   "Task cancelled.": "已取消任务。",
+  "Type workflow learning commands in the bar.":
+    "请在输入栏中直接输入工作流学习命令。",
+  "Type “review workflow” or “cancel workflow” first.":
+    "请先输入 “review workflow” 或 “cancel workflow”。",
+  "Type “learn workflow” followed by a short name.":
+    "请输入 “learn workflow” 并附上简短名称。",
+  "Workflow learning started. Run steps, then type “review workflow” or “cancel workflow”.":
+    "已开始学习工作流。执行操作后，输入 “review workflow” 或 “cancel workflow”。",
+  "Try a command like “scroll down” first.":
+    "请先执行如 “scroll down” 之类的命令。",
+  "Workflow draft discarded.": "已丢弃工作流草稿。",
   "You can keep working.": "你可以继续工作。",
   "Opensky asks again": "Opensky 会重新询问",
   "You switched AI, so it checks with you before anything that matters.":
@@ -1895,6 +1917,17 @@ const traditionalChinese = {
   "Carry on": "繼續",
   "Cancel task": "取消任務",
   "Task cancelled.": "已取消任務。",
+  "Type workflow learning commands in the bar.":
+    "請在輸入列中直接輸入工作流程學習命令。",
+  "Type “review workflow” or “cancel workflow” first.":
+    "請先輸入 “review workflow” 或 “cancel workflow”。",
+  "Type “learn workflow” followed by a short name.":
+    "請輸入 “learn workflow” 並附上簡短名稱。",
+  "Workflow learning started. Run steps, then type “review workflow” or “cancel workflow”.":
+    "已開始學習工作流程。執行操作後，輸入 “review workflow” 或 “cancel workflow”。",
+  "Try a command like “scroll down” first.":
+    "請先執行如 “scroll down” 之類的命令。",
+  "Workflow draft discarded.": "已捨棄工作流程草稿。",
   "You can keep working.": "你可以繼續工作。",
   "Opensky asks again": "Opensky 會重新詢問",
   "You switched AI, so it checks with you before anything that matters.":

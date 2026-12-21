@@ -117,6 +117,8 @@ function createMcpBridge({
   halt,
   observe,
   notes,
+  diagnostics = null,
+  workflows = null,
 }) {
   const token = crypto.randomBytes(32).toString("hex");
   const filePath = userDataDir ? path.join(userDataDir, "mcp-bridge.json") : "";
@@ -261,11 +263,53 @@ function createMcpBridge({
     const pathname = url.pathname;
 
     if (req.method === "GET" && pathname === "/status") {
+      const includeDiagnostics = url.searchParams.get("diagnostics") === "true";
+      let diagPayload;
+      if (includeDiagnostics && diagnostics) {
+        try {
+          diagPayload = await diagnostics();
+        } catch (error) {
+          diagPayload = { error: error?.message || "Diagnostics unavailable." };
+        }
+      }
       return sendJson(res, 200, {
         ok: true,
         ...state(),
         activeTaskId: activeTask?.id ?? null,
+        ...(diagPayload !== undefined ? { diagnostics: diagPayload } : {}),
       });
+    }
+    if (req.method === "GET" && pathname === "/diagnostics") {
+      if (!diagnostics) {
+        return sendJson(res, 501, {
+          ok: false,
+          error: "Diagnostics are unavailable.",
+        });
+      }
+      try {
+        return sendJson(res, 200, {
+          ok: true,
+          diagnostics: await diagnostics(),
+        });
+      } catch (error) {
+        return sendJson(res, 500, { ok: false, error: error.message });
+      }
+    }
+    if (req.method === "GET" && pathname === "/workflows") {
+      if (!workflows) {
+        return sendJson(res, 501, {
+          ok: false,
+          error: "Workflow listing is unavailable.",
+        });
+      }
+      try {
+        return sendJson(res, 200, {
+          ok: true,
+          workflows: await workflows(),
+        });
+      } catch (error) {
+        return sendJson(res, 500, { ok: false, error: error.message });
+      }
     }
     if (req.method === "GET" && pathname === "/tasks") {
       const rawLimit = url.searchParams.get("limit");
@@ -297,6 +341,36 @@ function createMcpBridge({
       }
       const includeImage = url.searchParams.get("image") !== "false";
       const includeControls = url.searchParams.get("controls") === "true";
+      const rawControlsMode = url.searchParams.get("controlsMode");
+      const controlsMode =
+        rawControlsMode == null || rawControlsMode === ""
+          ? "interactive"
+          : rawControlsMode;
+      if (!["interactive", "skeleton"].includes(controlsMode)) {
+        return sendJson(res, 400, {
+          ok: false,
+          error: "Invalid controlsMode.",
+        });
+      }
+      const rawControlRootId = url.searchParams.get("controlRootId");
+      const controlRootId =
+        rawControlRootId == null || rawControlRootId === ""
+          ? null
+          : rawControlRootId;
+      if (controlRootId !== null) {
+        if (!includeControls) {
+          return sendJson(res, 400, {
+            ok: false,
+            error: "controlRootId requires controls=true.",
+          });
+        }
+        if (!/^c[1-9]\d{0,3}$/.test(controlRootId)) {
+          return sendJson(res, 400, {
+            ok: false,
+            error: "Invalid controlRootId.",
+          });
+        }
+      }
       let region = null;
       try {
         region = parseObserveRegion(url.searchParams);
@@ -317,10 +391,13 @@ function createMcpBridge({
           includeImage,
           region,
           ...(includeControls ? { includeControls: true } : {}),
+          ...(controlsMode !== "interactive" ? { controlsMode } : {}),
+          ...(controlRootId !== null ? { controlRootId } : {}),
         });
         return sendJson(res, 200, { ok: true, ...state(), ...snapshot });
       } catch (error) {
-        return sendJson(res, 500, { ok: false, error: error.message });
+        const statusCode = error?.status || 500;
+        return sendJson(res, statusCode, { ok: false, error: error.message });
       }
     }
     if (req.method === "GET" && pathname === "/notes") {
@@ -554,6 +631,10 @@ function createMcpBridge({
             capturedAt,
             scaleFactor,
             displayId,
+            outcome,
+            verification,
+            blockingModal,
+            imeComposing,
             ...rest
           } = resPayload || {};
           const extra = {
@@ -564,6 +645,10 @@ function createMcpBridge({
             ...(capturedAt !== undefined ? { capturedAt } : {}),
             ...(scaleFactor !== undefined ? { scaleFactor } : {}),
             ...(displayId !== undefined ? { displayId } : {}),
+            ...(outcome !== undefined ? { outcome } : {}),
+            ...(verification !== undefined ? { verification } : {}),
+            ...(blockingModal !== undefined ? { blockingModal } : {}),
+            ...(imeComposing !== undefined ? { imeComposing } : {}),
             ...(imageDataUrl ? { imageDataUrl } : {}),
           };
           settleTask(
@@ -579,15 +664,24 @@ function createMcpBridge({
         })
         .catch((error) => {
           const msg = error?.message || "Direct step execution failed.";
-          settleTask(task, {
-            ok: false,
-            kind: msg.startsWith("Paused")
-              ? "paused"
-              : msg === "Cancelled"
-                ? "stopped"
-                : "error",
-            text: msg,
-          });
+          settleTask(
+            task,
+            {
+              ok: false,
+              kind: msg.startsWith("Paused")
+                ? "paused"
+                : msg === "Cancelled"
+                  ? "stopped"
+                  : "error",
+              text: msg,
+            },
+            {
+              outcome: "failed",
+              ...(error?.blockingModal
+                ? { blockingModal: error.blockingModal }
+                : {}),
+            },
+          );
         });
 
       if (waitMs === 0) {

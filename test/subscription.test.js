@@ -54,7 +54,9 @@ const tool = {
     threadId: "test",
     turnId: "turn",
     tool: "desktop",
-    arguments: { steps: [{ action: "label", x: 123, y: 456, text: "Hi" }] },
+    arguments: {
+      steps: [{ action: "label", effect: "none", x: 123, y: 456, text: "Hi" }],
+    },
   },
 };
 const screenshot = (name) =>
@@ -163,8 +165,8 @@ function desktopCall(id, ...steps) {
 test("ChatGPT shows a changed screen again on the first unchanged wait only", async () => {
   const blue = screenshot("blue");
   const red = screenshot("red");
-  const wait = { action: "wait" };
-  const click = { action: "click", x: 800, y: 200 };
+  const wait = { action: "wait", effect: "none" };
+  const click = { action: "click", effect: "none", x: 800, y: 200 };
   const frames = [blue, blue, red, red, red, blue, blue, blue];
   const { bot, events } = client(Mock, {
     frame: async () => frames.shift(),
@@ -202,9 +204,11 @@ test("ChatGPT drops a pending wait image on Stop and starts the next turn fresh"
   const red = screenshot("red");
   const frames = [screenshot("blue"), red, late.promise, red, red];
   const { bot } = client(Mock, { frame: async () => frames.shift() });
-  const wait = { action: "wait" };
+  const wait = { action: "wait", effect: "none" };
   await bot.ask("open the next view");
-  await bot.receive(desktopCall(1, { action: "click", x: 800, y: 200 }));
+  await bot.receive(
+    desktopCall(1, { action: "click", effect: "none", x: 800, y: 200 }),
+  );
   const pending = bot.receive(desktopCall(2, wait));
   await tick();
   bot.interrupt();
@@ -451,6 +455,7 @@ test("ChatGPT can correct an oversized batch once before any actions run", async
   await bot.ask("play");
   const moves = Array.from({ length: 8 }, () => ({
     action: "press",
+    effect: "none",
     text: "down",
   }));
   const oversized = {

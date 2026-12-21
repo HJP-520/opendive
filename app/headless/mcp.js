@@ -271,10 +271,16 @@ const TOOLS = [
   {
     name: "opensky_status",
     description:
-      "Inspect local Opensky desktop GUI status, installed paths, active provider/model, and configured API key env flags (never reveals key values).",
+      "Inspect local Opensky desktop GUI status, installed paths, active provider/model, and configured API key env flags (never reveals key values). Pass diagnostics=true for structured elevation/UIPI, display/DPI, UIA worker latency, input monitor, and saved workflow info.",
     inputSchema: {
       type: "object",
-      properties: {},
+      properties: {
+        diagnostics: {
+          type: "boolean",
+          description:
+            "Include structured machine diagnostics (elevation/UIPI, displays/DPI, UIA worker latency, input monitor, saved workflows).",
+        },
+      },
       additionalProperties: false,
     },
   },
@@ -324,7 +330,7 @@ const TOOLS = [
   {
     name: "opensky_act",
     description:
-      "Execute validated desktop steps directly in the Opensky GUI without an extra internal model turn, while preserving full Guard safety checks and approval popups. Click steps may target a controlId returned by opensky_observe(includeControls=true), with optional sourceFrameId verification and dryRun resolution.",
+      "Execute validated desktop steps directly in the Opensky GUI without an extra internal model turn, while preserving full Guard safety checks and approval popups. Click steps may target a controlId returned by opensky_observe(includeControls=true) with optional headless=true (direct UIA pattern invocation falling back to pointer click), sourceFrameId verification, and dryRun resolution. Responses include structured outcome ('confirmed' | 'unverified' | 'failed') and verification flags.",
     inputSchema: {
       type: "object",
       properties: {
@@ -482,6 +488,17 @@ const TOOLS = [
           description:
             "Include sanitized interactive UIA controls with short controlId handles (default false). Works with includeImage=true or includeImage=false.",
         },
+        controlsMode: {
+          type: "string",
+          enum: ["interactive", "skeleton"],
+          description:
+            "Control scan mode when includeControls=true: 'interactive' (default) returns actionable controls, 'skeleton' returns top-level named containers with childCount for subtree drill-down.",
+        },
+        controlRootId: {
+          type: "string",
+          description:
+            "Optional container/control handle (e.g. 'c2') from a previous skeleton/interactive observe to drill into its subtree. Requires includeControls=true.",
+        },
         region: {
           type: "object",
           description:
@@ -604,8 +621,29 @@ function createHandlers({
   }
 
   return {
-    async opensky_status() {
+    async opensky_status({ diagnostics = false } = {}) {
       const bridge = await liveBridge(bridgeFile);
+      let diag = null;
+      if (diagnostics) {
+        if (bridge) {
+          try {
+            const res = await requestBridge(
+              bridge.info,
+              "GET",
+              "/status?diagnostics=true",
+              null,
+              5000,
+            );
+            diag = res.data?.diagnostics ?? null;
+          } catch {}
+        } else {
+          diag = {
+            platform,
+            elevated: null,
+            bridgeRunning: false,
+          };
+        }
+      }
       return {
         guiInstalled: path.isAbsolute(guiPath) ? fs.existsSync(guiPath) : true,
         guiPath,
@@ -614,6 +652,7 @@ function createHandlers({
         cliInstalled: fs.existsSync(cliPath),
         cliEntry: cliPath,
         envConfigured: envSummary(env),
+        ...(diagnostics ? { diagnostics: diag } : {}),
       };
     },
     async opensky_gui_launch({ waitMs = 15000 } = {}) {
@@ -767,6 +806,8 @@ function createHandlers({
       autoLaunch = false,
       includeImage = true,
       includeControls = false,
+      controlsMode = "interactive",
+      controlRootId = null,
       region = null,
     } = {}) {
       if (region != null) {
@@ -789,9 +830,26 @@ function createHandlers({
           throw Error("Invalid observe region.");
         }
       }
+      if (!["interactive", "skeleton"].includes(controlsMode)) {
+        throw Error("Invalid controlsMode.");
+      }
+      if (controlRootId != null) {
+        if (!includeControls) {
+          throw Error("controlRootId requires includeControls=true.");
+        }
+        if (
+          typeof controlRootId !== "string" ||
+          !/^c[1-9]\d{0,3}$/.test(controlRootId)
+        ) {
+          throw Error("Invalid controlRootId.");
+        }
+      }
       const query = new URLSearchParams();
       if (!includeImage) query.set("image", "false");
       if (includeControls) query.set("controls", "true");
+      if (controlsMode !== "interactive")
+        query.set("controlsMode", controlsMode);
+      if (controlRootId != null) query.set("controlRootId", controlRootId);
       if (region) {
         query.set("x", String(region.x));
         query.set("y", String(region.y));

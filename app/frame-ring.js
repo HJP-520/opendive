@@ -87,13 +87,14 @@ function round2(value) {
   return Math.round(value * 100) / 100;
 }
 
-function publicControls(items, limit = 64) {
+function publicControls(items, limit = 64, { includeContainers = false } = {}) {
   const maxItems = Math.max(1, Number.isInteger(limit) ? limit : 64);
   const safeItems = Array.isArray(items) ? items : [];
   const primary = [];
   const secondary = [];
   for (const item of safeItems) {
     if (!item || typeof item !== "object") continue;
+    if (item.container && !includeContainers) continue;
     (item.role === "listitem" ? secondary : primary).push(item);
   }
   const selectedItems = [...primary, ...secondary].slice(0, maxItems);
@@ -114,6 +115,10 @@ function publicControls(items, limit = 64) {
       w: round2(item.w),
       h: round2(item.h),
       ...(typeof state === "boolean" ? { state } : {}),
+      ...(item.container ? { container: true } : {}),
+      ...(item.container && Number.isInteger(item.childCount)
+        ? { childCount: item.childCount }
+        : {}),
     });
     byId.set(controlId, item);
   }
@@ -153,8 +158,15 @@ function createControlLeaseStore({
     activeApp = "",
     capturedAt = now(),
     limit = 64,
+    mode = "interactive",
+    rootControlId = null,
+    includeContainers = mode === "skeleton",
   } = {}) {
-    const { list, byId, items: selectedItems } = publicControls(items, limit);
+    const {
+      list,
+      byId,
+      items: selectedItems,
+    } = publicControls(items, limit, { includeContainers });
     const lease = {
       leaseId: nextLeaseId++,
       frameId: Number.isInteger(frameId) ? frameId : null,
@@ -162,6 +174,8 @@ function createControlLeaseStore({
       windowId: String(windowId ?? ""),
       activeApp: String(activeApp ?? ""),
       truncated: Boolean(truncated),
+      mode,
+      rootControlId: rootControlId ?? null,
       list,
       byId,
       items: selectedItems,

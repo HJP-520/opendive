@@ -1,6 +1,6 @@
 const { spawn } = require("node:child_process");
 const { win32: path } = require("node:path");
-const { cleanName, focusData } = require("./map");
+const { cleanName, containerRoles, focusData } = require("./map");
 
 // Windows PowerShell ships with the .NET Framework UI Automation client. Keep
 // it out of Electron's UI thread: a single provider call can block indefinitely.
@@ -33,11 +33,88 @@ public sealed class ControlInfo {
   public string id, role, name;
   public double x, y, width, height;
   public bool? state;
+  public int? childCount;
 
   public bool Same(ControlInfo other) {
     return other != null && id == other.id && role == other.role && name == other.name &&
       x == other.x && y == other.y && width == other.width && height == other.height &&
       state == other.state;
+  }
+}
+
+[ComImport, Guid("30CBE57D-D9D0-452A-AB13-7AC5AC4825EE"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IUIAutomationCom {
+  void CompareElements();
+  void CompareRuntimeIds();
+  void GetRootElement();
+  void ElementFromHandle();
+  void ElementFromPoint();
+  [PreserveSig] int GetFocusedElement(out IUIAutomationElementCom element);
+}
+
+[ComImport, Guid("D22108AA-8AC5-49A5-837B-37BBB3D7591E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IUIAutomationElementCom {
+  void SetFocus();
+  void GetRuntimeId();
+  void FindFirst();
+  void FindAll();
+  void FindFirstBuildCache();
+  void FindAllBuildCache();
+  void BuildUpdatedCache();
+  void GetCurrentPropertyValue();
+  void GetCurrentPropertyValueEx();
+  void GetCachedPropertyValue();
+  void GetCachedPropertyValueEx();
+  [PreserveSig] int GetCurrentPatternAs(int patternId, ref Guid riid, [MarshalAs(UnmanagedType.IUnknown)] out object pattern);
+  void GetCachedPatternAs();
+  [PreserveSig] int GetCurrentPattern(int patternId, [MarshalAs(UnmanagedType.IUnknown)] out object pattern);
+}
+
+[ComImport, Guid("17E21576-996C-4870-99D9-BFF323380C06"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IUIAutomationTextEditPatternCom {
+  void RangeFromPoint();
+  void RangeFromChild();
+  void GetSelection();
+  void GetVisibleRanges();
+  void get_DocumentRange();
+  void get_SupportedTextSelection();
+  [PreserveSig] int GetActiveComposition([MarshalAs(UnmanagedType.IUnknown)] out object range);
+  [PreserveSig] int GetConversionTarget([MarshalAs(UnmanagedType.IUnknown)] out object range);
+}
+
+public static class ImeProbe {
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern int GetWindowThreadProcessId(IntPtr window, out int pid);
+  static readonly Guid ClsidUia8 = new Guid("E22AD333-B25F-460C-83D0-0581107395C9");
+  static readonly Guid IidTextEdit = new Guid("17E21576-996C-4870-99D9-BFF323380C06");
+
+  public static bool IsComposing(int self) {
+    object uiaObj = null;
+    IUIAutomationElementCom focused = null;
+    object patObj = null;
+    object rangeObj = null;
+    try {
+      IntPtr hwnd = GetForegroundWindow();
+      int owner = 0;
+      if (hwnd == IntPtr.Zero || GetWindowThreadProcessId(hwnd, out owner) == 0 || owner <= 0 || owner == self)
+        return false;
+      var t = Type.GetTypeFromCLSID(ClsidUia8);
+      if (t == null) return false;
+      uiaObj = Activator.CreateInstance(t);
+      var uia = (IUIAutomationCom)uiaObj;
+      if (uia.GetFocusedElement(out focused) != 0 || focused == null) return false;
+      Guid iid = IidTextEdit;
+      if (focused.GetCurrentPatternAs(10032, ref iid, out patObj) != 0 || patObj == null) return false;
+      var pat = (IUIAutomationTextEditPatternCom)patObj;
+      return pat.GetActiveComposition(out rangeObj) == 0 && rangeObj != null;
+    } catch {
+      return false;
+    } finally {
+      if (rangeObj != null) Marshal.ReleaseComObject(rangeObj);
+      if (patObj != null) Marshal.ReleaseComObject(patObj);
+      if (focused != null) Marshal.ReleaseComObject(focused);
+      if (uiaObj != null) Marshal.ReleaseComObject(uiaObj);
+    }
   }
 }
 
@@ -237,17 +314,97 @@ public sealed class ActiveWindow {
     };
   }
 
-  bool Done(bool named) {
+  static string ContainerRole(ControlType type) {
+    if (type == ControlType.Pane) return "panel";
+    if (type == ControlType.ToolBar) return "toolbar";
+    if (type == ControlType.Group) return "group";
+    if (type == ControlType.Tab) return "tabbar";
+    if (type == ControlType.MenuBar || type == ControlType.Menu) return "menu";
+    if (type == ControlType.Document || type == ControlType.Tree || type == ControlType.List) return "document";
+    return null;
+  }
+
+  bool Done(bool named, int limitCount = 96) {
     // A local name lookup must finish the walk to establish uniqueness.
     // Keep the ordinary model map small even on a busy desktop.
     if (remaining <= 0 || timer.ElapsedMilliseconds >= (named ? 3000 : 300) ||
-        (!named && controls.Count >= 96))
+        (!named && controls.Count >= limitCount))
       truncated = true;
     return truncated;
   }
 
+  ControlInfo ReadContainer(AutomationElement element) {
+    var info = element.Cached;
+    string role = ContainerRole(info.ControlType);
+    var box = info.BoundingRectangle;
+    if (role == null || box.IsEmpty || box.Width < 8 || box.Height < 8) return null;
+    string name = element.Current.Name;
+    if (String.IsNullOrWhiteSpace(name) || name.Length > 96) return null;
+    int count = 0;
+    try {
+      var child = walker.GetFirstChild(element, cache);
+      while (child != null && count < 64) {
+        if (Allowed(child)) count++;
+        child = walker.GetNextSibling(child, cache);
+      }
+    } catch {}
+    return new ControlInfo {
+      id = Identity(element, info.ProcessId.ToString()), role = role, name = name,
+      childCount = count,
+      x = box.X, y = box.Y, width = box.Width, height = box.Height
+    };
+  }
+
+  AutomationElement FindById(AutomationElement parent, string rootId, ref int budget, Stopwatch sw) {
+    if (parent == null || budget <= 0 || sw.ElapsedMilliseconds >= 400) return null;
+    var node = walker.GetFirstChild(parent, cache);
+    while (node != null && budget > 0 && sw.ElapsedMilliseconds < 400) {
+      budget--;
+      if (Allowed(node)) {
+        try {
+          if (Identity(node, node.Cached.ProcessId.ToString()) == rootId) return node;
+        } catch {}
+        var nested = FindById(node, rootId, ref budget, sw);
+        if (nested != null) return nested;
+      }
+      node = walker.GetNextSibling(node, cache);
+    }
+    return null;
+  }
+
   public void Walk() { Visit(root, 0, false); }
   public void Walk(bool named) { Visit(root, 0, named); }
+  public void Walk(bool named, string mode, string rootId) {
+    bool skeleton = String.Equals(mode, "skeleton", StringComparison.OrdinalIgnoreCase);
+    AutomationElement start = root;
+    if (!String.IsNullOrEmpty(rootId)) {
+      int budget = 600;
+      var sw = Stopwatch.StartNew();
+      start = FindById(root, rootId, ref budget, sw);
+      if (start == null) return;
+    }
+    if (skeleton) {
+      VisitSkeleton(start, 0);
+      return;
+    }
+    Visit(start, 0, named);
+  }
+
+  void VisitSkeleton(AutomationElement parent, int depth) {
+    if (Done(false, 64) || depth >= 8) return;
+    var node = walker.GetFirstChild(parent, cache);
+    if (depth >= 8 && node != null) { truncated = true; return; }
+    while (node != null && !Done(false, 64)) {
+      remaining--;
+      if (Allowed(node)) {
+        var row = ReadContainer(node) ?? Read(node);
+        if (row != null) controls.Add(row);
+        VisitSkeleton(node, depth + 1);
+      }
+      if (Done(false, 64)) return;
+      node = walker.GetNextSibling(node, cache);
+    }
+  }
 
   void Visit(AutomationElement parent, int depth, bool named) {
     if (Done(named) || (!named && depth >= 32)) return;
@@ -265,7 +422,25 @@ public sealed class ActiveWindow {
     }
   }
 
-  public void Probe(int x, int y) {
+  static bool CanActivate(AutomationElement node, string role, bool headless) {
+    object pattern;
+    if (!headless) {
+      return role == "button" && node.TryGetCurrentPattern(InvokePattern.Pattern, out pattern);
+    }
+    if (role == "button" || role == "link")
+      return node.TryGetCurrentPattern(InvokePattern.Pattern, out pattern);
+    if (role == "checkbox" || role == "switch")
+      return node.TryGetCurrentPattern(TogglePattern.Pattern, out pattern);
+    if (role == "tab" || role == "radio")
+      return node.TryGetCurrentPattern(SelectionItemPattern.Pattern, out pattern);
+    if (role == "menuitem")
+      return node.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out pattern) ||
+        node.TryGetCurrentPattern(InvokePattern.Pattern, out pattern);
+    return false;
+  }
+
+  public void Probe(int x, int y) { Probe(x, y, false); }
+  public void Probe(int x, int y, bool headless) {
     var hit = Hit(x, y);
     if (hit == null) return;
     var node = hit;
@@ -276,27 +451,55 @@ public sealed class ActiveWindow {
       if (ancestor != null && Automation.Compare(ancestor, root)) {
         var row = Read(node);
         if (row == null) return;
-        // A visible button may have no InvokePattern. Keep its identity for
-        // read-only checks, but never arm an invocation for that button.
-        object pattern;
-        pointerOnly = row.role == "button" &&
-          !node.TryGetCurrentPattern(InvokePattern.Pattern, out pattern);
-        if (!pointerOnly) target = node;
+        // A visible control may lack a direct UIA pattern. Keep its identity for
+        // read-only checks, and fall back to pointer clicking instead of invoking.
+        pointerOnly = !CanActivate(node, row.role, headless) && (headless || row.role == "button");
+        if (!pointerOnly && CanActivate(node, row.role, headless)) target = node;
         controls.Add(row);
         return;
       }
     }
   }
 
-  public bool Press() {
-    object pattern;
-    if (target == null || controls.Count != 1 || controls[0].role != "button" ||
-        !target.TryGetCurrentPattern(InvokePattern.Pattern, out pattern)) return false;
+  public bool Press() { return Activate(false); }
+  public bool Activate(bool headless) {
+    if (target == null || controls.Count != 1) return false;
+    string role = controls[0].role;
+    if (!headless && role != "button") return false;
     var current = target.GetUpdatedCache(cache);
     if (!Allowed(current) || !controls[0].Same(Read(current)) ||
         !current.Current.IsEnabled || !Active()) return false;
-    ((InvokePattern)pattern).Invoke();
-    return true;
+    object pattern;
+    if (!headless || role == "button" || role == "link") {
+      if (!target.TryGetCurrentPattern(InvokePattern.Pattern, out pattern)) return false;
+      ((InvokePattern)pattern).Invoke();
+      return true;
+    }
+    if (role == "checkbox" || role == "switch") {
+      if (!target.TryGetCurrentPattern(TogglePattern.Pattern, out pattern)) return false;
+      ((TogglePattern)pattern).Toggle();
+      return true;
+    }
+    if (role == "tab" || role == "radio") {
+      if (!target.TryGetCurrentPattern(SelectionItemPattern.Pattern, out pattern)) return false;
+      ((SelectionItemPattern)pattern).Select();
+      return true;
+    }
+    if (role == "menuitem") {
+      if (target.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out pattern)) {
+        var expand = (ExpandCollapsePattern)pattern;
+        var st = expand.Current.ExpandCollapseState;
+        if (st == ExpandCollapseState.Expanded) expand.Collapse();
+        else if (st == ExpandCollapseState.Collapsed) expand.Expand();
+        else return false;
+        return true;
+      }
+      if (target.TryGetCurrentPattern(InvokePattern.Pattern, out pattern)) {
+        ((InvokePattern)pattern).Invoke();
+        return true;
+      }
+    }
+    return false;
   }
 }
 '@
@@ -338,6 +541,16 @@ while ($true) {
   if ($null -eq $line) { exit 0 }
   $request = ConvertFrom-Json -InputObject $line
   try {
+    if ($request.warm) {
+      $writer.WriteLine('true')
+      continue
+    }
+    if ($request.ime) {
+      $composing = $false
+      if ($request.self) { try { $composing = [ImeProbe]::IsComposing([int]$request.self) } catch {} }
+      $writer.WriteLine($composing.ToString().ToLowerInvariant())
+      continue
+    }
     if ($request.focus) {
       $focus = $null
       if ($request.self) { try { $focus = [ActiveWindow]::Focus($request.self) } catch {} }
@@ -348,11 +561,13 @@ while ($true) {
     $ok = $true
     if ($request.window) {
       if ($request.window -cne $view.window) { $ok = $false }
-      else { $view.Probe($request.x, $request.y) }
+      else { $view.Probe($request.x, $request.y, [bool]$request.headless) }
     } elseif ($request.probe) {
-      $view.Probe([int]$request.x, [int]$request.y)
+      $view.Probe([int]$request.x, [int]$request.y, $false)
     } else {
-      $view.Walk([bool]$request.named)
+      $mode = if ($request.mode) { [string]$request.mode } else { '' }
+      $rootId = if ($request.rootId) { [string]$request.rootId } else { '' }
+      $view.Walk([bool]$request.named, $mode, $rootId)
     }
     if (-not $ok -or -not $view.Active()) {
       $writer.WriteLine('null')
@@ -360,7 +575,7 @@ while ($true) {
     }
     $writer.WriteLine((ConvertTo-Json -InputObject $view -Depth 4 -Compress))
     if ($request.press -and [Console]::ReadLine() -ceq 'invoke') {
-      $writer.WriteLine($view.Press().ToString().ToLowerInvariant())
+      $writer.WriteLine($view.Activate([bool]$request.headless).ToString().ToLowerInvariant())
     }
   } catch {
     $writer.WriteLine('null')
@@ -380,16 +595,27 @@ const roles = new Set([
   "combobox",
   "listitem",
 ]);
+const headlessRoles = new Set([
+  "button",
+  "link",
+  "checkbox",
+  "switch",
+  "tab",
+  "radio",
+  "menuitem",
+]);
 const token = (value) =>
   typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
 
-function item(value) {
+function item(value, { includeContainers = false } = {}) {
   if (!value) return null;
-  const { id, name, role, x, y, width, height, state } = value;
+  const { id, name, role, x, y, width, height, state, childCount } = value;
+  const isContainer = containerRoles.has(role);
   if (
     !token(id) ||
-    !roles.has(role) ||
+    (!roles.has(role) && !(includeContainers && isContainer)) ||
     (state != null && typeof state !== "boolean") ||
+    (childCount != null && (!Number.isInteger(childCount) || childCount < 0)) ||
     !cleanName(name) ||
     ![x, y, width, height].every(
       (n) => Number.isFinite(n) && Math.abs(n) <= 1_000_000,
@@ -407,10 +633,11 @@ function item(value) {
     width,
     height,
     ...(state != null && { state }),
+    ...(isContainer && childCount != null && { childCount }),
   };
 }
 
-function snapshotData(value, named) {
+function snapshotData(value, named, { includeContainers = false } = {}) {
   if (
     !token(value?.window) ||
     !Array.isArray(value.controls) ||
@@ -418,7 +645,9 @@ function snapshotData(value, named) {
     (value.truncated !== undefined && typeof value.truncated !== "boolean")
   )
     return null;
-  const controls = value.controls.map(item).filter(Boolean);
+  const controls = value.controls
+    .map((entry) => item(entry, { includeContainers }))
+    .filter(Boolean);
   if (new Set(controls.map((c) => c.id)).size !== controls.length) return null;
   return {
     window: value.window,
@@ -504,13 +733,29 @@ function createAdapter(
   { persistent = Boolean(start && start === spawn) } = {},
 ) {
   let worker = null,
+    workerReady = false,
     workerBuffer = "",
     pending = null,
     idleTimer = null,
+    lastLatencyMs = null,
+    lastMethod = null,
     workerQueue = Promise.resolve();
 
   function prepareRequest(method, options) {
-    const { window, control, signal, check, x, y, timeoutMs } = options ?? {};
+    const {
+      window,
+      control,
+      signal,
+      check,
+      x,
+      y,
+      timeoutMs,
+      mode,
+      rootId,
+      headless,
+    } = options ?? {};
+    const warming = method === "warm";
+    const ime = method === "ime";
     const probing = method === "probe";
     const focusing = method === "focus";
     const reading = method === "snapshot" || probing || focusing;
@@ -519,7 +764,12 @@ function createAdapter(
     if (!start || signal?.aborted) return { ok: false, failure };
     const request = { self: process.pid };
     let expected;
-    if (focusing) {
+    let includeContainers = false;
+    if (warming) {
+      request.warm = true;
+    } else if (ime) {
+      request.ime = true;
+    } else if (focusing) {
       request.focus = true;
     } else if (probing) {
       if (!Number.isFinite(x) || !Number.isFinite(y))
@@ -527,23 +777,44 @@ function createAdapter(
       request.probe = true;
       request.x = Math.round(x);
       request.y = Math.round(y);
-    } else if (reading && options?.named === true) {
-      request.named = true;
+    } else if (reading) {
+      if (options?.named === true) request.named = true;
+      if (mode === "skeleton") {
+        request.mode = "skeleton";
+        includeContainers = true;
+      }
+      if (rootId != null) {
+        if (!token(rootId)) return { ok: false, failure };
+        request.rootId = rootId;
+      }
     } else if (!reading) {
       expected = item(control);
-      if (!token(window) || !expected || (press && expected.role !== "button"))
+      const allowHeadless = press && headless === true;
+      if (
+        !token(window) ||
+        !expected ||
+        (press &&
+          (allowHeadless
+            ? !headlessRoles.has(expected.role)
+            : expected.role !== "button"))
+      )
         return { ok: false, failure };
       request.window = window;
       request.x = Math.floor(expected.x + expected.width / 2);
       request.y = Math.floor(expected.y + expected.height / 2);
       request.press = press;
+      if (allowHeadless) request.headless = true;
     }
     return {
       ok: true,
+      method,
+      warming,
+      ime,
       reading,
       probing,
       focusing,
       press,
+      includeContainers,
       failure,
       request,
       expected,
@@ -566,6 +837,7 @@ function createAdapter(
     idleTimer = null;
     const child = worker;
     worker = null;
+    workerReady = false;
     workerBuffer = "";
     if (kill && child && child.exitCode === null) child.kill();
   }
@@ -607,10 +879,14 @@ function createAdapter(
 
   function runPersistent(spec) {
     const {
+      method,
+      warming,
+      ime,
       reading,
       probing,
       focusing,
       press,
+      includeContainers,
       failure,
       request,
       expected,
@@ -625,27 +901,33 @@ function createAdapter(
         clearTimeout(idleTimer);
         idleTimer = null;
         const cold = !worker || worker.exitCode !== null || worker.killed;
-        const timeout =
-          probing || focusing
-            ? cold
-              ? 1850
-              : Math.max(
-                  40,
-                  Math.min(1850, timeoutMs ?? (focusing ? 300 : 150)),
-                )
-            : 1850;
+        const timeout = warming
+          ? Math.max(40, Math.min(4800, timeoutMs ?? 4800))
+          : ime
+            ? Math.max(40, Math.min(1850, timeoutMs ?? (cold ? 1850 : 250)))
+            : probing || focusing
+              ? cold
+                ? 1850
+                : Math.max(
+                    40,
+                    Math.min(1850, timeoutMs ?? (focusing ? 300 : 150)),
+                  )
+              : 1850;
         const unknown = reading ? null : press ? "unsent" : "late";
         let child,
           checking = false,
           confirmed = false,
           done = false;
-        const deadline = performance.now() + timeout;
+        const startedAt = performance.now();
+        const deadline = startedAt + timeout;
         const finish = (value, keepAlive = true) => {
           if (done) return;
           done = true;
           clearTimeout(timer);
           signal?.removeEventListener("abort", cancel);
           if (pending?.finish === finish) pending = null;
+          lastLatencyMs = Math.round((performance.now() - startedAt) * 10) / 10;
+          lastMethod = method;
           if (!keepAlive) {
             dropWorker(true);
           } else if (worker === child && worker.exitCode === null) {
@@ -669,8 +951,14 @@ function createAdapter(
               if (done || checking) return;
               try {
                 const reply = JSON.parse(raw);
+                workerReady = true;
+                if (warming) return finish(reply === true);
+                if (ime) return finish(reply === true);
                 if (focusing) return finish(windowsFocus(reply));
-                if (reading) return finish(snapshotData(reply, request.named));
+                if (reading)
+                  return finish(
+                    snapshotData(reply, request.named, { includeContainers }),
+                  );
                 if (confirmed) return finish(reply === true);
                 if (signal?.aborted || !sameTarget(reply, window, expected))
                   return finish(false, !(press && reply !== null));
@@ -710,10 +998,13 @@ function createAdapter(
 
   function runSingle(spec) {
     const {
+      warming,
+      ime,
       reading,
       probing,
       focusing,
       press,
+      includeContainers,
       failure,
       request,
       expected,
@@ -766,8 +1057,13 @@ function createAdapter(
           try {
             const reply = JSON.parse(buffer);
             buffer = "";
+            if (warming) return (result = reply === true);
+            if (ime) return (result = reply === true);
             if (focusing) return (result = windowsFocus(reply));
-            if (reading) return (result = snapshotData(reply));
+            if (reading)
+              return (result = snapshotData(reply, request.named, {
+                includeContainers,
+              }));
             if (confirmed) return (result = reply === true);
             if (signal?.aborted || !sameTarget(reply, window, expected))
               return cancel();
@@ -807,18 +1103,37 @@ function createAdapter(
     if (!spec.ok) return Promise.resolve(spec.failure);
     return persistent ? runPersistent(spec) : runSingle(spec);
   }
-  function warm() {
+  function warm(signal) {
     if (!start || !persistent) return;
-    if (worker && worker.exitCode === null && !worker.killed) return;
-    runPersistent(prepareRequest("focus", {})).catch(() => {});
+    if (worker && workerReady && worker.exitCode === null && !worker.killed)
+      return;
+    const deadline = signal
+      ? AbortSignal.any([signal, AbortSignal.timeout(4800)])
+      : AbortSignal.timeout(4800);
+    const spec = prepareRequest("warm", { signal: deadline, timeoutMs: 4800 });
+    if (!spec.ok) return;
+    return runPersistent(spec).then(Boolean);
   }
   return {
     snapshot: (options) => run("snapshot", options),
     probe: (options) => run("probe", options),
     focus: (options) => run("focus", options),
+    ime: (options) => run("ime", options),
     matches: (options) => run("matches", options),
     press: (options) => run("press", options),
     warm,
+    close: ({ keepWarm } = {}) => {
+      if (!keepWarm) dropWorker(true);
+    },
+    stats: () => ({
+      persistent,
+      ready: Boolean(
+        worker && workerReady && worker.exitCode === null && !worker.killed,
+      ),
+      pid: worker && worker.exitCode === null ? worker.pid : null,
+      lastLatencyMs,
+      lastMethod,
+    }),
     dispose: () => dropWorker(true),
   };
 }

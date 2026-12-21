@@ -12,6 +12,14 @@ const roles = new Set([
   "combobox",
   "listitem",
 ]);
+const containerRoles = new Set([
+  "panel",
+  "toolbar",
+  "group",
+  "tabbar",
+  "menu",
+  "document",
+]);
 const cleanName = (name) =>
   typeof name === "string" &&
   name.length <= 96 &&
@@ -47,7 +55,12 @@ function focusData(value, token) {
   };
 }
 
-function controlMap(snapshot, bounds, named = false) {
+function controlMap(
+  snapshot,
+  bounds,
+  named = false,
+  { includeContainers = false } = {},
+) {
   const items = [];
   if (
     typeof snapshot?.window !== "string" ||
@@ -59,8 +72,9 @@ function controlMap(snapshot, bounds, named = false) {
   // Keep the other controls for the overlap check, even on a name search.
   const controls = named ? snapshot.controls : snapshot.controls.slice(0, 128);
   for (const control of controls) {
+    const isContainer = containerRoles.has(control?.role);
     if (
-      !roles.has(control?.role) ||
+      (!roles.has(control?.role) && !(includeContainers && isContainer)) ||
       typeof control.id !== "string" ||
       !control.id
     )
@@ -82,7 +96,7 @@ function controlMap(snapshot, bounds, named = false) {
       top = ((y - bounds.y) * 1000) / bounds.height;
     const w = (width * 1000) / bounds.width,
       h = (height * 1000) / bounds.height;
-    items.push({
+    const entry = {
       name,
       role: control.role,
       left,
@@ -92,7 +106,14 @@ function controlMap(snapshot, bounds, named = false) {
       x: Math.round(left + w / 2),
       y: Math.round(top + h / 2),
       target: { window: snapshot.window, control },
-    });
+    };
+    if (isContainer) {
+      entry.container = true;
+      if (Number.isInteger(control.childCount) && control.childCount >= 0) {
+        entry.childCount = control.childCount;
+      }
+    }
+    items.push(entry);
   }
   return items;
 }
@@ -155,6 +176,7 @@ function findLabel(items, { label, button }) {
 }
 module.exports = {
   controlMap,
+  containerRoles,
   focusData,
   hints,
   hit,

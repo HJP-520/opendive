@@ -277,3 +277,22 @@ test("locally transcribed workflows stay out of provider requests and history", 
     client.close();
   }
 });
+
+test("Chinese scroll phrases stay local and trailing punctuation does not hijack workflow names", async (t) => {
+  const { local } = require("../app/commands");
+  assert.equal(local("往上滑", "zh")?.action, "scroll");
+  assert.ok(local("往上滑", "zh").dy < 0);
+  assert.equal(local("往下滑", "zh")?.action, "scroll");
+  assert.ok(local("往下滑", "zh").dy > 0);
+  assert.equal(local("往下滑", "zh-Hant")?.action, "scroll");
+  assert.equal(local("往上滑", "zh-Hant")?.action, "scroll");
+
+  const { run, actions } = setup(t);
+  await run('save workflow check ["scroll down"]');
+  await run("run workflow check。", true);
+  assert.equal(actions.length, 1);
+  await assert.rejects(
+    run("run workflow check with 。", true),
+    /Workflow not found|arguments|inputs/,
+  );
+});

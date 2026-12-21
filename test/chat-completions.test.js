@@ -349,7 +349,7 @@ test("per-turn live state context is injected cleanly and stripped after each ac
     callCount++;
     if (callCount === 1) {
       return toolResponse(
-        JSON.stringify({ steps: [{ action: "wait", ms: 100 }] }),
+        JSON.stringify({ steps: [{ action: "wait", effect: "none" }] }),
         "tool_calls",
       );
     }

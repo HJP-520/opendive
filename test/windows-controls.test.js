@@ -527,3 +527,82 @@ test("windowsFocus trims maximized invisible borders when outer matches and visi
   });
   assert.deepEqual(fieldOutside.frame, outer);
 });
+
+test("persistent Windows worker supports warm handshake, close({ keepWarm }), ime, skeleton containers, and headless activation", async (t) => {
+  const children = [];
+  const spawnMock = () => {
+    const child = bridge();
+    children.push(child);
+    return child;
+  };
+  const adapter = createAdapter(spawnMock, { persistent: true });
+  t.after(() => adapter.dispose());
+
+  // warm() handshake returns true and sets stats().ready
+  const warmP = adapter.warm();
+  await new Promise(setImmediate);
+  assert.equal(JSON.parse(children[0].lines[0]).warm, true);
+  children[0].send(true);
+  assert.equal(await warmP, true);
+  assert.equal(adapter.stats().ready, true);
+
+  // close({ keepWarm: true }) keeps worker alive
+  adapter.close({ keepWarm: true });
+  assert.equal(children[0].killed, undefined);
+
+  // ime() query returns boolean
+  const imeP = adapter.ime();
+  await new Promise(setImmediate);
+  assert.equal(JSON.parse(children[0].lines[1]).ime, true);
+  children[0].send(true);
+  assert.equal(await imeP, true);
+
+  // snapshot with mode="skeleton" includes container roles and childCount
+  const skelP = adapter.snapshot({ mode: "skeleton" });
+  await new Promise(setImmediate);
+  const skelReq = JSON.parse(children[0].lines[2]);
+  assert.equal(skelReq.mode, "skeleton");
+  children[0].send({
+    window,
+    controls: [
+      {
+        id: "d".repeat(64),
+        role: "panel",
+        name: "Inspector",
+        childCount: 5,
+        x: 10,
+        y: 10,
+        width: 300,
+        height: 400,
+      },
+    ],
+  });
+  const skel = await skelP;
+  assert.equal(skel.controls[0].role, "panel");
+  assert.equal(skel.controls[0].childCount, 5);
+
+  // headless press permits checkbox/toggle and forwards headless:true
+  const checkbox = {
+    id: "e".repeat(64),
+    role: "checkbox",
+    name: "Auto Save",
+    state: false,
+    x: 40,
+    y: 40,
+    width: 24,
+    height: 24,
+  };
+  const pressP = adapter.press({ window, control: checkbox, headless: true });
+  await new Promise(setImmediate);
+  const pressReq = JSON.parse(children[0].lines[3]);
+  assert.equal(pressReq.headless, true);
+  children[0].send({ window, controls: [checkbox] });
+  await new Promise(setImmediate);
+  children[0].send(true);
+  assert.equal(await pressP, true);
+
+  // close() without keepWarm terminates worker
+  adapter.close();
+  assert.equal(children[0].killed, true);
+  assert.equal(adapter.stats().ready, false);
+});

@@ -7,6 +7,7 @@ const { existsSync, realpathSync } = require("node:fs");
 const {
   tool,
   validate,
+  validateModel,
   maxSteps,
   navigation,
   LocalCommands,
@@ -392,7 +393,7 @@ class Subscription {
       active.pending = true;
       let result;
       try {
-        result = await this.act(validate(steps));
+        result = await this.act(validateModel(steps));
       } catch (e) {
         if (this.current !== active) return;
         throw e;

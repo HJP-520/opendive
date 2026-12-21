@@ -15,12 +15,28 @@ const safeKey =
 
 // A model cannot grant itself permission with a "confirmed" flag or a reply.
 // Unknown targets get the same review as explicitly sensitive ones.
+const headlessRoles = new Set([
+  "button",
+  "link",
+  "checkbox",
+  "switch",
+  "tab",
+  "radio",
+  "menuitem",
+]);
 function centerButton(step, item) {
   return (
     step.action === "click" &&
     item?.role === "button" &&
     Math.abs(step.x - item.x) <= 1 &&
     Math.abs(step.y - item.y) <= 1
+  );
+}
+function headlessControl(step, item) {
+  return (
+    step.action === "click" &&
+    step.headless === true &&
+    headlessRoles.has(item?.role)
   );
 }
 // Only a plain click has a predictable effect on these controls. A selected
@@ -147,6 +163,7 @@ class Guard {
     read,
     approve,
     patchMatches,
+    scrollChanged = null,
     showLabel,
     delay = wait,
     reviewMode = () => "all",
@@ -162,6 +179,7 @@ class Guard {
       read,
       approve,
       patchMatches,
+      scrollChanged,
       showLabel,
       delay,
       reviewMode,
@@ -184,14 +202,18 @@ class Guard {
     if (mode === "clicks") return step.action.includes("click");
     return true;
   }
-  reset(keepAccess = false) {
+  reset(keepAccess = false, options) {
     this.controller?.abort();
     this.controller = new AbortController();
     this.capture = null;
     // A numbered selection spans two commands and needs the original AX references.
-    if (!keepAccess) this.access.close();
+    if (!keepAccess) this.access.close(options);
     this.observation = this.retry = this.cached = this.attempt = null;
     this.retryPoint = null;
+    this.stalled = [];
+    this.blocked = false;
+    this.reason = null;
+    this.lastOutcome = null;
     this.hovered = this.aimed = this.newest = null;
     this.sights = new Map();
     this.unverified = false;
@@ -262,17 +284,23 @@ class Guard {
   }
   // The same, for a picture that was just taken.
   async focusedIn(hands = this.hands()) {
+    const { signal } = this;
     const asked = this.now();
     const ask = () =>
       Promise.resolve()
         .then(() => this.focused())
         .catch(() => null);
     let at = await ask();
+    if (signal.aborted) return null;
     // A browser can name only its window the first time somebody asks. Another
     // window by then says nothing about this picture.
     for (let i = 0; i < 2 && at && !at.field; i++) {
-      await this.delay(80);
+      try {
+        await this.delay(80);
+      } catch {}
+      if (signal.aborted) return null;
       const again = await ask();
+      if (signal.aborted) return null;
       // What the person did since the first answer still counts.
       if (again?.window === at.window)
         at = { ...again, clicks: at.clicks, strokes: at.strokes };
@@ -488,8 +516,26 @@ class Guard {
           repeats(signature(step), this.retryPoint))
       )
         stale();
-      if (repeats(this.attempt, this.retry))
+      // Changing a scroll amount, alternating two buttons or asking for
+      // a different reference must not replay an unconfirmed input.
+      const stalled = this.stalled.some(
+        ({ attempt, point, action, direction }) =>
+          (action === "type" && step.action === "type") ||
+          (action === "scroll" &&
+            step.action === "scroll" &&
+            direction !== 0 &&
+            direction === Math.sign(step.dy || 0)) ||
+          (attempt && repeats(this.attempt, attempt)) ||
+          (point && repeats(signature(step), point)),
+      );
+      if (
+        repeats(this.attempt, this.retry) ||
+        stalled ||
+        this.stalled.length >= 3
+      ) {
+        this.blocked = true;
         throw Error("Paused · That action had no visible effect.");
+      }
     }
     const review = needsReview(step, item);
     if (step.action === "move" && step.x != null && observation) {
@@ -560,7 +606,8 @@ class Guard {
     };
     if (!allowed && item && step.action === "click")
       before.watch = this.watchClick(check);
-    const useCenter = click && centerButton(step, item);
+    const useCenter =
+      click && (centerButton(step, item) || headlessControl(step, item));
     // Unreviewed coordinate clicks immediately call recheck() before driver.click(),
     // so skip capturing a duplicate full-screen frame here unless approved or pressing UIA.
     if (!click || reviewed || useCenter) {
@@ -632,7 +679,11 @@ class Guard {
       let ok;
       const hands = this.hands();
       try {
-        ok = await this.access.run("press", { ...item.target, check: verify });
+        ok = await this.access.run("press", {
+          ...item.target,
+          ...(step.headless === true ? { headless: true } : {}),
+          check: verify,
+        });
       } finally {
         clearInterval(poll);
       }
@@ -814,9 +865,21 @@ class Guard {
       step.action.includes("click") &&
       Number.isFinite(step.x) &&
       Number.isFinite(step.y);
+    const scrolling =
+      step.action === "scroll" &&
+      Boolean(step.dy) &&
+      this.scrollChanged &&
+      hand?.scroll;
+    const field =
+      step.action === "type" &&
+      this.aimed?.field &&
+      overlap(this.aimed.field, this.aimed.frame || everything);
     const unchanged = (frame) =>
       frame === earlier ||
-      (local && this.patchMatches(earlier, frame, step, { strict: true }));
+      (local && this.patchMatches(earlier, frame, step, { strict: true })) ||
+      (scrolling &&
+        !this.scrollChanged(earlier, frame, { ...scrolling, dy: step.dy })) ||
+      (field && this.patchMatches(earlier, frame, step, field));
     let frame = await next();
     let same = unchanged(frame);
     if (same) {
@@ -837,16 +900,24 @@ class Guard {
     const compared = following
       ? needsReview(following)
       : step.action !== "scroll";
-    // With nothing left to do, the AI looks next. A tab can change at once and
-    // its page a moment later, so a tiny change isn't the result yet.
+    // With nothing left to do, the AI looks next. A selected tab can sit still
+    // above the previous document for several frames. Use the full bounded wait.
     const looking =
       !more && (step.action === "press" || step.action.includes("click"));
+    const switchingTab =
+      looking &&
+      step.action === "click" &&
+      target?.control?.role === "tab" &&
+      target.control.state === false;
     const turned = () => !this.patchMatches(earlier, frame, { action: "wait" });
     let at = null,
       waiting = false;
     if (
       settle &&
-      (looking || (local ? arrived || !same : opening || (!same && compared)))
+      (looking ||
+        scrolling ||
+        field ||
+        (local ? arrived || !same : opening || (!same && compared)))
     ) {
       const before = opening ? await observation.focus : null;
       // An app can take seconds to open the first time. What follows is for it,
@@ -879,7 +950,14 @@ class Guard {
         const last = frame,
           from = at;
         [frame, at] = await Promise.all([next(), this.focused()]);
-        same &&= unchanged(frame);
+        signal.throwIfAborted();
+        // A pane can bounce back at the end of a document. A field can
+        // reject a value after briefly displaying it. Check the final view.
+        if (scrolling || field) {
+          if (frame !== last) same = unchanged(frame);
+        } else {
+          same &&= unchanged(frame);
+        }
         moved ||= looking && turned();
         waiting = opening && !hand?.there && behind();
         const early = opening && patience > 0 && (waiting || blank());
@@ -900,7 +978,8 @@ class Guard {
         const done = looking
           ? moved || i > 2
           : !early && ((!same && !waiting) || i > (opening ? 4 : 1));
-        if (done && quiet >= (opening || looking ? 2 : 1)) break;
+        if (!switchingTab && done && quiet >= (opening || looking ? 2 : 1))
+          break;
         if (this.now() >= until + (early ? patience : 0)) break;
       }
     }
@@ -917,6 +996,12 @@ class Guard {
       });
       signal.throwIfAborted();
       unconfirmed = matches !== true;
+    }
+    let imeComposing = false;
+    if (step.action === "type" && same && this.access.can?.("ime")) {
+      signal.throwIfAborted();
+      imeComposing = (await this.access.run("ime").catch(() => false)) === true;
+      signal.throwIfAborted();
     }
     const sent = same && local && arrived && expected == null;
     // What follows would go to the wrong place if the old window still has the
@@ -940,6 +1025,45 @@ class Guard {
     this.unverifiedClick = this.unverified && local;
     this.retry = same || unconfirmed ? this.attempt : null;
     this.retryPoint = unconfirmed ? signature(step) : null;
+    if (this.unverified || this.unverifiedClick) {
+      this.reason = imeComposing
+        ? "ime"
+        : unconfirmed
+          ? "state"
+          : local
+            ? "click"
+            : step.action;
+      if (this.attempt && this.stalled.length < 3) {
+        // Store no extra typed text. A failed typing action is enough to
+        // require the person to check the field before any more typing.
+        this.stalled.push({
+          attempt: step.action === "type" ? null : this.attempt,
+          point: local ? signature(step) : null,
+          action: step.action,
+          direction: Math.sign(step.dy || 0),
+        });
+      }
+    } else {
+      this.reason = null;
+      this.stalled = [];
+    }
+    const focusChanged = Boolean(
+      lost ||
+      (this.aimed?.window && at?.window && this.aimed.window !== at.window),
+    );
+    this.lastOutcome = {
+      action: step.action,
+      status: this.unverified ? "unverified" : "confirmed",
+      reason: this.reason,
+      verification: {
+        visibleChange: !same,
+        ...(scrolling ? { scrollMoved: !same } : {}),
+        ...(field ? { fieldChanged: !same } : {}),
+        ...(expected != null ? { controlStateChanged: !unconfirmed } : {}),
+        focusChanged,
+        ...(imeComposing ? { imeComposing: true } : {}),
+      },
+    };
     this.cached = { frame, hands, at: captured };
     // Another complete call can arrive in this same model response.
     // Keep its baseline, but never reuse the previous control identities.
@@ -958,6 +1082,11 @@ class Guard {
     if (unconfirmed)
       return (
         "The app did not confirm the expected change. Do not repeat the click or assume it worked." +
+        (more ? " Remaining actions were skipped." : "")
+      );
+    if (imeComposing)
+      return (
+        "Chinese/IME composition is still pending; press Enter to commit or switch IME to English." +
         (more ? " Remaining actions were skipped." : "")
       );
     if (sent) return uncertainClick;

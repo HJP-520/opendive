@@ -174,6 +174,18 @@ test("the question names the action and shows the exact words", () => {
     }).title,
     "Press Ctrl + Shift + K?",
   );
+  assert.equal(
+    question({ step: press("pagedown"), kind: "unknown" }, tr, {
+      platform: "win32",
+    }).title,
+    "Press Page Down?",
+  );
+  assert.equal(
+    question({ step: press("shift+pageup"), kind: "unknown" }, tr, {
+      platform: "darwin",
+    }).title,
+    "Press ⇧ Page Up?",
+  );
 });
 
 test("hidden characters and line breaks in text are visible", () => {

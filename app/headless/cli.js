@@ -8,6 +8,8 @@ const { languageCode, languageInstructions } = require("../languages");
 const { watchMovement } = require("../input-guard");
 const { needsReview, mutates } = require("../controls/guard");
 const { acquireActingLock } = require("../acting-lock");
+const { machineDiagnostics } = require("../diagnostics");
+const { version } = require("../../package.json");
 const { supported } = require("./runner");
 const { bindTarget, keyboard } = require("./target");
 const { terminalApprover, printable } = require("./approve");
@@ -49,6 +51,7 @@ Progress goes to stderr and answers to stdout.
   --model <id>     Model ID. Defaults depend on the provider.
   --json           Print NDJSON events on stdout.
   --slow           Move the pointer slowly.
+  --doctor         Print structured local diagnostics and exit.
   -h, --help       Show this help.
 
 Ctrl+C cancels the current request. Press it again to exit.
@@ -66,6 +69,7 @@ function parse(argv) {
         model: { type: "string" },
         json: { type: "boolean", default: false },
         slow: { type: "boolean", default: false },
+        doctor: { type: "boolean" },
         "stdin-json": { type: "boolean" },
         external: { type: "boolean" },
         help: { type: "boolean", short: "h", default: false },
@@ -74,7 +78,12 @@ function parse(argv) {
   } catch (e) {
     throw usageError(e.message);
   }
-  const { "stdin-json": stdinJson, external, ...values } = parsed.values;
+  const {
+    "stdin-json": stdinJson,
+    external,
+    doctor,
+    ...values
+  } = parsed.values;
   const request = parsed.positionals.join(" ").trim();
   if (stdinJson && request)
     throw usageError(
@@ -82,6 +91,7 @@ function parse(argv) {
     );
   return {
     ...values,
+    ...(doctor ? { doctor: true } : {}),
     ...(stdinJson ? { stdinJson: true } : {}),
     ...(external ? { external: true } : {}),
     request,
@@ -440,6 +450,23 @@ async function main({
   }
   if (options.help) {
     stdout.write(usage(table));
+    return 0;
+  }
+  if (options.doctor) {
+    const diag = machineDiagnostics({
+      platform: process.platform,
+      version,
+      elevated:
+        typeof process.geteuid === "function" ? process.geteuid() === 0 : null,
+      uia: { available: process.platform === "win32" },
+    });
+    if (options.json) {
+      stdout.write(JSON.stringify(diag) + "\n");
+    } else {
+      stdout.write(
+        `Opensky ${diag.version} (${diag.platform}) · elevated=${diag.elevated}\n`,
+      );
+    }
     return 0;
   }
   try {
