@@ -45,6 +45,18 @@ test("Windows types one Unicode code point per turn with a fresh check", async (
   );
 });
 
+test("typeWindowsText normalizes CRLF to a single LF before typing", async () => {
+  const typed = [];
+  await typeWindowsText(
+    "a\r\nb",
+    { active: () => 1n, type: (value) => typed.push(value) },
+    () => {},
+    () => {},
+    1n,
+  );
+  assert.deepEqual(typed, ["a", "\n", "b"]);
+});
+
 test("Stop or takeover during a Windows typing pause prevents further input", async () => {
   for (const reason of ["Cancelled", "You took control"]) {
     const typed = [];

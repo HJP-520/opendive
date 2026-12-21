@@ -26,55 +26,100 @@ function scrollMoved(a, b, { x, y, dy }) {
     Math.abs(a.bytes[i + 1] - b.bytes[j + 1]) +
     Math.abs(a.bytes[i + 2] - b.bytes[j + 2]);
   const radius = Math.ceil(height * 0.38);
-  for (
-    let row = Math.max(0, cy - radius);
-    row < Math.min(height, cy + radius);
-    row += Math.max(1, Math.ceil(height / 100))
-  ) {
+  const rowStart = Math.max(0, cy - radius);
+  const rowEnd = Math.min(height, cy + radius);
+  function evaluate(samples) {
+    if (samples.length < 12) return false;
+    // Text and images must reappear together over several rows and columns.
+    // Reject ambiguous periodic patterns and motion in the opposite direction.
+    function best(direction) {
+      let score = 0;
+      let bestRatio = 0;
+      let bestRatioHits = 0;
+      for (let shift = 2; shift < height * 0.88; shift++) {
+        const delta = shift * direction;
+        let total = 0,
+          hits = 0,
+          firstCol = -1,
+          twoCols = false,
+          first = height,
+          last = 0;
+        for (const { i, row, col } of samples) {
+          const from = row + delta;
+          if (from < 0 || from >= height) continue;
+          total++;
+          if (distance(i + delta * stride, i) < 56) {
+            hits++;
+            if (firstCol === -1) firstCol = col;
+            else if (col !== firstCol) twoCols = true;
+            first = Math.min(row, first);
+            last = Math.max(row, last);
+          }
+        }
+        if (
+          hits >= 12 &&
+          twoCols &&
+          last - first >= height * 0.08 &&
+          hits >= total * 0.65
+        ) {
+          score = Math.max(score, hits);
+          if (hits >= samples.length * 0.25) {
+            const ratio = hits / total;
+            if (
+              ratio > bestRatio ||
+              (ratio === bestRatio && hits > bestRatioHits)
+            ) {
+              bestRatio = ratio;
+              bestRatioHits = hits;
+            }
+          }
+        }
+      }
+      return { score, bestRatio, bestRatioHits };
+    }
+    const forward = best(Math.sign(dy));
+    const reverse = best(-Math.sign(dy));
+    return (
+      (forward.score >= samples.length * 0.25 &&
+        forward.score > reverse.score * 1.12) ||
+      (forward.bestRatio >= 0.92 &&
+        forward.bestRatio >= reverse.bestRatio + 0.03) ||
+      (forward.bestRatio >= 0.99 &&
+        reverse.bestRatio < 0.99 &&
+        forward.bestRatioHits >= reverse.bestRatioHits)
+    );
+  }
+  const rowStep = Math.max(1, Math.ceil(height / 100));
+  for (let row = rowStart; row < rowEnd; row += rowStep) {
     for (let line = -4; line <= 4; line++) {
       const column = cx + line * gap;
       if (column < 0 || column >= width) continue;
       const i = row * stride + column * 4;
-      if (distance(i, i) > 105) samples.push({ i, row, line });
+      if (distance(i, i) > 105) samples.push({ i, row, col: column });
     }
   }
-  if (samples.length < 12) return false;
-  // Text and images must reappear together over several rows and columns.
-  // Reject ambiguous periodic patterns and motion in the opposite direction.
-  function best(direction) {
-    let score = 0;
-    for (let shift = 2; shift < height * 0.88; shift++) {
-      const delta = shift * direction;
-      let total = 0,
-        hits = 0,
-        lines = 0,
-        first = height,
-        last = 0;
-      for (const { i, row, line } of samples) {
-        const from = row + delta;
-        if (from < 0 || from >= height) continue;
-        total++;
-        if (distance(i + delta * stride, i) < 56) {
-          hits++;
-          lines |= 1 << (line + 4);
-          first = Math.min(row, first);
-          last = Math.max(row, last);
-        }
-      }
-      if (
-        hits >= 12 &&
-        lines & (lines - 1) &&
-        last - first >= height * 0.08 &&
-        hits >= total * 0.65
-      )
-        score = Math.max(score, hits);
+  if (evaluate(samples)) return true;
+  // Pass 2: wide column-major fallback for blank margins and narrow unique
+  // strips (e.g. numbered lines with identical prefixes).
+  const colStart = Math.floor(width * 0.04);
+  const colEnd = Math.ceil(width * 0.96);
+  const colStep = Math.max(2, Math.floor(width / 200));
+  const wideRowStep = Math.max(1, Math.ceil(height / 120));
+  const raw = [];
+  for (let column = colStart; column < colEnd; column += colStep) {
+    for (let row = rowStart; row < rowEnd; row += wideRowStep) {
+      const i = row * stride + column * 4;
+      if (distance(i, i) > 105) raw.push({ i, row, col: column });
     }
-    return score;
   }
-  const forward = best(Math.sign(dy));
-  return (
-    forward >= samples.length * 0.25 && forward > best(-Math.sign(dy)) * 1.12
-  );
+  const wideSamples =
+    raw.length > 260
+      ? Array.from(
+          { length: 260 },
+          (_, k) => raw[Math.floor((k * raw.length) / 260)],
+        )
+      : raw;
+  return evaluate(wideSamples);
 }
 function scrollCheck(nativeImage) {
   function decode(frame) {

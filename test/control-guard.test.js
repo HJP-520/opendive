@@ -1015,3 +1015,19 @@ test("Guard headless click passes headless flag and falls back to watchClick on 
   assert.equal(seenPress[0].headless, true);
   assert.equal(typeof res.verify, "function");
 });
+
+test("Guard marks sent click without visible change as unverified outcome without halting", async () => {
+  const { guard } = setup({
+    snapshot: () => view(),
+    screen: ["same-frame", "same-frame", "same-frame"],
+    reviewMode: reviewModes.none,
+  });
+  await guard.observe("same-frame");
+  await guard.before(click, noop);
+  const msg = await guard.after(click, null, { arrived: true, settle: false });
+  assert.match(msg, /No visible change near the click/);
+  assert.equal(guard.unverified, false);
+  assert.equal(guard.lastOutcome.status, "unverified");
+  assert.equal(guard.lastOutcome.reason, "no_visible_change");
+  assert.equal(guard.lastOutcome.verification.visibleChange, false);
+});

@@ -112,3 +112,23 @@ test("Windows blockingPopup detects disabled root window with enabled modal popu
     delete require.cache[require.resolve("../app/native")];
   }
 });
+
+test("Windows driver.type sends VK_RETURN for newlines and VK_TAB for tabs", () => {
+  driver.type("a\nb\r\nc\td");
+  assert.deepEqual(events(), [
+    { vk: 0, scan: "a".charCodeAt(0), flags: 4 },
+    { vk: 0, scan: "a".charCodeAt(0), flags: 6 },
+    { vk: 13, scan: 0, flags: 0 },
+    { vk: 13, scan: 0, flags: 2 },
+    { vk: 0, scan: "b".charCodeAt(0), flags: 4 },
+    { vk: 0, scan: "b".charCodeAt(0), flags: 6 },
+    { vk: 13, scan: 0, flags: 0 },
+    { vk: 13, scan: 0, flags: 2 },
+    { vk: 0, scan: "c".charCodeAt(0), flags: 4 },
+    { vk: 0, scan: "c".charCodeAt(0), flags: 6 },
+    { vk: 9, scan: 0, flags: 0 },
+    { vk: 9, scan: 0, flags: 2 },
+    { vk: 0, scan: "d".charCodeAt(0), flags: 4 },
+    { vk: 0, scan: "d".charCodeAt(0), flags: 6 },
+  ]);
+});

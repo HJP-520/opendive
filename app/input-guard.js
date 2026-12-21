@@ -179,7 +179,8 @@ async function foreground(
 // receiving window time to process each code point, including surrogate pairs.
 // The caller must supply the window selected before any approval wait.
 async function typeWindowsText(text, driver, check, delay, target) {
-  for (const character of text) {
+  const normalized = String(text).replace(/\r\n/g, "\n");
+  for (const character of normalized) {
     await check();
     const { active, passing } = driver;
     const now =

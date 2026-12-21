@@ -1053,8 +1053,8 @@ class Guard {
     );
     this.lastOutcome = {
       action: step.action,
-      status: this.unverified ? "unverified" : "confirmed",
-      reason: this.reason,
+      status: this.unverified || sent ? "unverified" : "confirmed",
+      reason: this.reason || (sent ? "no_visible_change" : null),
       verification: {
         visibleChange: !same,
         ...(scrolling ? { scrollMoved: !same } : {}),

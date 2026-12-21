@@ -1206,7 +1206,7 @@ function finish(message, kind = "done") {
           left: { label: tr("Stop"), act: "dismiss" },
           right: { label: tr("Carry on"), act: "carry" },
         }
-      : unsure(tr);
+      : unsure(tr, guard.reason);
   }
   pausedTask = kind === "paused";
   guard.reset(numbers.active, { keepWarm: true });
@@ -3131,8 +3131,10 @@ else
             if (token !== epoch)
               return { ok: false, kind: "stopped", text: "Stopped" };
             const unverified = guard.unverified || guard.unverifiedClick;
-            const notice = unverified ? unsure(tr) : null;
-            const outcome = unverified ? "unverified" : "confirmed";
+            const notice = unverified ? unsure(tr, guard.reason) : null;
+            const outcome = unverified
+              ? "unverified"
+              : guard.lastOutcome?.status || "confirmed";
             const verification = guard.lastOutcome?.verification ?? null;
             if (token !== epoch)
               return { ok: false, kind: "stopped", text: "Stopped" };
@@ -3285,7 +3287,7 @@ else
                   activeApp: snapshot.activeApp,
                   capturedAt,
                   mode: controlsMode,
-                  rootControlId,
+                  rootControlId: controlRootId,
                   includeContainers,
                 })
               : null;
@@ -3321,7 +3323,7 @@ else
                     activeApp: snapshot.activeApp,
                     capturedAt,
                     mode: controlsMode,
-                    rootControlId,
+                    rootControlId: controlRootId,
                     includeContainers,
                   })
                 : null;
@@ -3372,7 +3374,7 @@ else
                   activeApp: snapshot.activeApp,
                   capturedAt: entry.capturedAt,
                   mode: controlsMode,
-                  rootControlId,
+                  rootControlId: controlRootId,
                   includeContainers,
                 })
               : null;

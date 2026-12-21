@@ -70,3 +70,75 @@ test("scrollMoved rejects localized clock flicker and scrollCheck decodes via na
   assert.equal(check("before", "down", { x: 500, y: 500, dy: 120 }), true);
   assert.equal(check("missing", "down", { x: 500, y: 500, dy: 120 }), false);
 });
+
+test("scrollMoved confirms blank-margin scroll over left-aligned text and rejects opposite dy", () => {
+  const width = 400;
+  const height = 240;
+  const before = makeFrame(width, height, (x, y) =>
+    x >= 30 && x <= 110 ? stripeBand(y, 0) : [255, 255, 255],
+  );
+  const down = makeFrame(width, height, (x, y) =>
+    x >= 30 && x <= 110 ? stripeBand(y, 28) : [255, 255, 255],
+  );
+  assert.equal(scrollMoved(before, down, { x: 750, y: 500, dy: 240 }), true);
+  assert.equal(scrollMoved(before, down, { x: 750, y: 500, dy: -240 }), false);
+});
+
+test("scrollMoved handles repeating-prefix numbered lines for integer and fractional shifts and rejects periodic zebra", () => {
+  const width = 400;
+  const height = 360;
+  const lineH = 16;
+  const drawNumberedLines = (shift) =>
+    makeFrame(width, height, (x, y) => {
+      const sy = y + shift;
+      if (sy < 0) return [255, 255, 255];
+      const lineIdx = Math.floor(sy / lineH);
+      const localY = sy % lineH;
+      if (localY < 4 || localY > 12) return [255, 255, 255];
+      // Unique narrow line-number strip (x = 12..30)
+      if (x >= 12 && x <= 30) {
+        const bit = (x - 12) >> 1;
+        const on =
+          ((lineIdx >> (bit % 6)) & 1) === 1 || (lineIdx * 3 + bit) % 5 === 0;
+        return on ? [20 + ((lineIdx * 37) % 180), 40, 200] : [255, 255, 255];
+      }
+      // Identical repeating prefix on every line (x = 36..160)
+      if (x >= 36 && x <= 160 && (x - 36) % 8 < 4) return [30, 30, 30];
+      return [255, 255, 255];
+    });
+
+  const before = drawNumberedLines(0);
+  const intDown = drawNumberedLines(6 * lineH);
+  assert.equal(scrollMoved(before, intDown, { x: 200, y: 500, dy: 240 }), true);
+  assert.equal(
+    scrollMoved(before, intDown, { x: 200, y: 500, dy: -240 }),
+    false,
+  );
+  assert.equal(scrollMoved(before, intDown, { x: 750, y: 500, dy: 240 }), true);
+  assert.equal(
+    scrollMoved(before, intDown, { x: 750, y: 500, dy: -240 }),
+    false,
+  );
+
+  const fracDown = drawNumberedLines(Math.round(6.6 * lineH));
+  assert.equal(
+    scrollMoved(before, fracDown, { x: 200, y: 500, dy: 240 }),
+    true,
+  );
+  assert.equal(
+    scrollMoved(before, fracDown, { x: 200, y: 500, dy: -240 }),
+    false,
+  );
+
+  // Strictly identical periodic zebra stripes shifted by half period stay rejected
+  const zebra = (shift) =>
+    makeFrame(width, height, (x, y) =>
+      x >= 40 && x <= 200 && Math.floor((y + shift) / 12) % 2 === 0
+        ? [10, 10, 10]
+        : [255, 255, 255],
+    );
+  assert.equal(
+    scrollMoved(zebra(0), zebra(12), { x: 250, y: 500, dy: 240 }),
+    false,
+  );
+});

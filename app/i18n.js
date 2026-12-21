@@ -156,6 +156,10 @@ const korean = {
   "Did that work?": "제대로 되었나요?",
   "Opensky clicked, but nothing on screen changed. It stopped so it doesn’t click twice.":
     "Opensky가 클릭했지만 화면이 바뀌지 않았습니다. 두 번 클릭하지 않도록 멈췄습니다.",
+  "Opensky scrolled, but the page didn’t appear to move. Check the screen before trying again.":
+    "Opensky가 스크롤했지만 페이지가 움직이지 않은 것 같습니다. 다시 시도하기 전에 화면을 확인하세요.",
+  "Opensky typed, but the field didn’t appear to change. Check the screen before trying again.":
+    "Opensky가 입력했지만 입력란이 바뀌지 않은 것 같습니다. 다시 시도하기 전에 화면을 확인하세요.",
   "Look again": "다시 보기",
   "Getting Opensky {version}": "Opensky {version} 받는 중",
   "It restarts in a few seconds and keeps your settings.":
@@ -928,6 +932,10 @@ const simplifiedChinese = {
   "Did that work?": "成功了吗？",
   "Opensky clicked, but nothing on screen changed. It stopped so it doesn’t click twice.":
     "Opensky 已点按，但屏幕没有变化。为避免重复点按，它已停止。",
+  "Opensky scrolled, but the page didn’t appear to move. Check the screen before trying again.":
+    "Opensky 已滚动，但页面似乎没有移动。重试前请先查看屏幕。",
+  "Opensky typed, but the field didn’t appear to change. Check the screen before trying again.":
+    "Opensky 已输入，但输入框似乎没有变化。重试前请先查看屏幕。",
   "Look again": "再看一次",
   "Getting Opensky {version}": "正在下载 Opensky {version}",
   "It restarts in a few seconds and keeps your settings.":
@@ -1727,6 +1735,10 @@ const traditionalChinese = {
   "Did that work?": "成功了嗎？",
   "Opensky clicked, but nothing on screen changed. It stopped so it doesn’t click twice.":
     "Opensky 已點按，但螢幕沒有變化。為避免重複點按，它已停止。",
+  "Opensky scrolled, but the page didn’t appear to move. Check the screen before trying again.":
+    "Opensky 已捲動，但頁面似乎沒有移動。重試前請先查看螢幕。",
+  "Opensky typed, but the field didn’t appear to change. Check the screen before trying again.":
+    "Opensky 已輸入，但輸入框似乎沒有變化。重試前請先查看螢幕。",
   "Look again": "再看一次",
   "Getting Opensky {version}": "正在下載 Opensky {version}",
   "It restarts in a few seconds and keeps your settings.":

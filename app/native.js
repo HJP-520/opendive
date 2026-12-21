@@ -420,8 +420,15 @@ function windows() {
       }
     },
     type(value) {
-      for (let i = 0; i < value.length; i++)
-        for (const down of [true, false]) key(value.charCodeAt(i), down, true);
+      const normalized = String(value).replace(/\r\n/g, "\n");
+      for (let i = 0; i < normalized.length; i++) {
+        const ch = normalized.charCodeAt(i);
+        if (ch === 10 || ch === 13)
+          for (const down of [true, false]) key(13, down, false);
+        else if (ch === 9)
+          for (const down of [true, false]) key(9, down, false);
+        else for (const down of [true, false]) key(ch, down, true);
+      }
     },
   };
 }

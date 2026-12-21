@@ -1215,3 +1215,40 @@ test("MCP v0.9.9+ extensions: diagnostics, skeleton/subtree observe, headless ac
   const doctor = JSON.parse(out);
   assert.equal(doctor.platform, process.platform);
 });
+
+test("trouble.unsure tailors scroll/type/click messages and main.js passes controlRootId properly", () => {
+  const { unsure } = require("../app/trouble");
+  const id = (s) => s;
+  const scrollMsg = unsure(id, "scroll").text;
+  const typeMsg = unsure(id, "type").text;
+  const clickMsg = unsure(id).text;
+  assert.match(scrollMsg, /scrolled/);
+  assert.match(typeMsg, /typed/);
+  assert.match(clickMsg, /clicked/);
+  assert.equal(new Set([scrollMsg, typeMsg, clickMsg]).size, 3);
+
+  const mainSrc = fs.readFileSync(
+    path.join(__dirname, "../app/main.js"),
+    "utf8",
+  );
+  assert.equal(/\brootControlId\s*,/.test(mainSrc), false);
+  assert.equal(
+    (mainSrc.match(/rootControlId:\s*controlRootId,/g) || []).length,
+    3,
+  );
+
+  const { createControlLeaseStore } = require("../app/frame-ring");
+  const leases = createControlLeaseStore({ capacity: 8, ttlMs: 15000 });
+  const saved = leases.save({
+    frameId: 1,
+    items: [],
+    truncated: false,
+    windowId: "w1",
+    activeApp: "Calculator",
+    capturedAt: Date.now(),
+    mode: "skeleton",
+    rootControlId: null,
+    includeContainers: true,
+  });
+  assert.ok(saved.leaseId);
+});

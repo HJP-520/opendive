@@ -159,12 +159,16 @@ function unanswered(why, effect, tr) {
     right: { label: tr(timeout ? "Ask me again" : "Try again"), act: "carry" },
   };
 }
-function unsure(tr) {
+function unsure(tr, reason) {
   return {
     id: "unsure",
     title: tr("Did that work?"),
     text: tr(
-      "Opensky clicked, but nothing on screen changed. It stopped so it doesn’t click twice.",
+      reason === "scroll"
+        ? "Opensky scrolled, but the page didn’t appear to move. Check the screen before trying again."
+        : reason === "type"
+          ? "Opensky typed, but the field didn’t appear to change. Check the screen before trying again."
+          : "Opensky clicked, but nothing on screen changed. It stopped so it doesn’t click twice.",
     ),
     left: dismiss(tr("Stop")),
     right: { label: tr("Look again"), act: "carry" },
