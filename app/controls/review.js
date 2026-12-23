@@ -9,41 +9,215 @@ const {
 const { question } = require("./question");
 const { onTop } = require("../visibility");
 
+const clickPatch = { width: 240, height: 108 };
+const edge = 2;
+const few = 78;
+const small = { width: 32, height: 16 };
+const block = 8;
+
+function around({ width, height }, { x, y }, patch) {
+  const w = Math.min(patch.width, width),
+    h = Math.min(patch.height, height);
+  const at = (middle, length, most) =>
+    Math.min(most - length, Math.max(0, Math.round(middle - length / 2)));
+  return {
+    x: at((x * width) / 1000, w, width),
+    y: at((y * height) / 1000, h, height),
+    width: w,
+    height: h,
+  };
+}
+
+function placeOf({ width, height }, step, area, marker) {
+  if (area) {
+    const rawLeft = Math.floor((area.x * width) / 1000),
+      rawTop = Math.floor((area.y * height) / 1000);
+    const rawRight = Math.ceil(((area.x + area.w) * width) / 1000),
+      rawBottom = Math.ceil(((area.y + area.h) * height) / 1000);
+    const left = Math.max(0, rawLeft - edge),
+      top = Math.max(0, rawTop - edge);
+    const right = Math.min(width, rawRight + edge),
+      bottom = Math.min(height, rawBottom + edge);
+    if (marker) {
+      marker.left = Math.max(0, rawLeft - left);
+      marker.top = Math.max(0, rawTop - top);
+      marker.right = Math.max(0, right - rawRight);
+      marker.bottom = Math.max(0, bottom - rawBottom);
+    }
+    return {
+      x: left,
+      y: top,
+      width: right - left,
+      height: bottom - top,
+    };
+  }
+  return step.action.includes("click")
+    ? around({ width, height }, step, clickPatch)
+    : null;
+}
+
 // Compare the same patch of the proposed and current view. This catches a
 // moving target even when the app offers no usable accessibility metadata.
 function region(frame, step, marker, area) {
   const image = nativeImage.createFromDataURL(frame);
   const { width, height } = image.getSize();
   if (!width || !height) throw Error("Cannot check the current screen.");
-  if (area) {
-    const edge = 2;
-    const left = Math.max(0, Math.floor((area.x * width) / 1000) - edge),
-      top = Math.max(0, Math.floor((area.y * height) / 1000) - edge);
-    const right = Math.ceil(((area.x + area.w) * width) / 1000) + edge,
-      bottom = Math.ceil(((area.y + area.h) * height) / 1000) + edge;
-    return image.crop({
-      x: left,
-      y: top,
-      width: Math.min(width, right) - left,
-      height: Math.min(height, bottom) - top,
-    });
+  const place = placeOf({ width, height }, step, area, marker);
+  if (!place) return image;
+  if (marker && !area) {
+    marker.x =
+      Math.min(width - 1, Math.round((step.x * width) / 1000)) - place.x;
+    marker.y =
+      Math.min(height - 1, Math.round((step.y * height) / 1000)) - place.y;
   }
-  if (!step.action.includes("click")) return image;
-  const w = Math.min(240, width),
-    h = Math.min(108, height);
-  const x = Math.min(
-    width - w,
-    Math.max(0, Math.round((step.x * width) / 1000 - w / 2)),
-  );
-  const y = Math.min(
-    height - h,
-    Math.max(0, Math.round((step.y * height) / 1000 - h / 2)),
-  );
-  if (marker) {
-    marker.x = Math.min(width - 1, Math.round((step.x * width) / 1000)) - x;
-    marker.y = Math.min(height - 1, Math.round((step.y * height) / 1000)) - y;
+  return image.crop(place);
+}
+
+const apart = (a, b, i) =>
+  Math.abs(a[i] - b[i]) +
+  Math.abs(a[i + 1] - b[i + 1]) +
+  Math.abs(a[i + 2] - b[i + 2]);
+const differs = (a, b, i, threshold = 84) => apart(a, b, i) > threshold;
+
+function inside(size, { x, y, w, h }) {
+  const width = (w * size.width) / 1000,
+    height = (h * size.height) / 1000;
+  const trim = Math.min(width, height) * 0.15;
+  return {
+    x: (x * size.width) / 1000 + trim,
+    y: (y * size.height) / 1000 + trim,
+    width: width - 2 * trim,
+    height: height - 2 * trim,
+  };
+}
+
+// A game, a video or a lively page never stands still, so its picture can't stay
+// the same. Returns null if the place came to rest, undefined if another frame
+// is needed, or { itself, spot, rest } describing what can still be compared.
+function movement(step, area, box) {
+  let size, place, inSpot, limit, first, second;
+  let rounds = 0,
+    lively = 0,
+    itself = false;
+  const moved = new Set();
+  const pixels = (frame) => {
+    if (!frame) return null;
+    const image = nativeImage.createFromDataURL(frame);
+    const { width, height } = image.getSize();
+    if (!width || !height) return null;
+    if (!size) {
+      size = { width, height };
+      place = placeOf(size, step, area);
+      if (!place) return null;
+      const spot = box ? inside(size, box) : around(size, step, small);
+      const right = spot.x + spot.width,
+        bottom = spot.y + spot.height;
+      inSpot = (i) => {
+        const x = place.x + (i % place.width),
+          y = place.y + Math.floor(i / place.width);
+        return x >= spot.x && x < right && y >= spot.y && y < bottom;
+      };
+      let own = 0;
+      for (let i = 0; i < place.width * place.height; i++) if (inSpot(i)) own++;
+      if (!own) return null;
+      limit = area ? few : Math.min(few, Math.ceil(own * 0.05));
+    }
+    if (!place || width !== size.width || height !== size.height) return null;
+    return image.crop(place).toBitmap();
+  };
+  const blockOf = (i) =>
+    Math.floor(i / place.width / block) * place.width +
+    Math.floor((i % place.width) / block);
+  const same = (old, now, counts, most) => {
+    const [a, b] = [pixels(old), pixels(now)];
+    if (!a || !b) return false;
+    let different = 0;
+    for (let i = 0; i < a.length / 4; i++)
+      if (counts(i) && differs(a, b, i * 4) && ++different > most) return false;
+    return true;
+  };
+  return (frame) => {
+    const now = pixels(frame);
+    if (!now) return null;
+    if (!first || !second) {
+      if (first) second = now;
+      else first = now;
+      return undefined;
+    }
+    let any = 0,
+      all = 0,
+      own = 0;
+    for (let i = 0; i < now.length / 4; i++) {
+      const gap = Math.max(
+        apart(first, second, i * 4),
+        apart(second, now, i * 4),
+      );
+      if (gap) any++;
+      if (gap <= 8) continue;
+      moved.add(blockOf(i));
+      all++;
+      if (inSpot(i)) own++;
+    }
+    first = now;
+    second = null;
+    rounds++;
+    if (!any) return null;
+    if (all > few) lively++;
+    itself ||= own > limit;
+    if (rounds - lively > 1) return null;
+    if (lively < 3) return undefined;
+    return {
+      itself,
+      spot: (old, now) => same(old, now, inSpot, limit),
+      rest: (old, now) => same(old, now, (i) => !moved.has(blockOf(i)), few),
+    };
+  };
+}
+
+// Whether typing left something in this box. Ignores exterior padding and the
+// exact 1 px border, and requires at least two changed rows per column (except
+// for punctuation-only text) so 1 px bars and border animations don't pass.
+function leftText(old, current, area, text) {
+  if (!old || !current || old === current) return false;
+  const step = { action: "type" };
+  const thin = !/[\p{L}\p{N}]/u.test(text);
+  if (thin && !patchMatches(old, current, step, area)) return true;
+  const pad = {};
+  const a = region(old, step, pad, area),
+    b = region(current, step, null, area);
+  const { width, height } = a.getSize(),
+    other = b.getSize();
+  if (width !== other.width || height !== other.height) return false;
+  const first = a.toBitmap(),
+    second = b.toBitmap();
+  const letters = [...text.replace(/\s/g, "")].length;
+  const wide = Math.max(4, Math.min(40, letters * 1.5, width / 2));
+  const minX = thin ? 0 : pad.left + 1,
+    maxX = thin ? width - 1 : width - pad.right - 2,
+    minY = thin ? 0 : pad.top + 1,
+    maxY = thin ? height - 1 : height - pad.bottom - 2;
+  if (minX > maxX || minY > maxY) return false;
+  const firstRow = new Map();
+  const columns = new Set();
+  for (let y = minY; y <= maxY; y++) {
+    for (let x = minX; x <= maxX; x++) {
+      const i = (y * width + x) * 4;
+      if (!differs(first, second, i)) continue;
+      if (columns.has(x)) continue;
+      if (thin) {
+        columns.add(x);
+        if (columns.size >= wide) return true;
+        continue;
+      }
+      const seen = firstRow.get(x);
+      if (seen === undefined) firstRow.set(x, y);
+      else if (seen !== y) {
+        columns.add(x);
+        if (columns.size >= wide) return true;
+      }
+    }
   }
-  return image.crop({ x, y, width: w, height: h });
+  return false;
 }
 function patchMatches(old, current, step, options) {
   if (!old || !current) return false;
@@ -293,6 +467,8 @@ function approve(
 module.exports = {
   approve,
   patchMatches,
+  leftText,
+  movement,
   reviewing: () => !!pending,
   reviewCount: () => counter,
 };

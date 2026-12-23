@@ -606,3 +606,17 @@ test("persistent Windows worker supports warm handshake, close({ keepWarm }), im
   assert.equal(children[0].killed, true);
   assert.equal(adapter.stats().ready, false);
 });
+
+test("Windows UIA script penetrates UWP CoreWindow hosts and skips stale nodes", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const source = fs.readFileSync(
+    path.join(__dirname, "../app/controls/windows.js"),
+    "utf8",
+  );
+  assert.match(source, /cache\.Add\(AutomationElement\.ClassNameProperty\)/);
+  assert.match(source, /Windows\.UI\.Core\.CoreWindow/);
+  assert.match(source, /bool CoreHost\(AutomationElement element\)/);
+  assert.match(source, /!Allowed\(ancestor\) && !CoreHost\(ancestor\)/);
+  assert.match(source, /catch \(ElementNotAvailableException\)/);
+});

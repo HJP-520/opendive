@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { compact, BarBounds, onlyRoom } = require("../app/bar-bounds");
+const { compact, BarBounds, trim, onlyRoom } = require("../app/bar-bounds");
 
 const area = { x: -1440, y: 30, width: 1440, height: 850 };
 
@@ -124,4 +124,52 @@ test("a Dock or taskbar that makes room isn't a changed display", () => {
     undefined,
   ])
     assert.equal(onlyRoom(metrics), false);
+});
+
+test("the bar keeps its height on a display with a smaller scale and opens on the active display until dragged", () => {
+  const lowest = 56;
+  for (const [scaleFactor, sizes] of [
+    [1, [[240, 42]]],
+    [1.25, [[300, 53]]],
+    [1.5, []],
+  ]) {
+    let pixels = 0;
+    const asked = [];
+    const bar = {
+      setBounds: ({ height }) =>
+        (pixels = Math.max(lowest, Math.ceil(height * scaleFactor))),
+      getBounds: () => ({
+        x: 0,
+        y: 0,
+        width: 240,
+        height: Math.ceil(pixels / scaleFactor),
+      }),
+      getNativeWindowHandle: () => "bar",
+    };
+    const resize = (window, ...size) => {
+      assert.equal(window, "bar");
+      asked.push(size);
+      pixels = size[1];
+    };
+    const place = { x: 0, y: 7, width: 240, height: 42 };
+    bar.setBounds(place);
+    trim(bar, place, scaleFactor, resize);
+    assert.deepEqual(asked, sizes);
+    assert.equal(pixels, Math.ceil(42 * scaleFactor));
+    const open = { ...place, height: 130 };
+    bar.setBounds(open);
+    trim(bar, open, scaleFactor, resize);
+    assert.equal(asked.length, sizes.length);
+  }
+
+  const layout = new BarBounds();
+  const initial = layout.place(primary.workArea, null);
+  assert.deepEqual(layout.open(secondary.workArea, initial), {
+    x: -840,
+    y: 37,
+    ...compact,
+  });
+  const dragged = { ...layout.last, x: -700, y: 200 };
+  layout.place(secondary.workArea, dragged);
+  assert.equal(layout.open(primary.workArea, layout.last), null);
 });

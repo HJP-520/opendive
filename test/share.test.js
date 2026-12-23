@@ -191,3 +191,32 @@ test("every request gets exactly one answer, also when something fails", async (
   });
   assert.equal(calls, 1);
 });
+
+test("WorkScreen auto-follows active display until manually chosen and primarySource rejects malformed IDs", () => {
+  const main = { id: 5, bounds: { x: 0, y: 0, width: 1000, height: 700 } };
+  const side = { id: 8, bounds: { x: 1000, y: 0, width: 1000, height: 700 } };
+  const screen = {
+    getAllDisplays: () => [main, side],
+    getPrimaryDisplay: () => main,
+  };
+  const work = new WorkScreen(screen);
+  assert.equal(work.automatic, true);
+  assert.equal(work.follow(8), true);
+  assert.equal(work.display().id, 8);
+  assert.equal(work.follow(8), false);
+  work.choose(5);
+  assert.equal(work.automatic, false);
+  assert.equal(work.follow(8), false);
+  assert.equal(work.display().id, 5);
+
+  const malformed = [source("screen:0:0"), source("screen:0:1")];
+  assert.equal(
+    primarySource(malformed, 5, () => 0),
+    null,
+  );
+  const duplicate = [source("screen:0:0"), source("screen:0:0")];
+  assert.equal(
+    primarySource(duplicate, 5, () => 0),
+    null,
+  );
+});

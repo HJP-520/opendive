@@ -5,6 +5,9 @@ class WorkScreen {
   constructor(screen) {
     this.screen = screen;
   }
+  get automatic() {
+    return this.id == null;
+  }
   all() {
     return this.screen.getAllDisplays?.() ?? [];
   }
@@ -32,27 +35,46 @@ class WorkScreen {
   choose(id) {
     if (!this.options().some((d) => d.id === id)) throw Error(missing);
     this.id = this.all().length > 1 ? id : undefined;
+    this.followed = undefined;
     this.disconnected = false;
+  }
+  // Work on this display from now on, unless the person chose one. Returns
+  // whether that's another screen than before.
+  follow(id) {
+    if (!this.automatic || !this.unique(id) || id === this.display().id)
+      return false;
+    this.followed = id;
+    return true;
   }
   removed(id) {
     // Even if the OS reuses the ID, don't share a replacement unasked.
     if (this.id != null && this.id === id) this.disconnected = true;
+    if (this.followed === id) this.followed = undefined;
   }
   display() {
-    if (this.id == null) return this.screen.getPrimaryDisplay();
+    if (this.automatic)
+      return this.unique(this.followed) ?? this.screen.getPrimaryDisplay();
     const found = this.unique(this.id);
     if (!found || this.disconnected) throw Error(missing);
     return found;
   }
   source(sources, number) {
-    const { id } = this.display();
+    const display = this.display();
+    const { id } = display;
+    const displays = this.all();
     if (id !== this.screen.getPrimaryDisplay().id) {
       const matches = sources.filter((s) => s.display_id === String(id));
-      return matches.length === 1 ? matches[0] : null;
+      if (matches.length) return matches.length === 1 ? matches[0] : null;
     }
-    if (sources.length === 1 && !sources[0].display_id && this.all().length > 1)
+    if (
+      sources.length === 1 &&
+      !sources[0].display_id &&
+      (displays.length > 1 || id !== this.screen.getPrimaryDisplay().id)
+    )
       return null;
-    return primarySource(sources, id, number);
+    return primarySource(sources, id, () =>
+      number && sources.length === displays.length ? number(display) : null,
+    );
   }
 }
 
@@ -65,9 +87,17 @@ function primarySource(sources, id, number) {
   if (named.length) return only(named);
   if (sources.length <= 1) return sources[0]?.display_id ? null : only(sources);
   if (!number || sources.some((s) => s.display_id)) return null;
-  const main = number();
-  if (!Number.isSafeInteger(main)) return null;
-  return only(sources.filter((s) => s.id.startsWith(`screen:${main}:`)));
+  // Check the whole enumeration before selecting one. Filtering for an
+  // exact ID first could hide a second claim such as screen:0:1.
+  const screens = new Map();
+  for (const source of sources) {
+    const match = /^screen:(0|[1-9]\d*):0$/.exec(source.id);
+    if (!match) return null;
+    const index = Number(match[1]);
+    if (!Number.isSafeInteger(index) || screens.has(index)) return null;
+    screens.set(index, source);
+  }
+  return screens.get(number()) ?? null;
 }
 
 // Finding the screens can take a second. Speaking or asking for something else

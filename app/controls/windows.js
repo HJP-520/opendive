@@ -190,6 +190,7 @@ public sealed class ActiveWindow {
     using (var app = Process.GetProcessById(owner))
       window = Identity(root, owner + ":" + app.StartTime.Ticks + ":" + handle);
     cache.Add(AutomationElement.ControlTypeProperty);
+    cache.Add(AutomationElement.ClassNameProperty);
     cache.Add(AutomationElement.ProcessIdProperty);
     cache.Add(AutomationElement.IsPasswordProperty);
     cache.Add(AutomationElement.IsOffscreenProperty);
@@ -242,6 +243,17 @@ public sealed class ActiveWindow {
     return info.ProcessId > 0 && info.ProcessId != self && info.IsEnabled && !info.IsPassword && !info.IsOffscreen &&
       type != ControlType.Spinner &&
       type != ControlType.Window;
+  }
+
+  // UWP/WinUI apps (Calculator, Settings, etc.) host interactive controls inside
+  // a Windows.UI.Core.CoreWindow child under ApplicationFrameWindow. Traverse
+  // through it without exposing the host window itself as a clickable control.
+  bool CoreHost(AutomationElement element) {
+    var info = element.Cached;
+    return info.ProcessId > 0 && info.ProcessId != self && info.IsEnabled &&
+      !info.IsPassword && !info.IsOffscreen &&
+      info.ControlType == ControlType.Window &&
+      String.Equals(info.ClassName, "Windows.UI.Core.CoreWindow", StringComparison.Ordinal);
   }
 
   static string Role(ControlType type) {
@@ -344,8 +356,14 @@ public sealed class ActiveWindow {
     try {
       var child = walker.GetFirstChild(element, cache);
       while (child != null && count < 64) {
-        if (Allowed(child)) count++;
-        child = walker.GetNextSibling(child, cache);
+        try {
+          if (Allowed(child) || CoreHost(child)) count++;
+        } catch (ElementNotAvailableException) {}
+        try {
+          child = walker.GetNextSibling(child, cache);
+        } catch (ElementNotAvailableException) {
+          break;
+        }
       }
     } catch {}
     return new ControlInfo {
@@ -357,17 +375,31 @@ public sealed class ActiveWindow {
 
   AutomationElement FindById(AutomationElement parent, string rootId, ref int budget, Stopwatch sw) {
     if (parent == null || budget <= 0 || sw.ElapsedMilliseconds >= 400) return null;
-    var node = walker.GetFirstChild(parent, cache);
+    AutomationElement node;
+    try {
+      node = walker.GetFirstChild(parent, cache);
+    } catch (ElementNotAvailableException) {
+      return null;
+    }
     while (node != null && budget > 0 && sw.ElapsedMilliseconds < 400) {
       budget--;
-      if (Allowed(node)) {
-        try {
-          if (Identity(node, node.Cached.ProcessId.ToString()) == rootId) return node;
-        } catch {}
-        var nested = FindById(node, rootId, ref budget, sw);
-        if (nested != null) return nested;
+      try {
+        if (Allowed(node)) {
+          try {
+            if (Identity(node, node.Cached.ProcessId.ToString()) == rootId) return node;
+          } catch {}
+          var nested = FindById(node, rootId, ref budget, sw);
+          if (nested != null) return nested;
+        } else if (CoreHost(node)) {
+          var nested = FindById(node, rootId, ref budget, sw);
+          if (nested != null) return nested;
+        }
+      } catch (ElementNotAvailableException) {}
+      try {
+        node = walker.GetNextSibling(node, cache);
+      } catch (ElementNotAvailableException) {
+        break;
       }
-      node = walker.GetNextSibling(node, cache);
     }
     return null;
   }
@@ -392,33 +424,59 @@ public sealed class ActiveWindow {
 
   void VisitSkeleton(AutomationElement parent, int depth) {
     if (Done(false, 64) || depth >= 8) return;
-    var node = walker.GetFirstChild(parent, cache);
+    AutomationElement node;
+    try {
+      node = walker.GetFirstChild(parent, cache);
+    } catch (ElementNotAvailableException) {
+      return;
+    }
     if (depth >= 8 && node != null) { truncated = true; return; }
     while (node != null && !Done(false, 64)) {
       remaining--;
-      if (Allowed(node)) {
-        var row = ReadContainer(node) ?? Read(node);
-        if (row != null) controls.Add(row);
-        VisitSkeleton(node, depth + 1);
-      }
+      try {
+        if (Allowed(node)) {
+          var row = ReadContainer(node) ?? Read(node);
+          if (row != null) controls.Add(row);
+          VisitSkeleton(node, depth + 1);
+        } else if (CoreHost(node)) {
+          VisitSkeleton(node, depth + 1);
+        }
+      } catch (ElementNotAvailableException) {}
       if (Done(false, 64)) return;
-      node = walker.GetNextSibling(node, cache);
+      try {
+        node = walker.GetNextSibling(node, cache);
+      } catch (ElementNotAvailableException) {
+        break;
+      }
     }
   }
 
   void Visit(AutomationElement parent, int depth, bool named) {
     if (Done(named) || (!named && depth >= 32)) return;
-    var node = walker.GetFirstChild(parent, cache);
+    AutomationElement node;
+    try {
+      node = walker.GetFirstChild(parent, cache);
+    } catch (ElementNotAvailableException) {
+      return;
+    }
     if (depth >= 32 && node != null) { truncated = true; return; }
     while (node != null && !Done(named)) {
       remaining--;
-      if (Allowed(node)) {
-        var row = Read(node);
-        if (row != null) controls.Add(row);
-        Visit(node, depth + 1, named);
-      }
+      try {
+        if (Allowed(node)) {
+          var row = Read(node);
+          if (row != null) controls.Add(row);
+          Visit(node, depth + 1, named);
+        } else if (CoreHost(node)) {
+          Visit(node, depth + 1, named);
+        }
+      } catch (ElementNotAvailableException) {}
       if (Done(named)) return;
-      node = walker.GetNextSibling(node, cache);
+      try {
+        node = walker.GetNextSibling(node, cache);
+      } catch (ElementNotAvailableException) {
+        break;
+      }
     }
   }
 
@@ -442,11 +500,11 @@ public sealed class ActiveWindow {
   public void Probe(int x, int y) { Probe(x, y, false); }
   public void Probe(int x, int y, bool headless) {
     var hit = Hit(x, y);
-    if (hit == null) return;
+    if (hit == null || !Allowed(hit)) return;
     var node = hit;
     var ancestor = node;
     for (int depth = 0; depth < 32 && ancestor != null; depth++) {
-      if (!Allowed(ancestor)) return;
+      if (!Allowed(ancestor) && !CoreHost(ancestor)) return;
       ancestor = walker.GetParent(ancestor, cache);
       if (ancestor != null && Automation.Compare(ancestor, root)) {
         var row = Read(node);

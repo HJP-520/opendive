@@ -213,6 +213,32 @@ function windows() {
   const device = lib.func(
     "int EnumDisplayDevicesW(const void *, uint32_t, void *, uint32_t)",
   );
+  const place = lib.func(
+    "int SetWindowPos(void *, void *, int, int, int, int, uint32_t)",
+  );
+  const outer = lib.func("int GetWindowRect(void *, void *)");
+  let attribute = null;
+  try {
+    attribute = ffi
+      .load("dwmapi.dll")
+      .func("int DwmGetWindowAttribute(void *, uint32_t, void *, uint32_t)");
+  } catch {}
+  const rectangle = (buffer, at = 0) => {
+    const [left, top, right, bottom] = [0, 4, 8, 12].map((n) =>
+      buffer.readInt32LE(at + n),
+    );
+    return { x: left, y: top, width: right - left, height: bottom - top };
+  };
+  function readMonitorInfo({ x, y, width, height }, extended = false) {
+    const rect = Buffer.alloc(16);
+    [x, y, x + width, y + height].forEach((n, i) =>
+      rect.writeInt32LE(n, 4 * i),
+    );
+    const handle = monitorFrom(rect, 0);
+    const data = Buffer.alloc(extended ? 104 : 40);
+    data.writeUInt32LE(data.length);
+    if (handle && monitorInfo(handle, data)) return data;
+  }
   let cachedElevated;
   function isElevated() {
     if (cachedElevated !== undefined) return cachedElevated;
@@ -367,6 +393,61 @@ function windows() {
       }
       return main.length === 1 ? main[0] : null;
     },
+    // Without DirectX, WebRTC identifies captures by their Windows
+    // enumeration index. Match the selected monitor by its native name and
+    // recheck the physical rectangle before accepting that index.
+    screenNumber(bounds) {
+      const data = readMonitorInfo(bounds, true);
+      if (!data) return null;
+      const { x, y, width, height } = bounds;
+      if (
+        [x, y, x + width, y + height].some(
+          (n, i) => data.readInt32LE(4 + 4 * i) !== n,
+        )
+      )
+        return null;
+      const nameAt = (buf, at) =>
+        buf.toString("utf16le", at, at + 64).split("\0")[0];
+      const name = nameAt(data, 40);
+      if (!name) return null;
+      let found = null;
+      for (let i = 0; i < 64; i++) {
+        const output = Buffer.alloc(840);
+        output.writeUInt32LE(output.length);
+        if (!device(null, i, output, 0)) return found;
+        if (!(output.readUInt32LE(324) & 1) || nameAt(output, 4) !== name)
+          continue;
+        if (found !== null) return null;
+        found = i;
+      }
+      return null;
+    },
+    // Where a window is, in physical pixels. Null for taskbar and desktop.
+    frameOf(window) {
+      if (
+        !window ||
+        /^(?:Progman|WorkerW|Shell_(?:Secondary)?TrayWnd)$/.test(
+          className(window),
+        )
+      )
+        return null;
+      const readers = [
+        ...(attribute ? [(rect) => attribute(window, 9, rect, 16)] : []),
+        (rect) => !outer(window, rect),
+      ];
+      for (const read of readers) {
+        const rect = Buffer.alloc(16);
+        if (read(rect)) continue;
+        const frame = rectangle(rect);
+        if (frame.width > 0 && frame.height > 0) return frame;
+      }
+      return null;
+    },
+    // Exactly this many pixels. Without SWP_NOSENDCHANGING (0x400), Windows
+    // applies its smallest size. It moves (2), raises (4) and activates (16)
+    // nothing.
+    resize: (handle, width, height) =>
+      place(ffi.decode(handle, "void *"), null, 0, 0, width, height, 0x416),
     waitForApprovalRelease: (options) => waitForApprovalRelease(held, options),
     waitForEnterRelease: (options) => waitForEnterRelease(held, options),
     move: (p) => {

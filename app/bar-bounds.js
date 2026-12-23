@@ -5,8 +5,20 @@ const compact = { width: 240, height: 42 };
 // display edge may have to shift, but closing it should undo that shift.
 // Dragging either size establishes a new anchor on the current display.
 class BarBounds {
+  constructor(now = () => performance.now()) {
+    this.now = now;
+    this.since = -Infinity;
+  }
+
+  // For a moment after the bar appears, X11 can report the corner of the screen.
+  // Nobody can have dragged it there yet. Fit it first, in case they did before.
+  appeared() {
+    this.since = this.now();
+  }
+
   // At fractional scale Electron can report a larger size than we set.
-  fit(screen, current, size = this.last ?? current) {
+  fit(screen, reported, size = this.last ?? reported) {
+    const current = this.now() - this.since < 500 ? this.last : reported;
     const { bounds, workArea } = screen.getDisplayMatching(current);
     // Electron can return a display even when the bar's screen is gone.
     if (
@@ -17,6 +29,15 @@ class BarBounds {
     )
       return this.place(screen.getPrimaryDisplay().workArea, null, size);
     return this.place(workArea, current, size);
+  }
+
+  // Where to open the bar on the display in use. Null keeps it where it is,
+  // because the person put it there.
+  open(workArea, current) {
+    const { last } = this;
+    if (this.dragged || !last || current.x !== last.x || current.y !== last.y)
+      return null;
+    return this.place(workArea, null, last);
   }
 
   // Where the bar hangs, for a sheet that should line up with it.
@@ -32,9 +53,11 @@ class BarBounds {
     if (!current) {
       this.center = area.x + area.width / 2;
       this.top = area.y + 7;
+      this.dragged = false;
     } else if (current.x !== this.last?.x || current.y !== this.last?.y) {
       this.center = current.x + (this.last?.width ?? current.width) / 2;
       this.top = current.y;
+      this.dragged = true;
     }
     const x = Math.max(
       area.x,
@@ -51,9 +74,81 @@ class BarBounds {
     return this.last;
   }
 }
+// Windows makes no window lower than a title bar on the main display, also on a
+// display with a smaller scale. The bar would get a strip below it there that
+// nobody sees and that still takes clicks. Electron rounds up by one.
+function trim(bar, { width, height }, scaleFactor, resize) {
+  if (!resize || bar.getBounds().height <= height + 1) return;
+  resize(
+    bar.getNativeWindowHandle(),
+    Math.ceil(width * scaleFactor),
+    Math.ceil(height * scaleFactor),
+  );
+}
 // The Dock or the taskbar took or gave back some room, for example for the icon
 // of an app that just opened. Nothing on the display moved, so clicks still
 // land where they should.
 const onlyRoom = (metrics) =>
-  !!metrics?.length && metrics.every((metric) => metric === "workArea");
-module.exports = { compact, BarBounds, onlyRoom };
+  Array.isArray(metrics) &&
+  metrics.length > 0 &&
+  metrics.every((metric) => metric === "workArea");
+
+function geometry({ bounds, scaleFactor, rotation }) {
+  const { x, y, width, height } = bounds;
+  if (
+    ![x, y, width, height, scaleFactor, rotation].every(Number.isFinite) ||
+    width <= 0 ||
+    height <= 0 ||
+    scaleFactor <= 0
+  )
+    return null;
+  return [x, y, width, height, scaleFactor, rotation].join(",");
+}
+
+function layout(screen) {
+  try {
+    const primary = screen.getPrimaryDisplay();
+    const displays = new Map();
+    for (const display of screen.getAllDisplays()) {
+      const { id } = display;
+      const frame = geometry(display);
+      if (
+        !frame ||
+        !Number.isSafeInteger(id) ||
+        id === -1 ||
+        id === -10 ||
+        displays.has(id)
+      )
+        return null;
+      displays.set(id, frame);
+    }
+    if (displays.get(primary.id) !== geometry(primary)) return null;
+    return { primary: primary.id, displays };
+  } catch {
+    return null;
+  }
+}
+
+function watchDisplays(screen, mac) {
+  let previous = mac && layout(screen);
+  return (display, metrics) => {
+    if (!mac) return onlyRoom(metrics);
+    const before = previous;
+    const after = (previous = layout(screen));
+    if (
+      !Array.isArray(metrics) ||
+      (metrics.length && !onlyRoom(metrics)) ||
+      !before ||
+      !after ||
+      before.primary !== after.primary ||
+      before.displays.size !== after.displays.size ||
+      !display?.bounds ||
+      after.displays.get(display.id) !== geometry(display)
+    )
+      return false;
+    for (const [id, frame] of before.displays)
+      if (after.displays.get(id) !== frame) return false;
+    return true;
+  };
+}
+module.exports = { compact, BarBounds, trim, onlyRoom, watchDisplays };

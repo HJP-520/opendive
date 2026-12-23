@@ -1031,3 +1031,169 @@ test("Guard marks sent click without visible change as unverified outcome withou
   assert.equal(guard.lastOutcome.reason, "no_visible_change");
   assert.equal(guard.lastOutcome.verification.visibleChange, false);
 });
+
+test("Guard lookAgain retries redrawn frames at most twice and refuses after approval", async () => {
+  let frame = "f1";
+  let focusCalls = 0;
+  const guard = new Guard({
+    bounds: () => bounds,
+    access: new Access(
+      {
+        snapshot: async () => view(button),
+        focus: async () => ({
+          window: "w1",
+          frame: { x: 0, y: 0, width: 1000, height: 1000 },
+          field: { id: "f1", x: 10, y: 10, width: 200, height: 40 },
+        }),
+      },
+      120,
+    ),
+    read: async () => frame,
+    patchMatches: (a, b) => a === b,
+    approve: async () => true,
+    clicks: () => 0,
+    strokes: () => 0,
+    delay: noop,
+  });
+  guard.saw("f1");
+  await guard.observe("f1");
+  focusCalls++;
+  frame = "f2";
+  const err = Object.assign(Error("Paused · The target changed. Ask again."), {
+    redrawn: {
+      step: { action: "click", x: 100, y: 100 },
+      area: null,
+      lively: false,
+    },
+  });
+  const first = await guard.lookAgain(err, []);
+  assert.match(first, /screen changed before the next step/i);
+  assert.equal(guard.looks, 1);
+  assert.equal(guard.skipped, true);
+  assert.equal(guard.unfinished, true);
+
+  guard.saw("f2");
+  await guard.observe("f2");
+  const second = await guard.lookAgain(err, []);
+  assert.match(second, /screen changed before the next step/i);
+  assert.equal(guard.looks, 2);
+
+  // Third consecutive retry is refused.
+  guard.saw("f2");
+  await guard.observe("f2");
+  assert.equal(await guard.lookAgain(err, []), null);
+
+  // After user approval, lookAgain refuses as well.
+  guard.reset();
+  guard.saw("f1");
+  await guard.observe("f1");
+  guard.answered = true;
+  assert.equal(await guard.lookAgain(err, []), null);
+  assert.equal(focusCalls, 1);
+});
+
+test("Guard late() clears unverifiedClick when a delayed frame arrives and respects Stop", async () => {
+  let frames = ["same", "same", "changed"];
+  let clock = 0;
+  const guard = new Guard({
+    bounds: () => bounds,
+    access: new Access({ snapshot: async () => view(button) }, 120),
+    read: async () => frames.shift() ?? "changed",
+    patchMatches: (a, b) => a === b,
+    approve: async () => true,
+    delay: async (ms) => {
+      clock += ms;
+    },
+    now: () => clock,
+  });
+  await guard.observe("same");
+  guard.unverifiedClick = true;
+  guard.unverified = false;
+  assert.equal(guard.uncertain, true);
+  await guard.late();
+  assert.equal(guard.unverifiedClick, false);
+  assert.equal(guard.uncertain, false);
+
+  // Abort cancels late() immediately without clearing unverifiedClick.
+  frames = ["same", "same", "changed"];
+  await guard.observe("same");
+  guard.unverifiedClick = true;
+  guard.unverified = false;
+  guard.controller.abort();
+  await guard.late();
+  assert.equal(guard.unverifiedClick, true);
+});
+
+test("Guard expands tiny cursor-only field area to window frame and allows lively steady clicks", async () => {
+  const checkedAreas = [];
+  const guard = new Guard({
+    bounds: () => bounds,
+    access: new Access(
+      {
+        snapshot: async () => view(button),
+        focus: async () => ({
+          window: "w1",
+          frame: { x: 0, y: 0, width: 1000, height: 1000 },
+          field: { id: "caret", x: 100, y: 100, width: 2, height: 4 },
+        }),
+      },
+      120,
+    ),
+    read: async () => "after",
+    patchMatches: (a, b) => a === b,
+    leftText: (_a, _b, area) => {
+      checkedAreas.push(area);
+      return true;
+    },
+    approve: async () => true,
+    clicks: () => 0,
+    strokes: () => 0,
+    delay: noop,
+  });
+  guard.saw("before");
+  await guard.observe("before");
+  guard.aimed = {
+    window: "w1",
+    frame: { x: 0, y: 0, w: 1000, h: 1000 },
+    field: { id: "caret", x: 100, y: 100, w: 2, h: 4 },
+  };
+  await guard.after({ action: "type", text: "abc" }, null, { settle: false });
+  assert.equal(checkedAreas[0].w, 1000);
+  assert.equal(checkedAreas[0].h, 1000);
+
+  // Lively page: steady spot lets click pass without redrawn pause.
+  const livelyGuard = new Guard({
+    bounds: () => bounds,
+    access: new Access(
+      {
+        snapshot: async () => view(button),
+        matches: async () => true,
+      },
+      120,
+    ),
+    read: async () => "moving",
+    patchMatches: () => false,
+    movement: () => () => ({
+      itself: false,
+      spot: () => true,
+      rest: () => true,
+    }),
+    approve: async () => true,
+    reviewMode: () => "never",
+    clicks: () => 0,
+    strokes: () => 0,
+    delay: noop,
+  });
+  await livelyGuard.observe("before");
+  const before = {
+    frame: "before",
+    target: { window: "w1", control: button },
+    place: {
+      check: noop,
+      box: { x: 10, y: 10, w: 50, h: 30 },
+      ordinary: true,
+      background: false,
+    },
+  };
+  await livelyGuard.recheck(before, click);
+});

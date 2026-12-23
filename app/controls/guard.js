@@ -92,6 +92,21 @@ const asClick = ({ x, y }) => ({ action: "click", x, y });
 const stale = () => {
   throw Error("Paused · The target changed. Ask again.");
 };
+// The same window or control, but its picture changed before anything was sent.
+// `area` is what had to look the same for keys, and `lively` means that the place
+// never stands still. See lookAgain.
+const redrawn = (step, area = null, lively = false) => {
+  const error = Error("Paused · The target changed. Ask again.");
+  throw Object.assign(error, { redrawn: { step, area, lively } });
+};
+const clickFirst = (step) =>
+  step.action === "press"
+    ? "Which window has the keyboard is not known now, even if one looks active. Use a visible button instead of the keys, or click the box they are for first, in the same call."
+    : "Which box has the keyboard is not known now, even if one looks selected. Click the box where the text belongs first, in the same call as the text.";
+const kindOf = ({ action, text }) =>
+  action === "press" ? "press " + String(text).trim().toLowerCase() : action;
+const sameWindow = (a, b) => !!a?.window && a.window === b?.window;
+const tiny = (area) => !!area && (area.w < 10 || area.h < 6);
 
 // An answer this late may be about a control that wasn't chosen yet when the
 // picture was taken.
@@ -133,13 +148,12 @@ function keyArea(seen, now, touched = false) {
     // keys. That says too little, so its window counts. So it does after the
     // person did something: the same box can now belong to another chat.
     // An editor can name only the spot at its cursor, which says too little too.
-    const tiny = !!area && (area.w < 10 || area.h < 6);
     if (
       !touched &&
-      !tiny &&
+      !tiny(area) &&
       (!area || area.w * area.h <= (frame.w * frame.h) / 2)
     )
-      return area;
+      return { ...area, field: true };
   }
   if (!seen.frame || !now.frame) return null;
   return still(seen.frame, now.frame) && overlap(seen.frame, everything);
@@ -163,6 +177,9 @@ class Guard {
     read,
     approve,
     patchMatches,
+    leftText = (old, now, area) =>
+      !patchMatches(old, now, { action: "type" }, area),
+    movement = null,
     scrollChanged = null,
     showLabel,
     delay = wait,
@@ -171,6 +188,7 @@ class Guard {
     clicks = () => null,
     strokes = () => null,
     inFront = () => null,
+    untouched = () => false,
     now = () => performance.now(),
   }) {
     Object.assign(this, {
@@ -179,6 +197,8 @@ class Guard {
       read,
       approve,
       patchMatches,
+      leftText,
+      movement,
       scrollChanged,
       showLabel,
       delay,
@@ -187,6 +207,7 @@ class Guard {
       clicks,
       strokes,
       inFront,
+      untouched,
       now,
     });
     this.reset();
@@ -214,11 +235,14 @@ class Guard {
     this.blocked = false;
     this.reason = null;
     this.lastOutcome = null;
-    this.hovered = this.aimed = this.newest = null;
+    this.hovered = this.aimed = this.newest = this.newestAt = null;
     this.sights = new Map();
     this.unverified = false;
     this.unverifiedClick = false;
     this.lost = this.unseen = this.strayed = false;
+    this.skipped = this.unplaced = this.answered = this.unfinished = false;
+    this.looks = 0;
+    this.held = null;
     // Words typed for one request must never appear in a question about another.
     this.typed = null;
     this.typedBefore = false;
@@ -320,7 +344,10 @@ class Guard {
   // `hands` is how often the person had clicked and pressed a key just before.
   saw(frame, hands) {
     const { sights } = this;
-    if (frame) this.newest = frame;
+    if (frame) {
+      this.newest = frame;
+      this.newestAt = hands?.at ?? this.now();
+    }
     if (!frame || !this.access.focus || sights.has(frame)) return;
     const focus = this.focusedIn(hands).then((at) => {
       if (!at && sights.get(frame) === focus) sights.delete(frame);
@@ -421,7 +448,7 @@ class Guard {
     this.hovered = null;
     // The AI sees what became of its last steps, so it can tell how it went.
     if (frame === this.newest) {
-      this.strayed = false;
+      this.strayed = this.skipped = false;
       // It still has to hear about a step that changed nothing.
       if (this.lost) {
         this.lost = false;
@@ -435,7 +462,7 @@ class Guard {
       map: lazyProbe ? null : this.map({ named }),
       focus: this.sights.get(frame) ?? null,
       fresh: true,
-      at: this.now(),
+      at: frame === this.newest ? (this.newestAt ?? this.now()) : this.now(),
     });
     this.capture = { observation: current, used: false };
     if (!share) return "";
@@ -451,7 +478,7 @@ class Guard {
       signal.throwIfAborted();
       if (this.capture !== capture) stale();
     };
-    return async (steps, region) => {
+    const run = async (steps, region) => {
       check();
       if (capture.used || capture.observation !== this.observation) stale();
       capture.used = true;
@@ -467,6 +494,35 @@ class Guard {
       }
       return dispatch(steps, check, region);
     };
+    run.unsent = () => !!capture.unsent;
+    return run;
+  }
+  // Whether the last click landed without anything to show for it yet.
+  get uncertain() {
+    return this.unverifiedClick && !this.unverified;
+  }
+  // Some apps take longer to react than the AI is given to look. Give them one
+  // more second before saying that nobody can tell. This sends nothing.
+  async late() {
+    const { observation, signal } = this;
+    const until = this.now() + 1000;
+    while (this.uncertain && observation) {
+      const frame = await this.read();
+      if (signal.aborted || observation !== this.observation) return;
+      if (
+        frame &&
+        frame !== observation.frame &&
+        !this.patchMatches(
+          observation.frame,
+          frame,
+          { action: "wait" },
+          { strict: true },
+        )
+      )
+        this.unverifiedClick = false;
+      else if (this.now() >= until) return;
+      else await this.delay(200);
+    }
   }
   takeFrame() {
     const cached = this.cached;
@@ -485,9 +541,8 @@ class Guard {
     this.aimed = null;
     signal.throwIfAborted();
     if (
-      this.unverified &&
-      !observation?.fresh &&
-      !observation?.map &&
+      (this.skipped ||
+        (this.unverified && !observation?.fresh && !observation?.map)) &&
       mutates(step)
     )
       throw Error("Paused · Waiting for a new screen.");
@@ -495,6 +550,10 @@ class Guard {
     // where the keys would go now.
     if (this.strayed && keys(step))
       throw Error("Paused · Waiting for a new screen.");
+    this.answered = false;
+    // The click that should have chosen where they go wasn't sent, or nobody
+    // knows who has the keyboard and the screen changed.
+    if (this.unplaced && keys(step) && needsReview(step)) redrawn(step);
     const click = step.action.includes("click");
     let item = null;
     if (click && step.x != null && observation) {
@@ -588,6 +647,7 @@ class Guard {
       const answer = await this.approve(proposal);
       if (!answer) throw Error("Action cancelled");
       allowed = answer;
+      this.answered = true;
       signal.throwIfAborted();
       await this.delay(85);
       signal.throwIfAborted();
@@ -603,6 +663,12 @@ class Guard {
       frameAt: observedAt,
       reviewed,
       target: item?.target,
+      place: {
+        check,
+        box: item && { x: item.left, y: item.top, w: item.w, h: item.h },
+        ordinary: kind === null,
+        background: false,
+      },
     };
     if (!allowed && item && step.action === "click")
       before.watch = this.watchClick(check);
@@ -637,13 +703,18 @@ class Guard {
           if (area === false) stale();
           this.aimed = at;
         }
-        if (this.patchMatches(frame, now, step, area)) break;
+        const same =
+          this.patchMatches(frame, now, step, area) ||
+          (await this.lively(before, step, now, area));
+        if (same) break;
+        if (same === null) looks = 1;
         if (!--looks) {
-          if (before.watch) {
-            await this.waitForPaint(before, step);
-            break;
-          }
-          stale();
+          if (await this.painted(before, step)) break;
+          if (!(await this.watchPlace(before, step, area)))
+            redrawn(step, area, !!before.place?.movement);
+          // Something can pass right over the place, such as snow, so look a few times.
+          looks = 4;
+          continue;
         }
         await this.delay(100);
         signal.throwIfAborted();
@@ -741,18 +812,119 @@ class Guard {
   // An icon can briefly redraw while a typed or spoken request is pending.
   // Take at most one extra look across both pre-click checks. Never change the
   // reference picture or accept a late answer about the original control.
-  async waitForPaint(before, step) {
+  async painted(before, step) {
     const { watch, target, frame } = before;
-    if (!watch || before.verify) stale();
+    if (!watch || before.verify) return false;
     before.verify = watch;
     await watch();
     await this.delay(100);
     await watch();
-    if ((await this.access.run("matches", target)) !== true) stale();
+    if ((await this.access.run("matches", target)) !== true) return false;
     await watch();
     const now = await this.read();
     await watch();
-    if (!this.patchMatches(frame, now, step)) stale();
+    return this.patchMatches(frame, now, step);
+  }
+  async watchPlace(before, step, area) {
+    const { place } = before;
+    if (!this.movement || !place || place.movement !== undefined) return false;
+    place.movement = null;
+    if (keys(step) && !area?.field) return false;
+    const { signal } = this;
+    const compare = this.movement(step, area, keys(step) ? area : place.box);
+    let found;
+    for (let i = 0; found === undefined; i++) {
+      if (i) await this.delay(100);
+      signal.throwIfAborted();
+      await (before.verify ?? place.check)();
+      const frame = await this.read();
+      signal.throwIfAborted();
+      found = compare(frame);
+    }
+    place.movement = found;
+    return !!place.movement;
+  }
+  async lively(before, step, now, area) {
+    const { frame, target, place } = before;
+    const { movement, ordinary, background } = place ?? {};
+    if (!movement || (keys(step) && !area?.field)) return false;
+    if (!ordinary && !movement.rest(frame, now)) return false;
+    const known = keys(step) || (target && step.action === "click");
+    if (
+      !movement.spot(frame, now) &&
+      !(movement.itself && ordinary && known && !background)
+    )
+      return false;
+    if (!target) return true;
+    const same = await this.access.run("matches", target);
+    this.signal.throwIfAborted();
+    return same === true || null;
+  }
+  // Something else was drawn while the AI was thinking. The step wasn't sent,
+  // so let the AI decide again from a new picture, at most twice in a row.
+  async lookAgain(error, ran = []) {
+    const { signal, capture, observation } = this;
+    const { step, area, lively } = error?.redrawn ?? {};
+    if (
+      !step ||
+      !observation ||
+      this.looks >= 2 ||
+      this.answered ||
+      capture?.goal ||
+      this.scope?.active
+    )
+      return null;
+    signal.throwIfAborted();
+    const seen = await observation.focus;
+    const until = this.now() + 1200;
+    let calm = lively || (this.unplaced && keys(step));
+    let frame = !calm && (await this.read());
+    for (let i = 0; !calm; i++) {
+      if (i > 10 || this.now() >= until) return null;
+      await this.delay(100);
+      signal.throwIfAborted();
+      const last = frame;
+      frame = await this.read();
+      signal.throwIfAborted();
+      if (!(await this.stayed(step, seen, observation.at))) return null;
+      calm = this.patchMatches(last, frame, step, area);
+    }
+    if (!(await this.stayed(step, seen, observation.at))) return null;
+    signal.throwIfAborted();
+    this.looks++;
+    if (keys(step)) this.held = kindOf(step);
+    this.skipped = this.unfinished = true;
+    this.unplaced ||= step.action.includes("click") || (keys(step) && !area);
+    if (keys(step) && this.unplaced) {
+      const unnamed = (attempt) => !!attempt && typeof attempt === "object";
+      if (unnamed(this.retry)) this.retry = null;
+      this.stalled = this.stalled.filter(({ attempt }) => !unnamed(attempt));
+    }
+    this.newest = this.cached = null;
+    if (capture)
+      capture.unsent = ran.every(
+        (s) => !mutates(s) || (this.unplaced && s.action.includes("click")),
+      );
+    const count = ran.length;
+    return [
+      count && `Only the first ${count > 1 ? count + " steps" : "step"} ran.`,
+      "The screen changed before the next step, so it was not sent. Remaining actions were skipped. Inspect the new image and decide again.",
+      this.unplaced && clickFirst(step),
+      count &&
+        `${this.unplaced ? "Apart from that click, do" : "Do"} not repeat a step that ran.`,
+    ]
+      .filter(Boolean)
+      .join(" ");
+  }
+  async stayed(step, seen, since) {
+    const now = await this.focused();
+    if (!seen || !now) return this.untouched(since ?? -Infinity);
+    if (!sameWindow(seen, now)) return false;
+    if (!keys(step)) return true;
+    if (keyArea(seen, now) === false) return false;
+    if ([seen, now].some((at) => at.clicks == null || at.strokes == null))
+      return this.untouched(since ?? -Infinity);
+    return seen.clicks === now.clicks && seen.strokes === now.strokes;
   }
   // Typing takes a while, and by clicking the person can choose another box, or
   // another chat in the same one. Call this before each part of the text. A page
@@ -791,9 +963,25 @@ class Guard {
       return;
     const now = await this.read();
     signal.throwIfAborted();
-    if (!this.patchMatches(frame, now, step)) {
-      if (same !== true) stale();
-      await this.waitForPaint(before, step);
+    if (
+      !this.patchMatches(frame, now, step) &&
+      !(await this.lively(before, step, now))
+    ) {
+      if (same === "late") stale();
+      if (!(await this.painted(before, step))) {
+        await this.watchPlace(before, step);
+        let fine = false;
+        for (let i = 0; i < 4 && before.place?.movement; i++) {
+          if (i) await this.delay(100);
+          signal.throwIfAborted();
+          await (before.verify ?? before.place.check)();
+          const again = await this.read();
+          signal.throwIfAborted();
+          fine = await this.lively(before, step, again);
+          if (fine !== false) break;
+        }
+        if (!fine) redrawn(step, null, !!before.place?.movement);
+      }
     }
     if (before.focus) {
       const current = await this.focused();
@@ -846,6 +1034,9 @@ class Guard {
   ) {
     if (!mutates(step)) return "";
     this.newest = null;
+    this.unfinished = false;
+    if (step.action.includes("click") || step.action === "open")
+      this.unplaced = false;
     // Any other input can send the words or open another conversation.
     if (!["type", "scroll"].includes(step.action)) this.typed = null;
     const { signal, observation } = this;
@@ -870,16 +1061,19 @@ class Guard {
       Boolean(step.dy) &&
       this.scrollChanged &&
       hand?.scroll;
-    const field =
-      step.action === "type" &&
-      this.aimed?.field &&
-      overlap(this.aimed.field, this.aimed.frame || everything);
+    let field = step.action === "type" && this.aimed?.field;
+    if (field) {
+      const f = this.aimed.frame || everything;
+      field = overlap(field, f);
+      // An editor or terminal may expose only the caret spot; inspect the window.
+      if (tiny(field)) field = overlap(f, everything);
+    }
     const unchanged = (frame) =>
       frame === earlier ||
       (local && this.patchMatches(earlier, frame, step, { strict: true })) ||
       (scrolling &&
         !this.scrollChanged(earlier, frame, { ...scrolling, dy: step.dy })) ||
-      (field && this.patchMatches(earlier, frame, step, field));
+      (field && !this.leftText(earlier, frame, field, step.text));
     let frame = await next();
     let same = unchanged(frame);
     if (same) {
@@ -909,7 +1103,8 @@ class Guard {
       step.action === "click" &&
       target?.control?.role === "tab" &&
       target.control.state === false;
-    const turned = () => !this.patchMatches(earlier, frame, { action: "wait" });
+    const turned = () =>
+      !this.patchMatches(earlier, frame, { action: "wait" }, { strict: true });
     let at = null,
       waiting = false;
     if (
@@ -1013,6 +1208,11 @@ class Guard {
     const did = (what) =>
       hand?.[what] != null && this[what]() - hand[what] > (hand.own[what] ?? 0);
     this.strayed = again || did("clicks") || did("strokes");
+    // A page that goes on to another box by itself took the text, as for each
+    // digit of a code.
+    const box = at?.field?.id;
+    if (field && box && !this.strayed && sameWindow(this.aimed, at))
+      same &&= frame === earlier || box === this.aimed.field.id;
     const clicked = this.strayed && !!hand?.keys;
     const lost =
       !!more &&
@@ -1020,20 +1220,41 @@ class Guard {
         waiting ||
         (step.action === "type" && elsewhereNow(this.aimed, at)));
     this.lost = lost;
+    this.unfinished = lost && clicked;
+    const from =
+      this.unfinished && local && arrived && (await observation.focus);
+    signal.throwIfAborted();
+    const pressed =
+      step.action === "click" &&
+      !did("clicks") &&
+      !!from &&
+      !!at &&
+      sameWindow(from, at);
+    if (pressed) this.unplaced = !at.field;
+    const anew = pressed && !target && this.looks < 2;
+    if (anew) {
+      this.looks++;
+      this.held = kindOf(hand.keys);
+      if (this.capture) this.capture.unsent = true;
+    }
     this.unseen = (same && !sent) || unconfirmed;
     this.unverified = this.unseen || lost;
-    this.unverifiedClick = this.unverified && local;
-    this.retry = same || unconfirmed ? this.attempt : null;
+    this.unverifiedClick =
+      (this.unverified && local) ||
+      (sent && !more && (frame === earlier || !turned()));
+    this.retry = (same && !anew) || unconfirmed ? this.attempt : null;
     this.retryPoint = unconfirmed ? signature(step) : null;
     if (this.unverified || this.unverifiedClick) {
       this.reason = imeComposing
         ? "ime"
         : unconfirmed
           ? "state"
-          : local
-            ? "click"
-            : step.action;
-      if (this.attempt && this.stalled.length < 3) {
+          : !this.unverified && sent
+            ? "no_visible_change"
+            : local
+              ? "click"
+              : step.action;
+      if (this.attempt && !anew && this.stalled.length < 3) {
         // Store no extra typed text. A failed typing action is enough to
         // require the person to check the field before any more typing.
         this.stalled.push({
@@ -1046,6 +1267,10 @@ class Guard {
     } else {
       this.reason = null;
       this.stalled = [];
+      if (!this.held || this.held === kindOf(step)) {
+        this.looks = 0;
+        this.held = null;
+      }
     }
     const focusChanged = Boolean(
       lost ||
@@ -1078,7 +1303,11 @@ class Guard {
     this.sights.clear();
     if (at) this.sights.set(frame, Promise.resolve(at));
     if (lost && (clicked || !same))
-      return elsewhere + " Remaining actions were skipped.";
+      return (
+        elsewhere +
+        " Remaining actions were skipped." +
+        (pressed && this.unplaced ? " " + clickFirst(hand.keys) : "")
+      );
     if (unconfirmed)
       return (
         "The app did not confirm the expected change. Do not repeat the click or assume it worked." +

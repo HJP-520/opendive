@@ -96,7 +96,13 @@ const { Presence } = require("./presence");
 const { normalizeBaseUrl } = require("./gateway-url");
 const { Updates } = require("./updates");
 const { permissions, requestMicrophone, OldAccess } = require("./permissions");
-const { compact, BarBounds, onlyRoom } = require("./bar-bounds");
+const {
+  compact,
+  BarBounds,
+  trim,
+  onlyRoom,
+  watchDisplays,
+} = require("./bar-bounds");
 const {
   Visibility,
   letGo,
@@ -132,9 +138,12 @@ const { learningCommand, WorkflowLesson } = require("./workflow-learning");
 const {
   approve,
   patchMatches,
+  leftText,
+  movement,
   reviewing,
   reviewCount,
 } = require("./controls/review");
+const { trustSystem } = require("./certificates");
 const { paste } = require("./paste");
 const { portalDisplay, portalSource } = require("./gnome");
 const { createShare, WorkScreen } = require("./share");
@@ -378,6 +387,9 @@ const guard = new Guard({
   },
   showLabel: mark,
   read: () => media("frame"),
+  patchMatches,
+  leftText,
+  movement,
   front: frontApp,
   approve: async (proposal) => {
     let keyboard = false,
@@ -920,11 +932,35 @@ handle("testAccess", async () => {
   return state;
 });
 const layout = new BarBounds();
+const trimBar = () => {
+  if (process.platform !== "win32" || !layout.last || !driver.resize) return;
+  const { scaleFactor } = screen.getDisplayMatching(bar.getBounds());
+  trim(bar, layout.last, scaleFactor, driver.resize);
+};
+function followActiveScreen() {
+  if (process.platform !== "win32" || driver.gnome || compositor) return;
+  if (!workScreen.automatic || typeof driver.frameOf !== "function") return;
+  try {
+    const win = previous || driver.active?.();
+    const rect = win && driver.frameOf(win);
+    if (!rect) return;
+    const dip = screen.screenToDipRect(bar, rect);
+    const display = screen.getDisplayMatching(dip);
+    if (display && workScreen.follow(display.id)) {
+      sharing.end();
+      guard.observation = null;
+      guard.cached = null;
+      frameRing.clear();
+    }
+  } catch {}
+}
 function position(size) {
   const bounds = bar.getBounds();
   const next = layout.fit(screen, bounds, size);
-  if (Object.keys(next).some((key) => next[key] !== bounds[key]))
+  if (Object.keys(next).some((key) => next[key] !== bounds[key])) {
     bar.setBounds(next);
+    trimBar();
+  }
   // macOS draws the shadow from the shape of the window's contents.
   if (mac) bar.invalidateShadow();
 }
@@ -1112,7 +1148,17 @@ const sharing = createShare(async () => {
     types: ["screen"],
     thumbnailSize: { width: 0, height: 0 },
   });
-  if (!driver.gnome) return workScreen.source(sources, driver.primaryScreen);
+  if (!driver.gnome)
+    return workScreen.source(sources, (display) => {
+      if (typeof driver.screenNumber === "function" && display) {
+        try {
+          const pixels = displayPixels(screen, driver, display);
+          const idx = driver.screenNumber(pixels);
+          if (Number.isSafeInteger(idx)) return idx;
+        } catch {}
+      }
+      return driver.primaryScreen?.() ?? null;
+    });
   return selected === driver.portal.bounds
     ? portalSource(sources, screen.getAllDisplays(), selected)
     : null;
@@ -1484,7 +1530,8 @@ async function act(steps, localOnly = false, checkCapture) {
   const token = epoch;
   const out = await runBatch(steps, localOnly, undefined, checkCapture);
   if (current && current === lesson && token === epoch) {
-    if (guard.unverified || guard.unverifiedClick) current.failed = true;
+    if (guard.unverified || guard.unverifiedClick || guard.skipped)
+      current.failed = true;
     else current.add(steps);
     touchLesson();
   }
@@ -1539,7 +1586,24 @@ async function runBatch(steps, localOnly, resolveStep, checkCapture) {
       if (!hookReady)
         throw Error(tr("Paused · Input monitor stopped. Ask again."));
     }
-    return await execute(steps, localOnly, resolveStep, checkCapture);
+    const progress = { index: 0, result: "" };
+    try {
+      return await execute(
+        steps,
+        localOnly,
+        resolveStep,
+        checkCapture,
+        progress,
+      );
+    } catch (error) {
+      // Only an AI that looks at the result can decide again.
+      const ai = !localOnly && !resolveStep && checkCapture;
+      const again = ai && token === epoch && !reviewing();
+      const ran = steps.slice(0, progress.index);
+      const said = again && (await guard.lookAgain(error, ran));
+      if (!said || token !== epoch) throw error;
+      return [progress.result, said].filter(Boolean).join(" ");
+    }
   } finally {
     lock?.release();
     if (executing === token) executing = undefined;
@@ -1574,7 +1638,7 @@ async function keyboardTarget(signal, check, expected) {
   if (!target) throw Error("Paused · The target changed. Ask again.");
   return target;
 }
-async function execute(steps, localOnly, resolveStep, checkCapture) {
+async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
   checkCapture?.();
   disarm();
   if (!localOnly) shortcuts.reset();
@@ -1622,6 +1686,7 @@ async function execute(steps, localOnly, resolveStep, checkCapture) {
   let pendingVerify = null;
   try {
     for (const [index, step] of steps.entries()) {
+      if (progress) Object.assign(progress, { index, result });
       let s = step;
       if (resolveStep) {
         await check();
@@ -1718,10 +1783,10 @@ async function execute(steps, localOnly, resolveStep, checkCapture) {
           window: frontNow(),
           there: a === "open" && alreadyThere(s.text),
           ...(scrollPoint ? { scroll: scrollPoint } : {}),
-          // Whether keys follow. They must not go where the person just clicked.
+          // The next keys, if any. They must not go where the person just clicked.
           keys: steps
             .slice(index + 1)
-            .some(({ action }) => action === "type" || action === "press"),
+            .find(({ action }) => action === "type" || action === "press"),
         };
       };
       starts({ strokes: mac && a === "press" ? 1 : 0 });
@@ -2143,6 +2208,12 @@ function connect() {
       settled = delay(55);
     }
   }
+  async function lookLate(token) {
+    if (token !== epoch || reviewing()) return;
+    prepare();
+    await settled;
+    if (token === epoch) await guard.late();
+  }
   return (live = new Client(key, {
     prepare,
     tr: trace,
@@ -2188,15 +2259,23 @@ function connect() {
     act: (steps, localOnly) =>
       act(steps, !!localOnly && !steps.some((s) => needsReview(s))),
     // After doing something, a few words are enough. An answer stays open.
-    done: (message) =>
-      message.startsWith("Paused · ")
-        ? stop(message)
-        : finish(
-            tr(message),
-            acted && message.length <= 48 && !/[\n?]/.test(message)
-              ? "done"
-              : "reply",
-          ),
+    done: (message) => {
+      if (message.startsWith("Paused · ")) return stop(message);
+      if (guard.unfinished && /^done[.!]?$/i.test(message))
+        return stop("Paused · The target changed. Ask again.");
+      const end = () =>
+        finish(
+          tr(message),
+          acted && message.length <= 48 && !/[\n?]/.test(message)
+            ? "done"
+            : "reply",
+        );
+      if (!guard.uncertain) return end();
+      const token = epoch;
+      return lookLate(token)
+        .catch(() => {})
+        .then(() => token === epoch && end());
+    },
     missed: () => finish(tr("Didn’t catch that. Try again?"), "missed"),
     preview: () => visibility?.restore(),
     error: stop,
@@ -2315,6 +2394,7 @@ async function startListening(requested, automatic) {
     });
   if (requested !== epoch) return;
   request = "";
+  followActiveScreen();
   const client = connect();
   if (requested !== epoch) return;
   if (!client.speech?.recognize) numbers.clear();
@@ -2685,6 +2765,7 @@ async function run(input, { external = false } = {}) {
         finish(tr("Couldn’t find that on your screen."), "reply");
         return;
       }
+      followActiveScreen();
       const client = connect();
       const request = client.ask(input);
       // Realtime starts its own epoch synchronously inside ask().
@@ -2830,11 +2911,15 @@ else
       barFocusVersion++;
     });
     bar.setBounds(layout.place(primary().workArea, null));
+    if (process.platform === "win32") bar.on("moved", trimBar);
+    trimBar();
     if (process.platform === "win32")
       stopActiveWatch = watchActiveWindow(bar, () => {
         previous = driver.active();
       });
     if (!waylandOnly) {
+      // Before the first connection, while the windows load.
+      trustSystem();
       onDevice = new OnDevice({
         programs: packagedPrograms("llama"),
         folder: path.join(app.getPath("userData"), "models"),
@@ -3130,9 +3215,9 @@ else
             }
             if (token !== epoch)
               return { ok: false, kind: "stopped", text: "Stopped" };
-            const unverified = guard.unverified || guard.unverifiedClick;
-            const notice = unverified ? unsure(tr, guard.reason) : null;
-            const outcome = unverified
+            const halted = guard.unverified;
+            const notice = halted ? unsure(tr, guard.reason) : null;
+            const outcome = halted
               ? "unverified"
               : guard.lastOutcome?.status || "confirmed";
             const verification = guard.lastOutcome?.verification ?? null;
@@ -3140,8 +3225,8 @@ else
               return { ok: false, kind: "stopped", text: "Stopped" };
             finish(result || tr("Done"), acted ? "done" : "reply");
             return {
-              ok: !unverified,
-              kind: unverified ? "notice" : "done",
+              ok: !halted,
+              kind: halted ? "notice" : "done",
               outcome,
               ...(verification ? { verification } : {}),
               text: notice
@@ -3218,6 +3303,7 @@ else
           controlsMode = "interactive",
           controlRootId = null,
         } = {}) => {
+          followActiveScreen();
           const snapshot = await desktopState();
           const display = compositor ? null : shared();
           const displayId = display?.id ?? null;

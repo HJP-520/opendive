@@ -490,3 +490,21 @@ test("inspect zooms a requested region onto the next turn only and strips it aft
     "data:image/png;base64,ZOOM",
   );
 });
+
+test("a gateway server error does not imply a missing model or retry the request", async () => {
+  for (const status of [500, 502, 503, 504]) {
+    const errors = [];
+    let calls = 0;
+    const client = makeClient(async () => {
+      calls++;
+      return Response.json(
+        { error: { message: "private tool arguments" } },
+        { status },
+      );
+    }, errors);
+    await client.ask("What is on screen?");
+    assert.equal(calls, 1);
+    assert.deepEqual(errors, [`Custom gateway returned ${status}.`]);
+    assert.deepEqual(client.history, []);
+  }
+});
