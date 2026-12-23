@@ -57,31 +57,73 @@ function placeOf({ width, height }, step, area, marker) {
 }
 
 const frameCache = new Map();
-const FRAME_CACHE_LIMIT = 4;
+const FRAME_CACHE_LIMIT = 6;
+
+const isCacheableFrame = (frame) =>
+  typeof frame === "string" &&
+  frame.startsWith("data:image/") &&
+  frame.length > 256;
+
+function touchCache(key, entry) {
+  frameCache.delete(key);
+  frameCache.set(key, entry);
+  if (frameCache.size > FRAME_CACHE_LIMIT) {
+    const oldest = frameCache.keys().next().value;
+    frameCache.delete(oldest);
+  }
+  return entry;
+}
+
+// Store a pre-decoded NativeImage and optional raw BGRA bitmap so subsequent
+// patchMatches() calls scan pixels in place without decoding or cropping.
+function cacheDecodedImage(frame, image, bitmap = null) {
+  if (!isCacheableFrame(frame) || !image || image.isEmpty?.()) return null;
+  const size = image.getSize();
+  if (!size?.width || !size?.height) return null;
+  return touchCache(frame, {
+    image,
+    size,
+    bitmap:
+      bitmap && bitmap.length === size.width * size.height * 4 ? bitmap : null,
+  });
+}
+
+function clearFrameCache() {
+  frameCache.clear();
+}
+
+function getCachedEntry(frame) {
+  const cacheable = isCacheableFrame(frame);
+  if (cacheable && frameCache.has(frame)) {
+    return touchCache(frame, frameCache.get(frame));
+  }
+  const image = nativeImage.createFromDataURL(frame);
+  const size = image.getSize();
+  const entry = { image, size, bitmap: null };
+  if (cacheable && !image.isEmpty() && size.width && size.height) {
+    touchCache(frame, entry);
+  }
+  return entry;
+}
+
+function getEntryBitmap(entry) {
+  if (!entry) return null;
+  if (!entry.bitmap && typeof entry.image?.toBitmap === "function") {
+    const raw = entry.image.toBitmap();
+    if (raw && raw.length === entry.size.width * entry.size.height * 4) {
+      entry.bitmap = raw;
+    } else {
+      return raw;
+    }
+  }
+  return entry.bitmap;
+}
 
 // Cache decoded NativeImages for real screen DataURLs so repeated pixel checks
 // on the same frame avoid redundant Base64/JPEG decoding. Short test stubs
 // bypass the cache cleanly.
 function decodeImage(frame) {
-  const cacheable =
-    typeof frame === "string" &&
-    frame.startsWith("data:image/") &&
-    frame.length > 256;
-  if (cacheable && frameCache.has(frame)) {
-    const cached = frameCache.get(frame);
-    frameCache.delete(frame);
-    frameCache.set(frame, cached);
-    return cached;
-  }
-  const image = nativeImage.createFromDataURL(frame);
-  if (cacheable && !image.isEmpty()) {
-    frameCache.set(frame, image);
-    if (frameCache.size > FRAME_CACHE_LIMIT) {
-      const oldest = frameCache.keys().next().value;
-      frameCache.delete(oldest);
-    }
-  }
-  return image;
+  return getCachedEntry(frame).image;
 }
 
 // Compare the same patch of the proposed and current view. This catches a
@@ -259,6 +301,56 @@ function patchMatches(old, current, step, options) {
     Number.isFinite(options.h);
   const area = isArea ? options : null;
   const strict = isArea ? true : Boolean(options?.strict);
+  if (isCacheableFrame(old) && isCacheableFrame(current)) {
+    const entryA = getCachedEntry(old);
+    const entryB = getCachedEntry(current);
+    const size = entryA.size,
+      other = entryB.size;
+    if (!size.width || !size.height) return false;
+    if (size.width !== other.width || size.height !== other.height)
+      return false;
+    if (!strict && !area && !step.action.includes("click")) return true;
+    const first = getEntryBitmap(entryA),
+      second = getEntryBitmap(entryB);
+    if (
+      first &&
+      second &&
+      first.length === size.width * size.height * 4 &&
+      second.length === first.length
+    ) {
+      const place = placeOf(size, step, area) || {
+        x: 0,
+        y: 0,
+        width: size.width,
+        height: size.height,
+      };
+      if (!place.width || !place.height) return false;
+      const pixels = place.width * place.height;
+      const limit = strict
+        ? Math.min(320, Math.max(area ? 78 : 0, Math.ceil(pixels * 0.003)))
+        : Math.ceil(pixels * 0.025);
+      const channelThreshold = strict ? 84 : 100;
+      const stride = size.width * 4;
+      const startX = place.x * 4;
+      const endX = (place.x + place.width) * 4;
+      const endY = place.y + place.height;
+      let different = 0;
+      for (let y = place.y; y < endY; y++) {
+        const row = y * stride;
+        for (let i = row + startX; i < row + endX; i += 4) {
+          if (
+            Math.abs(first[i] - second[i]) +
+              Math.abs(first[i + 1] - second[i + 1]) +
+              Math.abs(first[i + 2] - second[i + 2]) >
+              channelThreshold &&
+            ++different > limit
+          )
+            return false;
+        }
+      }
+      return true;
+    }
+  }
   const a = region(old, step, null, area),
     b = region(current, step, null, area);
   const size = a.getSize(),
@@ -495,6 +587,8 @@ function approve(
 module.exports = {
   approve,
   decodeImage,
+  cacheDecodedImage,
+  clearFrameCache,
   patchMatches,
   leftText,
   movement,

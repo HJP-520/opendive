@@ -291,35 +291,41 @@ function windows() {
   };
   const heldKeys = new Set();
   const heldButtons = new Set();
+  const singleInputBuf = Buffer.alloc(40);
+  const clickPairBuf = Buffer.alloc(80);
+  const cursorBuf = Buffer.alloc(8);
+  const rectBuf = Buffer.alloc(16);
+  const classBuf = Buffer.alloc(64);
   function key(code, down, unicode = false) {
-    const b = Buffer.alloc(40);
-    b.writeUInt32LE(1, 0);
-    b.writeUInt16LE(unicode ? 0 : code, 8);
-    b.writeUInt16LE(unicode ? code : (arrows[code] ?? 0), 10);
-    b.writeUInt32LE(
+    singleInputBuf.fill(0);
+    singleInputBuf.writeUInt32LE(1, 0);
+    singleInputBuf.writeUInt16LE(unicode ? 0 : code, 8);
+    singleInputBuf.writeUInt16LE(unicode ? code : (arrows[code] ?? 0), 10);
+    singleInputBuf.writeUInt32LE(
       (unicode ? 4 : extended.has(code) ? 1 : 0) | (down ? 0 : 2),
       12,
     );
-    b.writeBigUInt64LE(EVENT_TAG, 24);
-    if (!send(1, b, 40)) throw Error("Windows blocked input to this window.");
+    singleInputBuf.writeBigUInt64LE(EVENT_TAG, 24);
+    if (!send(1, singleInputBuf, 40))
+      throw Error("Windows blocked input to this window.");
   }
   function mouseInput(flags, data = 0) {
-    const b = Buffer.alloc(40);
-    b.writeUInt32LE(0, 0);
-    b.writeUInt32LE(data >>> 0, 16);
-    b.writeUInt32LE(flags >>> 0, 20);
-    b.writeBigUInt64LE(EVENT_TAG, 32);
-    if (!send(1, b, 40)) throw Error("Windows blocked input to this window.");
+    singleInputBuf.fill(0);
+    singleInputBuf.writeUInt32LE(0, 0);
+    singleInputBuf.writeUInt32LE(data >>> 0, 16);
+    singleInputBuf.writeUInt32LE(flags >>> 0, 20);
+    singleInputBuf.writeBigUInt64LE(EVENT_TAG, 32);
+    if (!send(1, singleInputBuf, 40))
+      throw Error("Windows blocked input to this window.");
   }
   return {
     active,
     focus,
     // The taskbar has the keyboard for a moment while it moves between apps.
     passing(window) {
-      const name = Buffer.alloc(64);
-      const length = classOf(window, name, 32);
+      const length = classOf(window, classBuf, 32);
       return /^Shell_(?:Secondary)?TrayWnd$/.test(
-        name.toString("utf16le", 0, length * 2),
+        classBuf.toString("utf16le", 0, length * 2),
       );
     },
     isElevated,
@@ -349,10 +355,9 @@ function windows() {
       };
     },
     cursorPixels() {
-      const point = Buffer.alloc(8);
-      if (!cursorPixel(point))
+      if (!cursorPixel(cursorBuf))
         throw Error("Paused · The pointer moved off target");
-      return { x: point.readInt32LE(0), y: point.readInt32LE(4) };
+      return { x: cursorBuf.readInt32LE(0), y: cursorBuf.readInt32LE(4) };
     },
     blockingPopup(point = null) {
       try {
@@ -436,9 +441,9 @@ function windows() {
         (rect) => !outer(window, rect),
       ];
       for (const read of readers) {
-        const rect = Buffer.alloc(16);
-        if (read(rect)) continue;
-        const frame = rectangle(rect);
+        rectBuf.fill(0);
+        if (read(rectBuf)) continue;
+        const frame = rectangle(rectBuf);
         if (frame.width > 0 && frame.height > 0) return frame;
       }
       return null;
@@ -465,9 +470,14 @@ function windows() {
     },
     click(_p, button = "left", count = 1) {
       const [downFlag, upFlag] = mouseFlags[button] || mouseFlags.left;
+      clickPairBuf.fill(0);
+      clickPairBuf.writeUInt32LE(downFlag >>> 0, 20);
+      clickPairBuf.writeBigUInt64LE(EVENT_TAG, 32);
+      clickPairBuf.writeUInt32LE(upFlag >>> 0, 40 + 20);
+      clickPairBuf.writeBigUInt64LE(EVENT_TAG, 40 + 32);
       for (let i = 0; i < count; i++) {
-        mouseInput(downFlag);
-        mouseInput(upFlag);
+        if (send(2, clickPairBuf, 40) !== 2)
+          throw Error("Windows blocked input to this window.");
       }
     },
     scroll: (dy = 0, dx = 0) => {

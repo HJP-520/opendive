@@ -145,6 +145,21 @@ public sealed class ActiveWindow {
   readonly Stopwatch timer = Stopwatch.StartNew();
   int remaining = 320;
   AutomationElement target;
+  object targetPattern;
+
+  static IntPtr cachedHandle;
+  static int cachedOwner;
+  static int cachedSelf;
+  static string cachedWindow;
+  static AutomationElement cachedRoot;
+
+  static void ClearCache() {
+    cachedHandle = IntPtr.Zero;
+    cachedOwner = 0;
+    cachedSelf = 0;
+    cachedWindow = null;
+    cachedRoot = null;
+  }
 
   static string Identity(AutomationElement element, string prefix) {
     int[] id = element.GetRuntimeId();
@@ -163,11 +178,22 @@ public sealed class ActiveWindow {
     handle = GetForegroundWindow();
     GetWindowThreadProcessId(handle, out owner);
     if (self <= 0 || owner == self || owner <= 0 || !Active()) throw new InvalidOperationException();
-    root = AutomationElement.FromHandle(handle);
-    if (root.Current.ProcessId == self || root.Current.IsPassword || root.Current.IsOffscreen)
-      throw new InvalidOperationException();
-    using (var app = Process.GetProcessById(owner))
-      window = Identity(root, owner + ":" + app.StartTime.Ticks + ":" + handle);
+    if (handle == cachedHandle && owner == cachedOwner && self == cachedSelf &&
+        cachedRoot != null && cachedWindow != null) {
+      root = cachedRoot;
+      window = cachedWindow;
+    } else {
+      root = AutomationElement.FromHandle(handle);
+      if (root.Current.ProcessId == self || root.Current.IsPassword || root.Current.IsOffscreen)
+        throw new InvalidOperationException();
+      using (var app = Process.GetProcessById(owner))
+        window = Identity(root, owner + ":" + app.StartTime.Ticks + ":" + handle);
+      cachedHandle = handle;
+      cachedOwner = owner;
+      cachedSelf = self;
+      cachedWindow = window;
+      cachedRoot = root;
+    }
     cache.Add(AutomationElement.ControlTypeProperty);
     cache.Add(AutomationElement.ClassNameProperty);
     cache.Add(AutomationElement.ProcessIdProperty);
@@ -175,6 +201,7 @@ public sealed class ActiveWindow {
     cache.Add(AutomationElement.IsOffscreenProperty);
     cache.Add(AutomationElement.IsEnabledProperty);
     cache.Add(AutomationElement.BoundingRectangleProperty);
+    cache.Add(AutomationElement.IsTogglePatternAvailableProperty);
   }
 
   public bool Active() {
@@ -284,16 +311,20 @@ public sealed class ActiveWindow {
     return null;
   }
 
-  ControlInfo Read(AutomationElement element) {
+  ControlInfo Read(AutomationElement element) { return Read(element, false); }
+  ControlInfo Read(AutomationElement element, bool skipHit) {
     var info = element.Cached;
     string role = Role(info.ControlType);
     var box = info.BoundingRectangle;
     if (role == null || box.IsEmpty || box.Width < 1 || box.Height < 1) return null;
-    int x = checked((int)Math.Floor(box.X + box.Width / 2));
-    int y = checked((int)Math.Floor(box.Y + box.Height / 2));
-    var hit = Hit(x, y);
-    if (hit == null || !Automation.Compare(element, hit)) return null;
-    if (role == "button" && (bool)element.GetCurrentPropertyValue(AutomationElement.IsTogglePatternAvailableProperty))
+    if (!skipHit) {
+      int x = checked((int)Math.Floor(box.X + box.Width / 2));
+      int y = checked((int)Math.Floor(box.Y + box.Height / 2));
+      var hit = Hit(x, y);
+      if (hit == null || !Automation.Compare(element, hit)) return null;
+    }
+    if (role == "button" &&
+        Object.Equals(element.GetCachedPropertyValue(AutomationElement.IsTogglePatternAvailableProperty), true))
       role = "switch";
     // Never cache Name across the tree or inspect text/value patterns.
     string name = element.Current.Name;
@@ -459,8 +490,13 @@ public sealed class ActiveWindow {
     }
   }
 
-  static bool CanActivate(AutomationElement node, string role, bool headless) {
-    object pattern;
+  static bool TryGetActivatePattern(
+    AutomationElement node,
+    string role,
+    bool headless,
+    out object pattern
+  ) {
+    pattern = null;
     if (!headless) {
       return role == "button" && node.TryGetCurrentPattern(InvokePattern.Pattern, out pattern);
     }
@@ -478,23 +514,39 @@ public sealed class ActiveWindow {
 
   public void Probe(int x, int y) { Probe(x, y, false); }
   public void Probe(int x, int y, bool headless) {
-    var hit = Hit(x, y);
-    if (hit == null || !Allowed(hit)) return;
-    var node = hit;
-    var ancestor = node;
-    for (int depth = 0; depth < 32 && ancestor != null; depth++) {
-      if (!Allowed(ancestor) && !CoreHost(ancestor)) return;
-      ancestor = walker.GetParent(ancestor, cache);
-      if (ancestor != null && Automation.Compare(ancestor, root)) {
-        var row = Read(node);
-        if (row == null) return;
-        // A visible control may lack a direct UIA pattern. Keep its identity for
-        // read-only checks, and fall back to pointer clicking instead of invoking.
-        pointerOnly = !CanActivate(node, row.role, headless) && (headless || row.role == "button");
-        if (!pointerOnly && CanActivate(node, row.role, headless)) target = node;
-        controls.Add(row);
-        return;
+    try {
+      var hit = Hit(x, y);
+      if (hit == null || !Allowed(hit)) return;
+      var node = hit;
+      var ancestor = node;
+      for (int depth = 0; depth < 32 && ancestor != null; depth++) {
+        if (!Allowed(ancestor) && !CoreHost(ancestor)) return;
+        ancestor = walker.GetParent(ancestor, cache);
+        if (ancestor != null && Automation.Compare(ancestor, root)) {
+          var box = node.Cached.BoundingRectangle;
+          bool containsPoint = !box.IsEmpty && x >= box.X && x <= box.X + box.Width &&
+            y >= box.Y && y <= box.Y + box.Height;
+          var row = Read(node, containsPoint);
+          if (row == null) return;
+          object pattern;
+          bool canActivate = TryGetActivatePattern(node, row.role, headless, out pattern);
+          // A visible control may lack a direct UIA pattern. Keep its identity for
+          // read-only checks, and fall back to pointer clicking instead of invoking.
+          pointerOnly = !canActivate && (headless || row.role == "button");
+          if (!pointerOnly && canActivate) {
+            target = node;
+            targetPattern = pattern;
+          }
+          controls.Add(row);
+          return;
+        }
       }
+    } catch (ElementNotAvailableException) {
+      ClearCache();
+      throw;
+    } catch (COMException) {
+      ClearCache();
+      throw;
     }
   }
 
@@ -503,36 +555,49 @@ public sealed class ActiveWindow {
     if (target == null || controls.Count != 1) return false;
     string role = controls[0].role;
     if (!headless && role != "button") return false;
+    if (!Active()) return false;
+    var expected = controls[0];
+    int cx = checked((int)Math.Floor(expected.x + expected.width / 2));
+    int cy = checked((int)Math.Floor(expected.y + expected.height / 2));
+    var hwndAtPoint = WindowFromPoint(new Pixel { x = cx, y = cy });
+    if (hwndAtPoint == IntPtr.Zero || GetAncestor(hwndAtPoint, 2 /* GA_ROOT */) != handle)
+      return false;
     var current = target.GetUpdatedCache(cache);
-    if (!Allowed(current) || !controls[0].Same(Read(current)) ||
-        !current.Current.IsEnabled || !Active()) return false;
-    object pattern;
+    if (!Allowed(current) || !current.Cached.IsEnabled || !expected.Same(Read(current, true)) ||
+        !Active()) return false;
+    object pattern = targetPattern;
+    if (pattern == null && !TryGetActivatePattern(target, role, headless, out pattern))
+      return false;
     if (!headless || role == "button" || role == "link") {
-      if (!target.TryGetCurrentPattern(InvokePattern.Pattern, out pattern)) return false;
-      ((InvokePattern)pattern).Invoke();
+      var inv = pattern as InvokePattern;
+      if (inv == null) return false;
+      inv.Invoke();
       return true;
     }
     if (role == "checkbox" || role == "switch") {
-      if (!target.TryGetCurrentPattern(TogglePattern.Pattern, out pattern)) return false;
-      ((TogglePattern)pattern).Toggle();
+      var tog = pattern as TogglePattern;
+      if (tog == null) return false;
+      tog.Toggle();
       return true;
     }
     if (role == "tab" || role == "radio") {
-      if (!target.TryGetCurrentPattern(SelectionItemPattern.Pattern, out pattern)) return false;
-      ((SelectionItemPattern)pattern).Select();
+      var sel = pattern as SelectionItemPattern;
+      if (sel == null) return false;
+      sel.Select();
       return true;
     }
     if (role == "menuitem") {
-      if (target.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out pattern)) {
-        var expand = (ExpandCollapsePattern)pattern;
+      var expand = pattern as ExpandCollapsePattern;
+      if (expand != null) {
         var st = expand.Current.ExpandCollapseState;
         if (st == ExpandCollapseState.Expanded) expand.Collapse();
         else if (st == ExpandCollapseState.Collapsed) expand.Expand();
         else return false;
         return true;
       }
-      if (target.TryGetCurrentPattern(InvokePattern.Pattern, out pattern)) {
-        ((InvokePattern)pattern).Invoke();
+      var inv = pattern as InvokePattern;
+      if (inv != null) {
+        inv.Invoke();
         return true;
       }
     }
@@ -547,6 +612,10 @@ public sealed class CaptureResult {
 }
 
 public static class ScreenCapture {
+  static readonly System.Drawing.Imaging.ImageCodecInfo JpegEncoder = FindEncoder(
+    System.Drawing.Imaging.ImageFormat.Jpeg
+  );
+
   static System.Drawing.Imaging.ImageCodecInfo FindEncoder(System.Drawing.Imaging.ImageFormat format) {
     foreach (var codec in System.Drawing.Imaging.ImageCodecInfo.GetImageEncoders()) {
       if (codec.FormatID == format.Guid) return codec;
@@ -611,7 +680,7 @@ public static class ScreenCapture {
         if (outW != srcW || outH != srcH) {
           resized = new System.Drawing.Bitmap(outW, outH, System.Drawing.Imaging.PixelFormat.Format24bppRgb);
           using (var g = System.Drawing.Graphics.FromImage(resized)) {
-            g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+            g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Bilinear;
             g.CompositingQuality = System.Drawing.Drawing2D.CompositingQuality.HighSpeed;
             g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.HighSpeed;
             g.DrawImage(raw, 0, 0, outW, outH);
@@ -628,14 +697,13 @@ public static class ScreenCapture {
             };
           }
           int q = quality >= 1 && quality <= 100 ? quality : 78;
-          var encoder = FindEncoder(System.Drawing.Imaging.ImageFormat.Jpeg);
-          if (encoder == null) {
+          if (JpegEncoder == null) {
             target.Save(ms, System.Drawing.Imaging.ImageFormat.Jpeg);
           } else {
             using (var encParams = new System.Drawing.Imaging.EncoderParameters(1))
             using (var qParam = new System.Drawing.Imaging.EncoderParameter(System.Drawing.Imaging.Encoder.Quality, (long)q)) {
               encParams.Param[0] = qParam;
-              target.Save(ms, encoder, encParams);
+              target.Save(ms, JpegEncoder, encParams);
             }
           }
           return new CaptureResult {

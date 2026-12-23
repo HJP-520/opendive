@@ -674,9 +674,16 @@ class Guard {
       before.watch = this.watchClick(check);
     const useCenter =
       click && (centerButton(step, item) || headlessControl(step, item));
+    const skipPreRead =
+      !reviewed &&
+      useCenter &&
+      !before.verify &&
+      Number.isFinite(observedAt) &&
+      this.now() - observedAt <= 400;
     // Unreviewed coordinate clicks immediately call recheck() before driver.click(),
-    // so skip capturing a duplicate full-screen frame here unless approved or pressing UIA.
-    if (!click || reviewed || useCenter) {
+    // and fresh native UIA activations re-verify identity/rect/foreground live in
+    // the helper, so skip capturing a duplicate full-screen frame here.
+    if ((!click || reviewed || useCenter) && !skipPreRead) {
       // A target must still look as it did in the proposal after confirmation.
       // This also protects unlabelled controls and apps with no accessibility API.
       // The bar and the question can still be in the first picture after it closed,
@@ -1095,7 +1102,7 @@ class Guard {
     let frame = await next();
     let same = unchanged(frame);
     if (same) {
-      await this.delay(65);
+      await this.delay(pressed ? 25 : 65);
       frame = await next();
       same = unchanged(frame);
     }
@@ -1147,22 +1154,39 @@ class Guard {
         if (at?.frame && !area) return same;
         return this.patchMatches(earlier, frame, { action: "wait" }, area);
       };
+      at = pressedFocus || (await this.focused());
+      const activeArea = overlap(at?.frame, everything) || pressedArea || null;
+      const fastPressedStart = pressed && !same && !switchingTab;
+      const fastPointerStart =
+        !pressed && local && !same && Boolean(activeArea) && !switchingTab;
+      const pollMs = fastPressedStart ? 25 : fastPointerStart ? 40 : 100;
       const [rounds, limit] = opening
         ? [patience ? 45 : 10, 2000]
-        : local
-          ? [6, 1200]
-          : looking
-            ? [5, 1000]
-            : [4, 800];
+        : fastPressedStart
+          ? [2, 150]
+          : fastPointerStart
+            ? [4, 320]
+            : local
+              ? [6, 1200]
+              : looking
+                ? [5, 1000]
+                : [4, 800];
       const until = this.now() + limit;
-      at = await this.focused();
       let quiet = 0,
         moved = looking && turned();
       for (let i = 0; i < rounds; i++) {
-        await this.delay(100);
+        await this.delay(pollMs);
         const last = frame,
           from = at;
-        [frame, at] = await Promise.all([next(), this.focused()]);
+        const fastPressedNow = pressed && !same && !switchingTab;
+        const skipFocus =
+          fastPressedNow &&
+          Boolean(hand?.window && this.inFront() === hand.window);
+        if (skipFocus) {
+          frame = await next();
+        } else {
+          [frame, at] = await Promise.all([next(), this.focused()]);
+        }
         signal.throwIfAborted();
         // A pane can bounce back at the end of a document. A field can
         // reject a value after briefly displaying it. Check the final view.
@@ -1175,20 +1199,18 @@ class Guard {
         waiting = opening && !hand?.there && behind();
         const early = opening && patience > 0 && (waiting || blank());
         const area = keyArea(from, at);
+        const windowArea = overlap(at?.frame, everything) || activeArea || null;
+        const calmArea = narrow ? area : windowArea || { strict: true };
+        const fastPressed = pressed && !same && !switchingTab;
         const calm =
           area !== false &&
           !from === !at &&
           (frame === last ||
-            (this.patchMatches(
-              last,
-              frame,
-              { action: "wait" },
-              narrow ? area : { strict: true },
-            ) &&
+            (this.patchMatches(last, frame, { action: "wait" }, calmArea) &&
               (!local ||
+                fastPressed ||
                 this.patchMatches(last, frame, step, { strict: true }))));
         quiet = calm ? quiet + 1 : 0;
-        const fastPressed = pressed && !same && !switchingTab;
         const done =
           fastPressed ||
           (looking
@@ -1197,7 +1219,8 @@ class Guard {
         if (
           !switchingTab &&
           done &&
-          quiet >= (opening || (looking && !fastPressed) ? 2 : 1)
+          quiet >=
+            (opening || (looking && !fastPressed && !fastPointerStart) ? 2 : 1)
         )
           break;
         if (this.now() >= until + (early ? patience : 0)) break;

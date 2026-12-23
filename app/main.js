@@ -132,12 +132,15 @@ const {
 const { learningCommand, WorkflowLesson } = require("./workflow-learning");
 const {
   approve,
+  cacheDecodedImage,
+  clearFrameCache,
   patchMatches,
   leftText,
   movement,
   reviewing,
   reviewCount,
 } = require("./controls/review");
+const winCapture = require("./controls/win-capture");
 const { trustSystem } = require("./certificates");
 const { paste } = require("./paste");
 const { portalDisplay, portalSource } = require("./gnome");
@@ -323,7 +326,7 @@ const trace = (text, values) => {
 };
 // The request as it was typed or heard, so nobody has to repeat it.
 const PREEMPT_COOLDOWN_MS = 350;
-const frameRing = createFrameRing({ capacity: 12 });
+const frameRing = createFrameRing({ capacity: 8 });
 const controlLeases = createControlLeaseStore({ capacity: 8, ttlMs: 15000 });
 let request = "",
   requestExternal = false,
@@ -1246,6 +1249,11 @@ function cancel({ keepWarm = true } = {}) {
   ui("cancel");
   if (!numbers.active) clearOverlay();
 }
+let winHooksIdleTimer = null;
+function clearWinHooksIdle() {
+  clearTimeout(winHooksIdleTimer);
+  winHooksIdleTimer = null;
+}
 function stop(message = "", { cancelNote = false, preempted = false } = {}) {
   if (
     preempted ||
@@ -1254,6 +1262,7 @@ function stop(message = "", { cancelNote = false, preempted = false } = {}) {
     cooldownUntil = Date.now() + PREEMPT_COOLDOWN_MS;
   }
   frameRing.clear();
+  clearFrameCache?.();
   controlLeases.clear();
   forgetLesson();
   const wasActive =
@@ -1262,6 +1271,7 @@ function stop(message = "", { cancelNote = false, preempted = false } = {}) {
   shortcuts.reset();
   clearTimeout(idleTimer);
   clearTimeout(escapeTimer);
+  clearWinHooksIdle();
   cancel({ keepWarm: false });
   if (!message) request = "";
   sharing.end();
@@ -1317,7 +1327,12 @@ function finish(message, kind = "done") {
   end(kind, message);
   ui("busy", false);
   if (!voice) {
-    winHooks.stop();
+    clearWinHooksIdle();
+    winHooksIdleTimer = setTimeout(() => {
+      winHooksIdleTimer = null;
+      if (!busy && !voice && executing === undefined) winHooks.stop();
+    }, 15000);
+    winHooksIdleTimer.unref?.();
     if (!numbers.active) globalShortcut.unregister("Escape");
     ui("release");
     clearTimeout(idleTimer);
@@ -1390,6 +1405,7 @@ function disarm() {
 }
 function arm() {
   disarm();
+  clearWinHooksIdle();
   winHooks.start();
   const moved = watchMovement(config.pointerMode);
   const hookSnap = winHooks.snapshot();
@@ -1461,21 +1477,29 @@ async function media(kind, arg) {
       img = img.resize(width >= height ? { width: 1440 } : { height: 1440 });
     return "data:image/jpeg;base64," + img.toJPEG(78).toString("base64");
   }
-  if (
-    process.platform === "win32" &&
-    !compositor &&
-    kind !== "record" &&
-    guard?.access?.can?.("capture")
-  ) {
+  if (process.platform === "win32" && !compositor && kind !== "record") {
     try {
       const bounds = displayPixels(screen, driver, shared());
-      const shot = await guard.access.capture({
-        ...bounds,
-        ...(kind === "crop"
-          ? { crop: arg, format: "png" }
-          : { maxDim: 1440, quality: 78, format: "jpeg" }),
-      });
-      if (shot?.image) return shot.image;
+      if (winCapture.available()) {
+        const shot =
+          kind === "crop"
+            ? winCapture.captureCrop(bounds, arg)
+            : winCapture.captureFrame(bounds, { maxDim: 1440, quality: 78 });
+        if (shot?.dataUrl) {
+          if (kind !== "crop")
+            cacheDecodedImage?.(shot.dataUrl, shot.image, shot.bitmap);
+          return shot.dataUrl;
+        }
+      }
+      if (guard?.access?.can?.("capture")) {
+        const shot = await guard.access.capture({
+          ...bounds,
+          ...(kind === "crop"
+            ? { crop: arg, format: "png" }
+            : { maxDim: 1440, quality: 78, format: "jpeg" }),
+        });
+        if (shot?.image) return shot.image;
+      }
     } catch {}
   }
   return new Promise((resolve, reject) => {
@@ -1590,7 +1614,7 @@ function progress(text) {
   ui("answering", text);
 }
 let executing;
-async function act(steps, localOnly = false, checkCapture) {
+async function act(steps, localOnly = false, checkCapture, options) {
   validate(steps);
   if (
     !steps.every((s) =>
@@ -1600,7 +1624,13 @@ async function act(steps, localOnly = false, checkCapture) {
     acted = true;
   const current = lesson;
   const token = epoch;
-  const out = await runBatch(steps, localOnly, undefined, checkCapture);
+  const out = await runBatch(
+    steps,
+    localOnly,
+    undefined,
+    checkCapture,
+    options,
+  );
   if (current && current === lesson && token === epoch) {
     if (guard.unverified || guard.unverifiedClick || guard.skipped)
       current.failed = true;
@@ -1637,7 +1667,7 @@ function countInput() {
 }
 // A workflow resolves names as the desktop changes. Keep ownership of the
 // desktop and the expected pointer for the entire sequence, including waits.
-async function runBatch(steps, localOnly, resolveStep, checkCapture) {
+async function runBatch(steps, localOnly, resolveStep, checkCapture, options) {
   if (executing === epoch || reviewing())
     throw Error("Paused · Another action is pending.");
   const mutating = steps.some((s) => mutates(s));
@@ -1649,6 +1679,7 @@ async function runBatch(steps, localOnly, resolveStep, checkCapture) {
   try {
     if (mutating) lock = acquireActingLock();
     driver.beginInput?.();
+    clearWinHooksIdle();
     winHooks.start();
     if (mutating && process.platform === "win32" && !waylandOnly) {
       const hookReady = winHooks.waitReady
@@ -1666,6 +1697,7 @@ async function runBatch(steps, localOnly, resolveStep, checkCapture) {
         resolveStep,
         checkCapture,
         progress,
+        options,
       );
     } catch (error) {
       // Only an AI that looks at the result can decide again.
@@ -1710,7 +1742,15 @@ async function keyboardTarget(signal, check, expected) {
   if (!target) throw Error("Paused · The target changed. Ask again.");
   return target;
 }
-async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
+async function execute(
+  steps,
+  localOnly,
+  resolveStep,
+  checkCapture,
+  progress,
+  options = {},
+) {
+  const { resolvedByIndex = null } = options;
   checkCapture?.();
   disarm();
   if (!localOnly) shortcuts.reset();
@@ -1819,6 +1859,15 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
           throw Error(changedMsg);
         await stays?.();
       };
+      const leased = resolvedByIndex?.get?.(index)?.item;
+      if (
+        leased &&
+        guard.observation &&
+        !guard.observation.map &&
+        (!batchWindow || (driver.active?.() ?? null) === batchWindow)
+      ) {
+        guard.observation.map = Promise.resolve([leased]);
+      }
       const before = localOnly
         ? {}
         : await guard.before(s, check, { requireReview: !!resolveStep });
@@ -1878,14 +1927,25 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
       };
       if (before.pressed) {
         if (before.hands) Object.assign(hand, before.hands);
-        if (!localOnly && steps[index + 1]?.action === "wait") {
+        const nextStep = steps[index + 1];
+        const deferPressed =
+          !localOnly &&
+          !resolveStep &&
+          !before.reviewed &&
+          before.target?.control?.state == null &&
+          nextStep?.action === "click" &&
+          nextStep.effect === "none" &&
+          (!batchWindow || (driver.active?.() ?? null) === batchWindow);
+        if (!localOnly && nextStep?.action === "wait") {
           pendingVerify = {
             step: s,
             arrived,
             pressed: Boolean(before.pressed),
           };
+        } else if (deferPressed) {
+          await delay(config.slow ? 120 : 16);
         } else {
-          await delay(70);
+          await delay(config.slow ? 120 : 16);
           await verify();
           if (guard.unverified) break;
         }
@@ -1999,7 +2059,7 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
       let parked = false;
       if (pointerInput && visibility.park(targetPoint || last)) {
         parked = true;
-        await delay(35);
+        await delay(20);
         observed = await check();
       }
       // Check target appearance before moving the pointer so hover highlights
@@ -2009,7 +2069,7 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
           !batchWindow || (driver.active?.() ?? null) === batchWindow;
         const freshMs =
           !before.reviewed && !parked && !hadWaitSinceFrame && sameWindow
-            ? 300
+            ? 450
             : 0;
         await guard.recheck(before, s, { freshMs });
         if (
@@ -2191,13 +2251,6 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
       }
       if (a === "type") guard.wrote(s.text);
       const next = steps[index + 1];
-      const distinctPoint =
-        next &&
-        Number.isFinite(s.x) &&
-        Number.isFinite(s.y) &&
-        Number.isFinite(next.x) &&
-        Number.isFinite(next.y) &&
-        Math.hypot(next.x - s.x, next.y - s.y) >= 8;
       const samePointerFamily =
         (a === "drag" && next?.action === "drag") ||
         ((a === "click" || a === "middle_click") &&
@@ -2209,19 +2262,20 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
         !before.pressed &&
         samePointerFamily &&
         next.effect === "none" &&
-        distinctPoint &&
         (!batchWindow || (driver.active?.() ?? null) === batchWindow);
       if (!localOnly && next?.action === "wait" && mutates(s)) {
         pendingVerify = { step: s, arrived };
       } else if (deferVerify) {
-        await delay(config.slow ? 120 : 18);
+        await delay(
+          config.slow ? 120 : a === "drag" && next?.action === "drag" ? 18 : 10,
+        );
       } else {
         const settleMs = config.slow
           ? 250
           : a.includes("click") &&
               (next?.action === "drag" || next?.action === "type")
             ? 140
-            : 70;
+            : 25;
         if (!localOnly) await delay(settleMs);
         await verify();
         hadWaitSinceFrame = false;
@@ -2898,6 +2952,9 @@ function cleanup() {
   clearTimeout(escapeTimer);
   clearTimeout(clearMarks);
   clearTimeout(overlayIdleTimer);
+  clearWinHooksIdle();
+  clearFrameCache?.();
+  winCapture.dispose();
   overlayIdleTimer = null;
   pendingMark = null;
   updates.schedule(false);
@@ -3242,7 +3299,43 @@ else
           try {
             await release();
             if (token !== epoch) throw Error("Cancelled");
-            if (!reviewing() && visibility?.park()) await delay(55);
+            const needsPark = (() => {
+              if (
+                reviewing() ||
+                !bar ||
+                bar.isDestroyed?.() ||
+                !bar.isVisible?.()
+              )
+                return false;
+              if (!priorObservation) return true;
+              if (resolved.steps.some((st) => st.action === "copy_region"))
+                return true;
+              const display = compositor ? null : shared();
+              const bounds = display?.bounds;
+              const barBounds = bar.getBounds?.();
+              if (!bounds || !barBounds) return true;
+              const pad = 16;
+              return resolved.steps.some((st) => {
+                if (st.headless === true && st.controlId != null) return false;
+                if (
+                  !st.action?.includes("click") &&
+                  st.action !== "drag" &&
+                  st.action !== "scroll"
+                )
+                  return false;
+                if (!Number.isFinite(st.x) || !Number.isFinite(st.y))
+                  return true;
+                const px = bounds.x + (st.x * bounds.width) / 1000;
+                const py = bounds.y + (st.y * bounds.height) / 1000;
+                return (
+                  px >= barBounds.x - pad &&
+                  px <= barBounds.x + barBounds.width + pad &&
+                  py >= barBounds.y - pad &&
+                  py <= barBounds.y + barBounds.height + pad
+                );
+              });
+            })();
+            if (needsPark && visibility?.park()) await delay(20);
             if (token !== epoch) throw Error("Cancelled");
             let baselineFrame;
             if (priorObservation) {
@@ -3261,7 +3354,10 @@ else
             }
             const dispatch = guard.bind(
               baselineFrame,
-              (s, checkCapture) => act(s, false, checkCapture),
+              (s, checkCapture) =>
+                act(s, false, checkCapture, {
+                  resolvedByIndex: resolved.resolvedByIndex,
+                }),
               { allowMultiClick: true },
             );
             const result = await dispatch(resolved.steps);

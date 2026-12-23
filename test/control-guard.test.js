@@ -1260,3 +1260,61 @@ test("Guard confirms native pressed UIA click when window updates outside button
   assert.equal(coordGuard.unverified, true);
   assert.equal(coordGuard.lastOutcome.status, "unverified");
 });
+
+test("after() fast-settles native pressed clicks within 25ms and skips redundant focus COM calls", async () => {
+  const delays = [];
+  let focusCalls = 0;
+  let frameIndex = 0;
+  const frames = ["f0", "f1", "f1", "f1"];
+  const winFrame = { x: 100, y: 100, width: 400, height: 400 };
+  const guard = new Guard({
+    bounds: () => bounds,
+    inFront: () => "win-1",
+    access: {
+      can: () => false,
+      focus: async () => {
+        focusCalls++;
+        return { window: "win-1", frame: winFrame };
+      },
+      run: async () => true,
+      close() {},
+    },
+    read: async () => frames[Math.min(frameIndex++, frames.length - 1)],
+    patchMatches: (a, b, step, opts) => {
+      if (a === b) return true;
+      // Only allow window-scoped calm comparison to treat f1/f1 as quiet.
+      return Boolean(opts && typeof opts.x === "number") ? false : true;
+    },
+    approve: async () => true,
+    delay: async (ms) => delays.push(ms),
+    reviewMode: () => "never",
+  });
+  await guard.observe("f0");
+  await guard.after(click, null, {
+    pressed: true,
+    settle: true,
+    hand: { window: "win-1", own: {} },
+  });
+  assert.equal(guard.lastOutcome.status, "confirmed");
+  assert.equal(guard.lastOutcome.verification.visibleChange, true);
+  // Uses fast 25ms retry + 25ms settle poll (instead of 65ms + 100ms) and reuses pressedFocus.
+  assert.deepEqual(delays, [25, 25]);
+  assert.equal(focusCalls, 1);
+});
+
+test("after() retries unchanged native pressed frames with 25ms delay", async () => {
+  const delays = [];
+  const guard = new Guard({
+    bounds: () => bounds,
+    access: new Access({ snapshot: () => view() }, 120),
+    read: async () => "same",
+    patchMatches: (a, b) => a === b,
+    approve: async () => true,
+    delay: async (ms) => delays.push(ms),
+    reviewMode: () => "never",
+  });
+  await guard.observe("same");
+  await guard.after(click, null, { pressed: true, settle: false });
+  assert.deepEqual(delays, [25]);
+  assert.equal(guard.lastOutcome.status, "unverified");
+});

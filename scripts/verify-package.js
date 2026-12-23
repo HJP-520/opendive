@@ -59,6 +59,7 @@ module.exports = async ({
     "/app/controls/linux.js",
     "/app/controls/windows.js",
     "/app/controls/windows-helper.cs",
+    "/app/controls/win-capture.js",
     "/app/label-worker.js",
     "/app/acting-lock.js",
     "/app/app-notes.js",
