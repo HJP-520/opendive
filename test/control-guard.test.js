@@ -1197,3 +1197,66 @@ test("Guard expands tiny cursor-only field area to window frame and allows livel
   };
   await livelyGuard.recheck(before, click);
 });
+
+test("Guard confirms native pressed UIA click when window updates outside button patch, keeps no-op non-halting, and keeps coordinate clicks strict", async () => {
+  const checkedAreas = [];
+  const winFrame = { x: 100, y: 100, width: 400, height: 600 };
+  const makeGuard = (nextFrame) =>
+    new Guard({
+      bounds: () => bounds,
+      access: new Access(
+        {
+          snapshot: async () => view(button),
+          focus: async () => ({ window: "w1", frame: winFrame, field: null }),
+        },
+        120,
+      ),
+      read: async () => nextFrame,
+      patchMatches: (a, b, step, opts) => {
+        if (step?.action === "wait" && opts && typeof opts.x === "number") {
+          checkedAreas.push(opts);
+          // Simulate Calculator display changing outside the clicked button patch.
+          return a === b || nextFrame === "noop";
+        }
+        // Button's own 240x108 patch never changes.
+        return true;
+      },
+      approve: async () => true,
+      delay: noop,
+    });
+
+  // 1. Native pressed click with window change outside button patch confirms cleanly.
+  const pressedGuard = makeGuard("display-updated");
+  await pressedGuard.observe("before");
+  await pressedGuard.after(click, null, { pressed: true, settle: false });
+  assert.equal(pressedGuard.unverified, false);
+  assert.equal(pressedGuard.unverifiedClick, false);
+  assert.equal(pressedGuard.lastOutcome.status, "confirmed");
+  assert.equal(pressedGuard.lastOutcome.verification.visibleChange, true);
+  assert.deepEqual(checkedAreas[0], {
+    x: (winFrame.x * 1000) / bounds.width,
+    y: (winFrame.y * 1000) / bounds.height,
+    w: (winFrame.width * 1000) / bounds.width,
+    h: (winFrame.height * 1000) / bounds.height,
+  });
+
+  // 2. Native pressed click with zero window change stays non-halting and unverified.
+  const noopGuard = makeGuard("noop");
+  await noopGuard.observe("before");
+  await noopGuard.after(click, null, { pressed: true, settle: false });
+  assert.equal(noopGuard.unverified, false);
+  assert.equal(noopGuard.lastOutcome.status, "unverified");
+  assert.equal(noopGuard.lastOutcome.reason, "no_visible_change");
+  assert.equal(noopGuard.lastOutcome.verification.visibleChange, false);
+
+  // 3. Regular coordinate click (pressed=false, arrived=false) stays unverified.
+  const coordGuard = makeGuard("display-updated");
+  await coordGuard.observe("before");
+  await coordGuard.after(click, null, {
+    pressed: false,
+    arrived: false,
+    settle: false,
+  });
+  assert.equal(coordGuard.unverified, true);
+  assert.equal(coordGuard.lastOutcome.status, "unverified");
+});

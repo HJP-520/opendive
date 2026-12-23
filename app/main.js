@@ -1797,6 +1797,7 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
         if (a === "move") return guard.hover(s, before);
         const feedback = await guard.after(s, steps[index + 1], {
           arrived,
+          pressed: Boolean(before.pressed),
           settle: true,
           hand,
           target: before.target,
@@ -1806,7 +1807,11 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
       if (before.pressed) {
         if (before.hands) Object.assign(hand, before.hands);
         if (!localOnly && steps[index + 1]?.action === "wait") {
-          pendingVerify = { step: s, arrived };
+          pendingVerify = {
+            step: s,
+            arrived,
+            pressed: Boolean(before.pressed),
+          };
         } else {
           await delay(70);
           await verify();
@@ -1888,6 +1893,7 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
               index < steps.length - 1,
               {
                 arrived: prev.arrived,
+                pressed: Boolean(prev.pressed),
                 settle: true,
               },
             );

@@ -1030,7 +1030,7 @@ class Guard {
   async after(
     step,
     more,
-    { arrived = false, settle = false, hand, target } = {},
+    { arrived = false, pressed = false, settle = false, hand, target } = {},
   ) {
     if (!mutates(step)) return "";
     this.newest = null;
@@ -1056,6 +1056,14 @@ class Guard {
       step.action.includes("click") &&
       Number.isFinite(step.x) &&
       Number.isFinite(step.y);
+    const pressedFocus =
+      pressed && local
+        ? (await observation.focus) || (await this.focused())
+        : null;
+    if (pressed && local) signal.throwIfAborted();
+    const pressedArea = pressedFocus?.frame
+      ? overlap(pressedFocus.frame, everything)
+      : null;
     const scrolling =
       step.action === "scroll" &&
       Boolean(step.dy) &&
@@ -1068,9 +1076,19 @@ class Guard {
       // An editor or terminal may expose only the caret spot; inspect the window.
       if (tiny(field)) field = overlap(f, everything);
     }
+    const localUnchanged = (frame) =>
+      local &&
+      this.patchMatches(earlier, frame, step, { strict: true }) &&
+      (!pressed ||
+        this.patchMatches(
+          earlier,
+          frame,
+          { action: "wait" },
+          pressedArea || { strict: true },
+        ));
     const unchanged = (frame) =>
       frame === earlier ||
-      (local && this.patchMatches(earlier, frame, step, { strict: true })) ||
+      localUnchanged(frame) ||
       (scrolling &&
         !this.scrollChanged(earlier, frame, { ...scrolling, dy: step.dy })) ||
       (field && !this.leftText(earlier, frame, field, step.text));
@@ -1198,7 +1216,7 @@ class Guard {
       imeComposing = (await this.access.run("ime").catch(() => false)) === true;
       signal.throwIfAborted();
     }
-    const sent = same && local && arrived && expected == null;
+    const sent = same && local && (arrived || pressed) && expected == null;
     // What follows would go to the wrong place if the old window still has the
     // keys after opening an app, or another box after typing. Look again first.
     // So would they after the person clicked something meanwhile.
@@ -1224,14 +1242,14 @@ class Guard {
     const from =
       this.unfinished && local && arrived && (await observation.focus);
     signal.throwIfAborted();
-    const pressed =
+    const keyed =
       step.action === "click" &&
       !did("clicks") &&
       !!from &&
       !!at &&
       sameWindow(from, at);
-    if (pressed) this.unplaced = !at.field;
-    const anew = pressed && !target && this.looks < 2;
+    if (keyed) this.unplaced = !at.field;
+    const anew = keyed && !target && this.looks < 2;
     if (anew) {
       this.looks++;
       this.held = kindOf(hand.keys);
@@ -1306,7 +1324,7 @@ class Guard {
       return (
         elsewhere +
         " Remaining actions were skipped." +
-        (pressed && this.unplaced ? " " + clickFirst(hand.keys) : "")
+        (keyed && this.unplaced ? " " + clickFirst(hand.keys) : "")
       );
     if (unconfirmed)
       return (
