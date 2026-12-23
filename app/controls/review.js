@@ -56,10 +56,38 @@ function placeOf({ width, height }, step, area, marker) {
     : null;
 }
 
+const frameCache = new Map();
+const FRAME_CACHE_LIMIT = 4;
+
+// Cache decoded NativeImages for real screen DataURLs so repeated pixel checks
+// on the same frame avoid redundant Base64/JPEG decoding. Short test stubs
+// bypass the cache cleanly.
+function decodeImage(frame) {
+  const cacheable =
+    typeof frame === "string" &&
+    frame.startsWith("data:image/") &&
+    frame.length > 256;
+  if (cacheable && frameCache.has(frame)) {
+    const cached = frameCache.get(frame);
+    frameCache.delete(frame);
+    frameCache.set(frame, cached);
+    return cached;
+  }
+  const image = nativeImage.createFromDataURL(frame);
+  if (cacheable && !image.isEmpty()) {
+    frameCache.set(frame, image);
+    if (frameCache.size > FRAME_CACHE_LIMIT) {
+      const oldest = frameCache.keys().next().value;
+      frameCache.delete(oldest);
+    }
+  }
+  return image;
+}
+
 // Compare the same patch of the proposed and current view. This catches a
 // moving target even when the app offers no usable accessibility metadata.
 function region(frame, step, marker, area) {
-  const image = nativeImage.createFromDataURL(frame);
+  const image = decodeImage(frame);
   const { width, height } = image.getSize();
   if (!width || !height) throw Error("Cannot check the current screen.");
   const place = placeOf({ width, height }, step, area, marker);
@@ -102,7 +130,7 @@ function movement(step, area, box) {
   const moved = new Set();
   const pixels = (frame) => {
     if (!frame) return null;
-    const image = nativeImage.createFromDataURL(frame);
+    const image = decodeImage(frame);
     const { width, height } = image.getSize();
     if (!width || !height) return null;
     if (!size) {
@@ -221,7 +249,7 @@ function leftText(old, current, area, text) {
 }
 function patchMatches(old, current, step, options) {
   if (!old || !current) return false;
-  if (old === current) return !nativeImage.createFromDataURL(old).isEmpty();
+  if (old === current) return !decodeImage(old).isEmpty();
   const isArea =
     options &&
     typeof options === "object" &&
@@ -279,7 +307,7 @@ function pictureOf(step, frame, item) {
     const picture = region(frame, step, marker).toDataURL();
     // Ring the whole control when its size is known.
     if (item) {
-      const size = nativeImage.createFromDataURL(frame).getSize();
+      const size = decodeImage(frame).getSize();
       marker.w = (item.w * size.width) / 1000 || 0;
       marker.h = (item.h * size.height) / 1000 || 0;
     }
@@ -466,6 +494,7 @@ function approve(
 }
 module.exports = {
   approve,
+  decodeImage,
   patchMatches,
   leftText,
   movement,

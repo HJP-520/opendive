@@ -1188,10 +1188,17 @@ class Guard {
               (!local ||
                 this.patchMatches(last, frame, step, { strict: true }))));
         quiet = calm ? quiet + 1 : 0;
-        const done = looking
-          ? moved || i > 2
-          : !early && ((!same && !waiting) || i > (opening ? 4 : 1));
-        if (!switchingTab && done && quiet >= (opening || looking ? 2 : 1))
+        const fastPressed = pressed && !same && !switchingTab;
+        const done =
+          fastPressed ||
+          (looking
+            ? moved || i > 2
+            : !early && ((!same && !waiting) || i > (opening ? 4 : 1)));
+        if (
+          !switchingTab &&
+          done &&
+          quiet >= (opening || (looking && !fastPressed) ? 2 : 1)
+        )
           break;
         if (this.now() >= until + (early ? patience : 0)) break;
       }

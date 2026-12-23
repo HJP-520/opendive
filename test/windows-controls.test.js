@@ -614,12 +614,16 @@ test("Windows UIA script penetrates UWP CoreWindow hosts and skips stale nodes",
     path.join(__dirname, "../app/controls/windows.js"),
     "utf8",
   );
-  assert.match(source, /cache\.Add\(AutomationElement\.ClassNameProperty\)/);
-  assert.match(source, /Windows\.UI\.Core\.CoreWindow/);
-  assert.match(source, /bool CoreHost\(AutomationElement element\)/);
-  assert.match(source, /!Allowed\(ancestor\) && !CoreHost\(ancestor\)/);
-  assert.match(source, /catch \(ElementNotAvailableException\)/);
-  assert.match(source, /Math\.Abs\(width - other\.width\) <= 1\.5/);
+  const csharp = fs.readFileSync(
+    path.join(__dirname, "../app/controls/windows-helper.cs"),
+    "utf8",
+  );
+  assert.match(csharp, /cache\.Add\(AutomationElement\.ClassNameProperty\)/);
+  assert.match(csharp, /Windows\.UI\.Core\.CoreWindow/);
+  assert.match(csharp, /bool CoreHost\(AutomationElement element\)/);
+  assert.match(csharp, /!Allowed\(ancestor\) && !CoreHost\(ancestor\)/);
+  assert.match(csharp, /catch \(ElementNotAvailableException\)/);
+  assert.match(csharp, /Math\.Abs\(width - other\.width\) <= 1\.5/);
   assert.match(source, /if \(worker !== child\) return;/);
 });
 
@@ -748,3 +752,101 @@ test("cold persistent snapshot waits up to 4800ms before timing out", async (t) 
   assert.equal(children[1].killed, true);
   assert.equal(await hungCold, null);
 });
+
+test("native OpenskyHelper.exe adapter launches directly without secrets and accepts large capture payloads", async (t) => {
+  let command;
+  const child = new EventEmitter();
+  child.exitCode = null;
+  child.stdin = new PassThrough();
+  child.stdout = new PassThrough();
+  child.lines = [];
+  child.stdin.on("data", (chunk) => child.lines.push(chunk.toString().trim()));
+  child.kill = () => {
+    child.killed = true;
+    child.exitCode = 1;
+    child.emit("close", 1);
+  };
+  const helperPath = "C:\\fake\\helper\\OpenskyHelper.exe";
+  const adapter = createAdapter(
+    (file, args, options) => {
+      command = { file, args, options };
+      return child;
+    },
+    { persistent: true, helperPath },
+  );
+  t.after(() => adapter.dispose());
+
+  assert.equal(adapter.stats().native, true);
+  const bigImage = "data:image/jpeg;base64," + "A".repeat(128 * 1024);
+  const shotPromise = adapter.capture({
+    x: 0,
+    y: 0,
+    width: 1920,
+    height: 1080,
+    maxDim: 1440,
+    quality: 78,
+    format: "jpeg",
+  });
+  await new Promise(setImmediate);
+  assert.equal(command.file, helperPath);
+  assert.deepEqual(command.args, []);
+  assert.equal(command.options.env.OPENAI_API_KEY, undefined);
+  assert.equal(command.options.env.OPENSKY_CUSTOM_API_KEY, undefined);
+  assert.deepEqual(JSON.parse(child.lines[0]), {
+    self: process.pid,
+    capture: true,
+    x: 0,
+    y: 0,
+    width: 1920,
+    height: 1080,
+    maxDim: 1440,
+    quality: 78,
+    format: "jpeg",
+  });
+  child.stdout.write(
+    JSON.stringify({ image: bigImage, width: 1440, height: 810 }) + "\n",
+  );
+  assert.deepEqual(await shotPromise, {
+    image: bigImage,
+    width: 1440,
+    height: 810,
+  });
+
+  // Malformed capture payloads are rejected.
+  const badPromise = adapter.capture({ x: 0, y: 0, width: 100, height: 100 });
+  await new Promise(setImmediate);
+  child.stdout.write(
+    JSON.stringify({ image: "http://evil", width: 100, height: 100 }) + "\n",
+  );
+  assert.equal(await badPromise, null);
+});
+
+test(
+  "real OpenskyHelper.exe warms quickly and captures screen frames",
+  { skip: process.platform !== "win32" },
+  async (t) => {
+    const { resolveHelperExe } = require("../app/controls/windows");
+    const helperPath = resolveHelperExe();
+    if (!helperPath) return t.skip("OpenskyHelper.exe not built yet");
+    const adapter = createAdapter(undefined, { persistent: true, helperPath });
+    t.after(() => adapter.dispose());
+    const start = performance.now();
+    const warmed = await adapter.warm();
+    const warmMs = performance.now() - start;
+    assert.equal(warmed, true);
+    assert.ok(warmMs < 500, `Expected warm < 500ms, got ${warmMs}ms`);
+    // Guard against headless/CI sessions with no interactive desktop.
+    const shot = await adapter.capture({
+      x: 0,
+      y: 0,
+      width: 64,
+      height: 64,
+      format: "jpeg",
+    });
+    if (shot !== null) {
+      assert.match(shot.image, /^data:image\/jpeg;base64,/);
+      assert.equal(shot.width, 64);
+      assert.equal(shot.height, 64);
+    }
+  },
+);

@@ -12,7 +12,8 @@
     "test": "node --test",
     "pack": "npm run servers && electron-builder --dir --config.appId=app.opensky.desktop.dev --config.mac.extendInfo.CFBundleDisplayName=\"Opensky Dev\"",
     "dist": "npm run servers && electron-builder",
-    "servers": "node scripts/whisper.js && node scripts/llama.js",
+    "servers": "node scripts/whisper.js && node scripts/llama.js && node scripts/build-win-helper.js",
+    "build:helper": "node scripts/build-win-helper.js",
     "whisper": "node scripts/whisper.js",
     "test:whisper": "node scripts/check-whisper.js",
     "test:llama": "node scripts/check-llama.js",
@@ -37,10 +38,15 @@
   },
   "build": {
     "appId": "app.opensky.desktop",
+    "electronLanguages": [
+      "en-US",
+      "zh-CN",
+      "zh-TW",
+      "ko"
+    ],
     "files": [
       "app/**",
-      "assets/**",
-      "!node_modules/@tesseract.js-data/eng/4.0.0/**"
+      "assets/**"
     ],
     "npmRebuild": false,
     "publish": {
@@ -86,7 +92,6 @@
       "files": [
         "app/**",
         "assets/**",
-        "!node_modules/@tesseract.js-data/eng/4.0.0/**",
         "!node_modules/@koromix/koffi-win32-*/**",
         "!node_modules/@koromix/koffi-linux-*/**"
       ]
@@ -94,20 +99,18 @@
     "win": {
       "extraResources": [
         {
+          "from": "vendor/helper/win-${arch}",
+          "to": "helper",
+          "filter": [
+            "OpenskyHelper.exe"
+          ]
+        },
+        {
           "from": "vendor/whisper/win-${arch}",
           "to": "whisper",
           "filter": [
             "whisper-server.exe",
             "whisper-server-compat.exe",
-            "ggml-base-q5_1.bin",
-            "LICENSE"
-          ]
-        },
-        {
-          "from": "vendor/llama/win-${arch}",
-          "to": "llama",
-          "filter": [
-            "llama-server.exe",
             "LICENSE"
           ]
         }
@@ -127,7 +130,6 @@
       "files": [
         "app/**",
         "assets/**",
-        "!node_modules/@tesseract.js-data/eng/4.0.0/**",
         "!node_modules/@koromix/koffi-darwin-*/**",
         "!node_modules/@koromix/koffi-linux-*/**"
       ]
@@ -147,7 +149,6 @@
       "files": [
         "app/**",
         "assets/**",
-        "!node_modules/@tesseract.js-data/eng/4.0.0/**",
         "!node_modules/koffi/**",
         "!node_modules/@koromix/**"
       ],
@@ -160,7 +161,7 @@
     "extraResources": [
       "LICENSE"
     ],
-    "compression": "normal",
+    "compression": "maximum",
     "toolsets": {
       "nsis": "1.2.1"
     },
@@ -180,10 +181,7 @@
     "prettier": "^3.10.3"
   },
   "dependencies": {
-    "@tesseract.js-data/eng": "1.0.0",
-    "electron-updater": "6.8.11",
     "koffi": "^3.5.0",
-    "tesseract-wasm": "0.11.0",
     "ws": "^8.23.2"
   },
   "license": "MIT",

@@ -94,6 +94,27 @@ class Access {
   warm(signal) {
     return this.keys?.adapter?.warm?.(signal) ?? this.adapter?.warm?.(signal);
   }
+  // Capture screen pixels via the native Windows helper without aborting an
+  // in-flight UIA lookup (windows.js serializes requests on its workerQueue).
+  async capture(options = {}) {
+    if (!this.can("capture")) return null;
+    const controller = new AbortController();
+    const timer = setTimeout(
+      () => controller.abort(),
+      options.timeoutMs ?? 2500,
+    );
+    try {
+      const result = await this.adapter.capture({
+        ...options,
+        signal: controller.signal,
+      });
+      return controller.signal.aborted ? null : result;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
   async run(method, target = {}) {
     if (
       !this.adapter ||

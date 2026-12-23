@@ -58,6 +58,7 @@ module.exports = async ({
     "/app/controls/mac.js",
     "/app/controls/linux.js",
     "/app/controls/windows.js",
+    "/app/controls/windows-helper.cs",
     "/app/label-worker.js",
     "/app/acting-lock.js",
     "/app/app-notes.js",
@@ -71,9 +72,6 @@ module.exports = async ({
     "/app/workflow-learning.js",
     "/app/coordinates.js",
     "/app/frame-ring.js",
-    "/node_modules/tesseract-wasm/dist/tesseract-core.wasm",
-    "/node_modules/tesseract-wasm/dist/tesseract-core-fallback.wasm",
-    "/node_modules/@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz",
   ]) {
     if (!entries.includes(file))
       throw Error("Missing application file: " + file);

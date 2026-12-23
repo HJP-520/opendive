@@ -46,12 +46,8 @@ const {
   isCancelCommand,
 } = require("./commands");
 const { windowsApps, openWindowsApp } = require("./windows-apps");
-const Live = require("./realtime");
-const { Gemini } = require("./gemini");
-const LocalVision = require("./local-vision");
-const MiniCPM = require("./minicpm");
-const { Vercel, CustomGateway, gatewayModels } = require("./vercel");
-const { DeepSeek, deepseekModels } = require("./deepseek");
+const { gatewayModels } = require("./vercel");
+const { deepseekModels } = require("./deepseek");
 const {
   ready,
   discover,
@@ -61,11 +57,10 @@ const {
   WhisperUnavailable,
 } = require("./local-services");
 const { WhisperServer } = require("./whisper");
-const { Subscription, Server } = require("./codex");
-const { OpenRouter, OpenRouterText, catalog } = require("./openrouter");
-const { OpenAI, Google } = require("./openai");
-const { TrustedRouter, trustedRouterModels } = require("./trustedrouter");
-const { OpenCodeGo, openCodeGoModels } = require("./opencode");
+const { Server } = require("./codex");
+const { catalog } = require("./openrouter");
+const { trustedRouterModels } = require("./trustedrouter");
+const { openCodeGoModels } = require("./opencode");
 const { createMcpBridge } = require("./mcp-bridge");
 const {
   createAppNotes,
@@ -213,7 +208,14 @@ const shortcuts = new LocalCommands();
 // actual input and capture, including native Wayland clients.
 // GNOME does the same through its desktop portal.
 const compositor = Boolean(driver.hypr || driver.gnome);
-if (compositor) app.commandLine.appendSwitch("ozone-platform", "x11");
+if (compositor) app?.commandLine?.appendSwitch?.("ozone-platform", "x11");
+if (app?.commandLine?.appendSwitch) {
+  app.commandLine.appendSwitch(
+    "disable-features",
+    "SpareRendererForSitePerProcess",
+  );
+  app.commandLine.appendSwitch("disable-background-networking");
+}
 // Electron selects Wayland or X11 before running this file. Let the GNOME
 // relaunch pass the original environment to Opensky itself, once.
 const relaunch =
@@ -224,6 +226,9 @@ const providerEnv = relaunch ? {} : takeProviderEnvironment(process.env);
 const mac = process.platform === "darwin";
 let bar,
   overlay,
+  overlayReady = false,
+  pendingMark = null,
+  overlayIdleTimer = null,
   presence,
   setup,
   hotkey,
@@ -273,7 +278,12 @@ const packagedPrograms = (name) =>
       );
 function packagedWhisper() {
   if (linux || process.env.OPENSKY_WHISPER_PORT) return;
-  const server = new WhisperServer(packagedPrograms("whisper"));
+  const server = new WhisperServer(
+    packagedPrograms("whisper"),
+    process.platform === "win32"
+      ? { modelDir: path.join(app.getPath("userData"), "models", "whisper") }
+      : {},
+  );
   server.incomplete = !server.available();
   // From source, people may not have built it. An installed app always has it.
   if (server.incomplete && !app.isPackaged) return;
@@ -1134,11 +1144,54 @@ function watchEscape() {
       escapeTime = now;
     });
 }
+function ensureOverlay() {
+  clearTimeout(overlayIdleTimer);
+  overlayIdleTimer = null;
+  if (overlay && !overlay.isDestroyed()) return overlay;
+  const type = driver.gnome ? { type: "toolbar" } : {};
+  overlayReady = false;
+  const win = (overlay = windowFor("overlay", {
+    focusable: false,
+    ...type,
+    ...primary().bounds,
+  }));
+  win.setIgnoreMouseEvents(true);
+  win.setContentProtection?.(true);
+  win.webContents.once("did-finish-load", () => {
+    if (overlay !== win || win.isDestroyed()) return;
+    overlayReady = true;
+    if (pendingMark) {
+      const next = pendingMark;
+      pendingMark = null;
+      win.webContents.send("mark", next);
+    }
+  });
+  win.once("closed", () => {
+    if (overlay === win) {
+      overlay = null;
+      overlayReady = false;
+    }
+  });
+  return win;
+}
 function clearOverlay() {
   clearTimeout(clearMarks);
+  pendingMark = null;
   if (overlay && !overlay.isDestroyed()) {
     overlay.hide();
-    overlay.webContents.send("clear");
+    if (overlayReady) overlay.webContents.send("clear");
+    clearTimeout(overlayIdleTimer);
+    overlayIdleTimer = setTimeout(() => {
+      if (
+        overlay &&
+        !overlay.isDestroyed() &&
+        !overlay.isVisible() &&
+        !numbers.active
+      ) {
+        overlay.destroy();
+      }
+    }, 60_000);
+    overlayIdleTimer.unref?.();
   }
 }
 const sharing = createShare(async () => {
@@ -1408,6 +1461,23 @@ async function media(kind, arg) {
       img = img.resize(width >= height ? { width: 1440 } : { height: 1440 });
     return "data:image/jpeg;base64," + img.toJPEG(78).toString("base64");
   }
+  if (
+    process.platform === "win32" &&
+    !compositor &&
+    kind !== "record" &&
+    guard?.access?.can?.("capture")
+  ) {
+    try {
+      const bounds = displayPixels(screen, driver, shared());
+      const shot = await guard.access.capture({
+        ...bounds,
+        ...(kind === "crop"
+          ? { crop: arg, format: "png" }
+          : { maxDim: 1440, quality: 78, format: "jpeg" }),
+      });
+      if (shot?.image) return shot.image;
+    } catch {}
+  }
   return new Promise((resolve, reject) => {
     const id = ++requestId;
     const timer = setTimeout(
@@ -1424,10 +1494,12 @@ async function media(kind, arg) {
   });
 }
 function mark(s) {
-  if (!overlay || overlay.isDestroyed()) return;
-  if (!overlay.isVisible()) overlay.setBounds(shared().bounds);
-  overlay.showInactive();
-  overlay.webContents.send("mark", s);
+  const win = ensureOverlay();
+  if (!win || win.isDestroyed()) return;
+  if (!win.isVisible()) win.setBounds(shared().bounds);
+  win.showInactive();
+  if (overlayReady) win.webContents.send("mark", s);
+  else pendingMark = s;
   clearTimeout(clearMarks);
   const ttl =
     Number.isFinite(s.ttlMs) && s.ttlMs > 0 ? Math.min(30000, s.ttlMs) : 7000;
@@ -2188,23 +2260,26 @@ function connect() {
   if (slots[mode] && mode !== "custom" && !key)
     throw Error("Check your " + serviceName(mode) + " API key.");
   const Client = {
-    chatgpt: Subscription,
-    openai: OpenAI,
-    google: Google,
-    api: Live,
-    gemini: Gemini,
-    routerlive: Gemini,
-    here: LocalVision,
-    ollama: LocalVision,
-    studio: LocalVision,
-    minicpm: MiniCPM,
-    openrouter: config.routerAudio ? OpenRouter : OpenRouterText,
-    trustedrouter: TrustedRouter,
-    opencode: OpenCodeGo,
-    vercel: Vercel,
-    deepseek: DeepSeek,
-    custom: CustomGateway,
-  }[mode];
+    chatgpt: () => require("./codex").Subscription,
+    openai: () => require("./openai").OpenAI,
+    google: () => require("./openai").Google,
+    api: () => require("./realtime"),
+    gemini: () => require("./gemini").Gemini,
+    routerlive: () => require("./gemini").Gemini,
+    here: () => require("./local-vision"),
+    ollama: () => require("./local-vision"),
+    studio: () => require("./local-vision"),
+    minicpm: () => require("./minicpm"),
+    openrouter: () =>
+      config.routerAudio
+        ? require("./openrouter").OpenRouter
+        : require("./openrouter").OpenRouterText,
+    trustedrouter: () => require("./trustedrouter").TrustedRouter,
+    opencode: () => require("./opencode").OpenCodeGo,
+    vercel: () => require("./vercel").Vercel,
+    deepseek: () => require("./deepseek").DeepSeek,
+    custom: () => require("./vercel").CustomGateway,
+  }[mode]();
   let settled;
   // Only when a request is on its way. While somebody is still talking, the
   // bar stays, with Stop in reach.
@@ -2822,6 +2897,9 @@ function cleanup() {
   clearTimeout(idleTimer);
   clearTimeout(escapeTimer);
   clearTimeout(clearMarks);
+  clearTimeout(overlayIdleTimer);
+  overlayIdleTimer = null;
+  pendingMark = null;
   updates.schedule(false);
   winHooks.stop();
   try {
@@ -2896,13 +2974,6 @@ else
     // GNOME forgets skipTaskbar when a window hides, then announces that it
     // “is ready” each time it returns. A toolbar never gets that notification.
     const type = driver.gnome ? { type: "toolbar" } : {};
-    overlay = windowFor("overlay", {
-      focusable: false,
-      ...type,
-      ...primary().bounds,
-    });
-    overlay.setIgnoreMouseEvents(true);
-    overlay.setContentProtection?.(true);
     bar = windowFor("bar", {
       ...compact,
       ...(mac ? { type: "panel" } : type),
@@ -2926,8 +2997,16 @@ else
     if (!waylandOnly) {
       // Before the first connection, while the windows load.
       trustSystem();
+      const defaultLlama = packagedPrograms("llama");
+      const userLlama = path.join(app.getPath("userData"), "bin", "llama");
+      const llamaPrograms =
+        process.platform === "win32" &&
+        !fs.existsSync(path.join(defaultLlama, "llama-server.exe")) &&
+        fs.existsSync(path.join(userLlama, "llama-server.exe"))
+          ? userLlama
+          : defaultLlama;
       onDevice = new OnDevice({
-        programs: packagedPrograms("llama"),
+        programs: llamaPrograms,
         folder: path.join(app.getPath("userData"), "models"),
         changed: (state) => setup?.send("onDevice", state),
       });

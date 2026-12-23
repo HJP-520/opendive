@@ -14,10 +14,16 @@ for (const [platform, key] of [
   ["darwin", "mac"],
   ["win32", "win"],
 ]) {
-  const folders = {
-    whisper: files(platform),
-    llama: [program(platform), "LICENSE"],
-  };
+  const folders =
+    platform === "win32"
+      ? {
+          helper: ["OpenskyHelper.exe"],
+          whisper: files(platform),
+        }
+      : {
+          whisper: files(platform),
+          llama: [program(platform), "LICENSE"],
+        };
   test(`${key} packages only the expected speech and model files`, (t) => {
     const root = fs.mkdtempSync(join(tmpdir(), "opensky-programs-"));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -38,11 +44,13 @@ for (const [platform, key] of [
       fs.unlinkSync(stale);
       const needed = join(root, name, expected[0]);
       fs.unlinkSync(needed);
-      assert.throws(check, /Missing (?:whisper|llama) component/);
+      assert.throws(check, /Missing (?:helper|whisper|llama) component/);
       fs.writeFileSync(needed, "fixture");
     }
-    fs.writeFileSync(join(root, "whisper", model), "other");
-    assert.throws(check, /does not match its checksum/);
+    if (platform !== "win32") {
+      fs.writeFileSync(join(root, "whisper", model), "other");
+      assert.throws(check, /does not match its checksum/);
+    }
   });
   test(`${key} copies nothing else from the build folders`, () => {
     for (const { to, filter } of build[key].extraResources)

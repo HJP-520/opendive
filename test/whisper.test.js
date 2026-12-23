@@ -237,3 +237,42 @@ test("voice problems never ask people to start a server", () => {
       assert.notEqual(translate(locale, text), text, locale);
   }
 });
+
+test("Windows WhisperServer downloads the missing model into modelDir before launch", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "opensky-whisper-bin-"));
+  const modelDir = fs.mkdtempSync(
+    path.join(os.tmpdir(), "opensky-whisper-model-"),
+  );
+  t.after(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(modelDir, { recursive: true, force: true });
+  });
+  for (const name of files("win32")) fs.writeFileSync(path.join(dir, name), "");
+  const fetched = [];
+  const server = new WhisperServer(dir, {
+    platform: "win32",
+    modelDir,
+    request: healthy,
+    fetchModel: async (item, dest) => {
+      fetched.push({ item, dest });
+      fs.writeFileSync(dest, "model-bytes");
+    },
+    spawn: (program, args, { cwd }) => {
+      const child = new EventEmitter();
+      Object.assign(child, {
+        program,
+        args,
+        cwd,
+        stdin: Object.assign(new EventEmitter(), { end() {} }),
+        kill() {},
+      });
+      assert.equal(cwd, modelDir);
+      return child;
+    },
+  });
+  assert.equal(server.available(), true);
+  await server.start();
+  assert.equal(fetched.length, 1);
+  assert.match(fetched[0].item.url, /ggml-base-q5_1\.bin$/);
+  assert.equal(fetched[0].dest, path.join(modelDir, "ggml-base-q5_1.bin"));
+});

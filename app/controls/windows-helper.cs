@@ -1,0 +1,906 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Windows;
+using System.Windows.Automation;
+
+public sealed class ControlInfo {
+  public string id, role, name;
+  public double x, y, width, height;
+  public bool? state;
+  public int? childCount;
+
+  public bool Same(ControlInfo other) {
+    return other != null && id == other.id && role == other.role && name == other.name &&
+      Math.Abs(x - other.x) <= 1.5 && Math.Abs(y - other.y) <= 1.5 &&
+      Math.Abs(width - other.width) <= 1.5 && Math.Abs(height - other.height) <= 1.5 &&
+      state == other.state;
+  }
+}
+
+[ComImport, Guid("30CBE57D-D9D0-452A-AB13-7AC5AC4825EE"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IUIAutomationCom {
+  void CompareElements();
+  void CompareRuntimeIds();
+  void GetRootElement();
+  void ElementFromHandle();
+  void ElementFromPoint();
+  [PreserveSig] int GetFocusedElement(out IUIAutomationElementCom element);
+}
+
+[ComImport, Guid("D22108AA-8AC5-49A5-837B-37BBB3D7591E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IUIAutomationElementCom {
+  void SetFocus();
+  void GetRuntimeId();
+  void FindFirst();
+  void FindAll();
+  void FindFirstBuildCache();
+  void FindAllBuildCache();
+  void BuildUpdatedCache();
+  void GetCurrentPropertyValue();
+  void GetCurrentPropertyValueEx();
+  void GetCachedPropertyValue();
+  void GetCachedPropertyValueEx();
+  [PreserveSig] int GetCurrentPatternAs(int patternId, ref Guid riid, [MarshalAs(UnmanagedType.IUnknown)] out object pattern);
+  void GetCachedPatternAs();
+  [PreserveSig] int GetCurrentPattern(int patternId, [MarshalAs(UnmanagedType.IUnknown)] out object pattern);
+}
+
+[ComImport, Guid("17E21576-996C-4870-99D9-BFF323380C06"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IUIAutomationTextEditPatternCom {
+  void RangeFromPoint();
+  void RangeFromChild();
+  void GetSelection();
+  void GetVisibleRanges();
+  void get_DocumentRange();
+  void get_SupportedTextSelection();
+  [PreserveSig] int GetActiveComposition([MarshalAs(UnmanagedType.IUnknown)] out object range);
+  [PreserveSig] int GetConversionTarget([MarshalAs(UnmanagedType.IUnknown)] out object range);
+}
+
+public static class ImeProbe {
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern int GetWindowThreadProcessId(IntPtr window, out int pid);
+  static readonly Guid ClsidUia8 = new Guid("E22AD333-B25F-460C-83D0-0581107395C9");
+  static readonly Guid IidTextEdit = new Guid("17E21576-996C-4870-99D9-BFF323380C06");
+
+  public static bool IsComposing(int self) {
+    object uiaObj = null;
+    IUIAutomationElementCom focused = null;
+    object patObj = null;
+    object rangeObj = null;
+    try {
+      IntPtr hwnd = GetForegroundWindow();
+      int owner = 0;
+      if (hwnd == IntPtr.Zero || GetWindowThreadProcessId(hwnd, out owner) == 0 || owner <= 0 || owner == self)
+        return false;
+      var t = Type.GetTypeFromCLSID(ClsidUia8);
+      if (t == null) return false;
+      uiaObj = Activator.CreateInstance(t);
+      var uia = (IUIAutomationCom)uiaObj;
+      if (uia.GetFocusedElement(out focused) != 0 || focused == null) return false;
+      Guid iid = IidTextEdit;
+      if (focused.GetCurrentPatternAs(10032, ref iid, out patObj) != 0 || patObj == null) return false;
+      var pat = (IUIAutomationTextEditPatternCom)patObj;
+      return pat.GetActiveComposition(out rangeObj) == 0 && rangeObj != null;
+    } catch {
+      return false;
+    } finally {
+      if (rangeObj != null) Marshal.ReleaseComObject(rangeObj);
+      if (patObj != null) Marshal.ReleaseComObject(patObj);
+      if (focused != null) Marshal.ReleaseComObject(focused);
+      if (uiaObj != null) Marshal.ReleaseComObject(uiaObj);
+    }
+  }
+}
+
+public sealed class Place {
+  public string id;
+  public double x, y, width, height;
+
+  public static Place From(Rect box) {
+    return box.IsEmpty || box.Width < 1 || box.Height < 1 ? null :
+      new Place { x = box.X, y = box.Y, width = box.Width, height = box.Height };
+  }
+}
+
+public sealed class FocusInfo {
+  public string window;
+  public Place frame, field, outer, visible;
+}
+
+public sealed class ActiveWindow {
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern int GetWindowThreadProcessId(IntPtr window, out int pid);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+  [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr window);
+  [DllImport("user32.dll")] static extern bool IsIconic(IntPtr window);
+  [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr window);
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out WindowRect rect);
+  [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(
+    IntPtr window, int attribute, out WindowRect rect, int size);
+  struct WindowRect {
+    public int left, top, right, bottom;
+    public Place Box() {
+      return new Place { x = left, y = top, width = right - left, height = bottom - top };
+    }
+  }
+  [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+  [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr window, int flags);
+  [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Pixel point);
+  struct Pixel { public int x, y; }
+
+  public string window;
+  public List<ControlInfo> controls = new List<ControlInfo>();
+  public bool truncated;
+  public bool pointerOnly;
+  readonly IntPtr handle;
+  readonly int owner, self;
+  readonly AutomationElement root;
+  readonly CacheRequest cache = new CacheRequest();
+  readonly TreeWalker walker = TreeWalker.ControlViewWalker;
+  readonly Stopwatch timer = Stopwatch.StartNew();
+  int remaining = 320;
+  AutomationElement target;
+
+  static string Identity(AutomationElement element, string prefix) {
+    int[] id = element.GetRuntimeId();
+    if (id == null || id.Length == 0) throw new InvalidOperationException();
+    using (var sha = SHA256.Create()) {
+      var bytes = Encoding.UTF8.GetBytes(prefix + ":" + String.Join(".", id));
+      return BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();
+    }
+  }
+
+  public ActiveWindow(int self) {
+    this.self = self;
+    // PER_MONITOR_AWARE_V2 keeps the native hit test in UIA physical pixels.
+    if (SetThreadDpiAwarenessContext(new IntPtr(-4)) == IntPtr.Zero)
+      throw new InvalidOperationException();
+    handle = GetForegroundWindow();
+    GetWindowThreadProcessId(handle, out owner);
+    if (self <= 0 || owner == self || owner <= 0 || !Active()) throw new InvalidOperationException();
+    root = AutomationElement.FromHandle(handle);
+    if (root.Current.ProcessId == self || root.Current.IsPassword || root.Current.IsOffscreen)
+      throw new InvalidOperationException();
+    using (var app = Process.GetProcessById(owner))
+      window = Identity(root, owner + ":" + app.StartTime.Ticks + ":" + handle);
+    cache.Add(AutomationElement.ControlTypeProperty);
+    cache.Add(AutomationElement.ClassNameProperty);
+    cache.Add(AutomationElement.ProcessIdProperty);
+    cache.Add(AutomationElement.IsPasswordProperty);
+    cache.Add(AutomationElement.IsOffscreenProperty);
+    cache.Add(AutomationElement.IsEnabledProperty);
+    cache.Add(AutomationElement.BoundingRectangleProperty);
+  }
+
+  public bool Active() {
+    int pid;
+    return handle != IntPtr.Zero && GetForegroundWindow() == handle &&
+      GetWindowThreadProcessId(handle, out pid) != 0 && pid == owner &&
+      IsWindowVisible(handle) && IsWindowEnabled(handle) && !IsIconic(handle);
+  }
+
+  // Which control gets the keys. Only an opaque ID and a place. Its name, kind
+  // and text are never asked for.
+  public static FocusInfo Focus(int self) {
+    var view = new ActiveWindow(self);
+    var info = new FocusInfo {
+      window = view.window, frame = Place.From(view.root.Current.BoundingRectangle)
+    };
+    try {
+      var element = AutomationElement.FocusedElement;
+      if (element != null && element.Current.ProcessId != self && element.Current.HasKeyboardFocus &&
+          !Automation.Compare(element, view.root)) {
+        var field = Place.From(element.Current.BoundingRectangle);
+        if (field != null) {
+          field.id = Identity(element, view.window);
+          info.field = field;
+        }
+      }
+    } catch (Exception) {
+      info.field = null;
+    }
+    // GetWindowRect includes invisible resize borders on maximized windows.
+    // DWM reports the visible frame in the same physical screen coordinates.
+    WindowRect outer, visible;
+    if (IsZoomed(view.handle) && GetWindowRect(view.handle, out outer) &&
+        DwmGetWindowAttribute(view.handle, 9 /* DWMWA_EXTENDED_FRAME_BOUNDS */,
+          out visible, Marshal.SizeOf(typeof(WindowRect))) == 0) {
+      info.outer = outer.Box();
+      info.visible = visible.Box();
+    }
+    return view.Active() ? info : null;
+  }
+
+  bool Allowed(AutomationElement element) {
+    var info = element.Cached;
+    var type = info.ControlType;
+    return info.ProcessId > 0 && info.ProcessId != self && info.IsEnabled && !info.IsPassword && !info.IsOffscreen &&
+      type != ControlType.Spinner &&
+      type != ControlType.Window;
+  }
+
+  // UWP/WinUI apps (Calculator, Settings, etc.) host interactive controls inside
+  // a Windows.UI.Core.CoreWindow child under ApplicationFrameWindow. Traverse
+  // through it without exposing the host window itself as a clickable control.
+  bool CoreHost(AutomationElement element) {
+    var info = element.Cached;
+    return info.ProcessId > 0 && info.ProcessId != self && info.IsEnabled &&
+      !info.IsPassword && !info.IsOffscreen &&
+      info.ControlType == ControlType.Window &&
+      String.Equals(info.ClassName, "Windows.UI.Core.CoreWindow", StringComparison.Ordinal);
+  }
+
+  static string Role(ControlType type) {
+    if (type == ControlType.Button) return "button";
+    if (type == ControlType.Hyperlink) return "link";
+    if (type == ControlType.CheckBox) return "checkbox";
+    if (type == ControlType.TabItem) return "tab";
+    if (type == ControlType.RadioButton) return "radio";
+    if (type == ControlType.MenuItem) return "menuitem";
+    if (type == ControlType.Edit) return "field";
+    if (type == ControlType.ComboBox) return "combobox";
+    if (type == ControlType.ListItem || type == ControlType.TreeItem) return "listitem";
+    return null;
+  }
+
+  AutomationElement Hit(int x, int y) {
+    var hwnd = WindowFromPoint(new Pixel { x = x, y = y });
+    if (hwnd == IntPtr.Zero || GetAncestor(hwnd, 2 /* GA_ROOT */) != handle) return null;
+    AutomationElement element;
+    using (cache.Activate()) {
+      element = AutomationElement.FromPoint(new Point(x, y));
+    }
+    // A button's caption or icon can be the deepest element at its center.
+    for (int i = 0; i < 4 && element != null; i++) {
+      var type = element.Cached.ControlType;
+      if (type != ControlType.Text && type != ControlType.Image) return element;
+      element = walker.GetParent(element, cache);
+    }
+    return null;
+  }
+
+  // Ignore UIA defaults. A missing pattern must never look like "off".
+  static bool? State(AutomationElement element, string role) {
+    if (role == "checkbox" || role == "switch") {
+      var value = element.GetCurrentPropertyValue(TogglePattern.ToggleStateProperty, true);
+      if (value is ToggleState) {
+        if ((ToggleState)value == ToggleState.On) return true;
+        if ((ToggleState)value == ToggleState.Off) return false;
+      }
+    } else if (role == "radio" || role == "tab") {
+      return element.GetCurrentPropertyValue(SelectionItemPattern.IsSelectedProperty, true) as bool?;
+    } else if (role == "menuitem") {
+      var value = element.GetCurrentPropertyValue(ExpandCollapsePattern.ExpandCollapseStateProperty, true);
+      if (value is ExpandCollapseState) {
+        if ((ExpandCollapseState)value == ExpandCollapseState.Expanded) return true;
+        if ((ExpandCollapseState)value == ExpandCollapseState.Collapsed) return false;
+      }
+    }
+    return null;
+  }
+
+  ControlInfo Read(AutomationElement element) {
+    var info = element.Cached;
+    string role = Role(info.ControlType);
+    var box = info.BoundingRectangle;
+    if (role == null || box.IsEmpty || box.Width < 1 || box.Height < 1) return null;
+    int x = checked((int)Math.Floor(box.X + box.Width / 2));
+    int y = checked((int)Math.Floor(box.Y + box.Height / 2));
+    var hit = Hit(x, y);
+    if (hit == null || !Automation.Compare(element, hit)) return null;
+    if (role == "button" && (bool)element.GetCurrentPropertyValue(AutomationElement.IsTogglePatternAvailableProperty))
+      role = "switch";
+    // Never cache Name across the tree or inspect text/value patterns.
+    string name = element.Current.Name;
+    if (String.IsNullOrWhiteSpace(name) || name.Length > 96) return null;
+    return new ControlInfo {
+      id = Identity(element, info.ProcessId.ToString()), role = role, name = name,
+      state = State(element, role),
+      x = box.X, y = box.Y, width = box.Width, height = box.Height
+    };
+  }
+
+  static string ContainerRole(ControlType type) {
+    if (type == ControlType.Pane) return "panel";
+    if (type == ControlType.ToolBar) return "toolbar";
+    if (type == ControlType.Group) return "group";
+    if (type == ControlType.Tab) return "tabbar";
+    if (type == ControlType.MenuBar || type == ControlType.Menu) return "menu";
+    if (type == ControlType.Document || type == ControlType.Tree || type == ControlType.List) return "document";
+    return null;
+  }
+
+  bool Done(bool named, int limitCount = 96) {
+    // A local name lookup must finish the walk to establish uniqueness.
+    // Keep the ordinary model map small even on a busy desktop.
+    if (remaining <= 0 || timer.ElapsedMilliseconds >= (named ? 3000 : 300) ||
+        (!named && controls.Count >= limitCount))
+      truncated = true;
+    return truncated;
+  }
+
+  ControlInfo ReadContainer(AutomationElement element) {
+    var info = element.Cached;
+    string role = ContainerRole(info.ControlType);
+    var box = info.BoundingRectangle;
+    if (role == null || box.IsEmpty || box.Width < 8 || box.Height < 8) return null;
+    string name = element.Current.Name;
+    if (String.IsNullOrWhiteSpace(name) || name.Length > 96) return null;
+    int count = 0;
+    try {
+      var child = walker.GetFirstChild(element, cache);
+      while (child != null && count < 64) {
+        try {
+          if (Allowed(child) || CoreHost(child)) count++;
+        } catch (ElementNotAvailableException) {}
+        try {
+          child = walker.GetNextSibling(child, cache);
+        } catch (ElementNotAvailableException) {
+          break;
+        }
+      }
+    } catch {}
+    return new ControlInfo {
+      id = Identity(element, info.ProcessId.ToString()), role = role, name = name,
+      childCount = count,
+      x = box.X, y = box.Y, width = box.Width, height = box.Height
+    };
+  }
+
+  AutomationElement FindById(AutomationElement parent, string rootId, ref int budget, Stopwatch sw) {
+    if (parent == null || budget <= 0 || sw.ElapsedMilliseconds >= 400) return null;
+    AutomationElement node;
+    try {
+      node = walker.GetFirstChild(parent, cache);
+    } catch (ElementNotAvailableException) {
+      return null;
+    }
+    while (node != null && budget > 0 && sw.ElapsedMilliseconds < 400) {
+      budget--;
+      try {
+        if (Allowed(node)) {
+          try {
+            if (Identity(node, node.Cached.ProcessId.ToString()) == rootId) return node;
+          } catch {}
+          var nested = FindById(node, rootId, ref budget, sw);
+          if (nested != null) return nested;
+        } else if (CoreHost(node)) {
+          var nested = FindById(node, rootId, ref budget, sw);
+          if (nested != null) return nested;
+        }
+      } catch (ElementNotAvailableException) {}
+      try {
+        node = walker.GetNextSibling(node, cache);
+      } catch (ElementNotAvailableException) {
+        break;
+      }
+    }
+    return null;
+  }
+
+  public void Walk() { Visit(root, 0, false); }
+  public void Walk(bool named) { Visit(root, 0, named); }
+  public void Walk(bool named, string mode, string rootId) {
+    bool skeleton = String.Equals(mode, "skeleton", StringComparison.OrdinalIgnoreCase);
+    AutomationElement start = root;
+    if (!String.IsNullOrEmpty(rootId)) {
+      int budget = 600;
+      var sw = Stopwatch.StartNew();
+      start = FindById(root, rootId, ref budget, sw);
+      if (start == null) return;
+    }
+    if (skeleton) {
+      VisitSkeleton(start, 0);
+      return;
+    }
+    Visit(start, 0, named);
+  }
+
+  void VisitSkeleton(AutomationElement parent, int depth) {
+    if (Done(false, 64) || depth >= 8) return;
+    AutomationElement node;
+    try {
+      node = walker.GetFirstChild(parent, cache);
+    } catch (ElementNotAvailableException) {
+      return;
+    }
+    if (depth >= 8 && node != null) { truncated = true; return; }
+    while (node != null && !Done(false, 64)) {
+      remaining--;
+      try {
+        if (Allowed(node)) {
+          var row = ReadContainer(node) ?? Read(node);
+          if (row != null) controls.Add(row);
+          VisitSkeleton(node, depth + 1);
+        } else if (CoreHost(node)) {
+          VisitSkeleton(node, depth + 1);
+        }
+      } catch (ElementNotAvailableException) {}
+      if (Done(false, 64)) return;
+      try {
+        node = walker.GetNextSibling(node, cache);
+      } catch (ElementNotAvailableException) {
+        break;
+      }
+    }
+  }
+
+  void Visit(AutomationElement parent, int depth, bool named) {
+    if (Done(named) || (!named && depth >= 32)) return;
+    AutomationElement node;
+    try {
+      node = walker.GetFirstChild(parent, cache);
+    } catch (ElementNotAvailableException) {
+      return;
+    }
+    if (depth >= 32 && node != null) { truncated = true; return; }
+    while (node != null && !Done(named)) {
+      remaining--;
+      try {
+        if (Allowed(node)) {
+          var row = Read(node);
+          if (row != null) controls.Add(row);
+          Visit(node, depth + 1, named);
+        } else if (CoreHost(node)) {
+          Visit(node, depth + 1, named);
+        }
+      } catch (ElementNotAvailableException) {}
+      if (Done(named)) return;
+      try {
+        node = walker.GetNextSibling(node, cache);
+      } catch (ElementNotAvailableException) {
+        break;
+      }
+    }
+  }
+
+  static bool CanActivate(AutomationElement node, string role, bool headless) {
+    object pattern;
+    if (!headless) {
+      return role == "button" && node.TryGetCurrentPattern(InvokePattern.Pattern, out pattern);
+    }
+    if (role == "button" || role == "link")
+      return node.TryGetCurrentPattern(InvokePattern.Pattern, out pattern);
+    if (role == "checkbox" || role == "switch")
+      return node.TryGetCurrentPattern(TogglePattern.Pattern, out pattern);
+    if (role == "tab" || role == "radio")
+      return node.TryGetCurrentPattern(SelectionItemPattern.Pattern, out pattern);
+    if (role == "menuitem")
+      return node.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out pattern) ||
+        node.TryGetCurrentPattern(InvokePattern.Pattern, out pattern);
+    return false;
+  }
+
+  public void Probe(int x, int y) { Probe(x, y, false); }
+  public void Probe(int x, int y, bool headless) {
+    var hit = Hit(x, y);
+    if (hit == null || !Allowed(hit)) return;
+    var node = hit;
+    var ancestor = node;
+    for (int depth = 0; depth < 32 && ancestor != null; depth++) {
+      if (!Allowed(ancestor) && !CoreHost(ancestor)) return;
+      ancestor = walker.GetParent(ancestor, cache);
+      if (ancestor != null && Automation.Compare(ancestor, root)) {
+        var row = Read(node);
+        if (row == null) return;
+        // A visible control may lack a direct UIA pattern. Keep its identity for
+        // read-only checks, and fall back to pointer clicking instead of invoking.
+        pointerOnly = !CanActivate(node, row.role, headless) && (headless || row.role == "button");
+        if (!pointerOnly && CanActivate(node, row.role, headless)) target = node;
+        controls.Add(row);
+        return;
+      }
+    }
+  }
+
+  public bool Press() { return Activate(false); }
+  public bool Activate(bool headless) {
+    if (target == null || controls.Count != 1) return false;
+    string role = controls[0].role;
+    if (!headless && role != "button") return false;
+    var current = target.GetUpdatedCache(cache);
+    if (!Allowed(current) || !controls[0].Same(Read(current)) ||
+        !current.Current.IsEnabled || !Active()) return false;
+    object pattern;
+    if (!headless || role == "button" || role == "link") {
+      if (!target.TryGetCurrentPattern(InvokePattern.Pattern, out pattern)) return false;
+      ((InvokePattern)pattern).Invoke();
+      return true;
+    }
+    if (role == "checkbox" || role == "switch") {
+      if (!target.TryGetCurrentPattern(TogglePattern.Pattern, out pattern)) return false;
+      ((TogglePattern)pattern).Toggle();
+      return true;
+    }
+    if (role == "tab" || role == "radio") {
+      if (!target.TryGetCurrentPattern(SelectionItemPattern.Pattern, out pattern)) return false;
+      ((SelectionItemPattern)pattern).Select();
+      return true;
+    }
+    if (role == "menuitem") {
+      if (target.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out pattern)) {
+        var expand = (ExpandCollapsePattern)pattern;
+        var st = expand.Current.ExpandCollapseState;
+        if (st == ExpandCollapseState.Expanded) expand.Collapse();
+        else if (st == ExpandCollapseState.Collapsed) expand.Expand();
+        else return false;
+        return true;
+      }
+      if (target.TryGetCurrentPattern(InvokePattern.Pattern, out pattern)) {
+        ((InvokePattern)pattern).Invoke();
+        return true;
+      }
+    }
+    return false;
+  }
+}
+
+#if HELPER_EXE
+public sealed class CaptureResult {
+  public string image;
+  public int width, height;
+}
+
+public static class ScreenCapture {
+  static System.Drawing.Imaging.ImageCodecInfo FindEncoder(System.Drawing.Imaging.ImageFormat format) {
+    foreach (var codec in System.Drawing.Imaging.ImageCodecInfo.GetImageEncoders()) {
+      if (codec.FormatID == format.Guid) return codec;
+    }
+    return null;
+  }
+
+  public static CaptureResult Grab(
+    int x,
+    int y,
+    int width,
+    int height,
+    bool hasCrop,
+    double cropX,
+    double cropY,
+    double cropW,
+    double cropH,
+    int maxDim,
+    int quality,
+    string format
+  ) {
+    if (width <= 0 || height <= 0) return null;
+    int srcX = x, srcY = y, srcW = width, srcH = height;
+    if (hasCrop) {
+      int cx = (int)Math.Floor((width * cropX) / 1000.0);
+      int cy = (int)Math.Floor((height * cropY) / 1000.0);
+      int cw = Math.Max(1, (int)Math.Floor((width * cropW) / 1000.0));
+      int ch = Math.Max(1, (int)Math.Floor((height * cropH) / 1000.0));
+      if (cx < 0) cx = 0;
+      if (cy < 0) cy = 0;
+      if (cx >= width) cx = width - 1;
+      if (cy >= height) cy = height - 1;
+      if (cx + cw > width) cw = width - cx;
+      if (cy + ch > height) ch = height - cy;
+      srcX = x + cx;
+      srcY = y + cy;
+      srcW = Math.Max(1, cw);
+      srcH = Math.Max(1, ch);
+    }
+
+    bool usePng = hasCrop || String.Equals(format, "png", StringComparison.OrdinalIgnoreCase);
+    int limit = maxDim > 0 ? maxDim : 1440;
+    double scale = usePng ? 1.0 : Math.Min(1.0, (double)limit / Math.Max(srcW, srcH));
+    int outW = Math.Max(1, (int)Math.Round(srcW * scale));
+    int outH = Math.Max(1, (int)Math.Round(srcH * scale));
+
+    using (var raw = new System.Drawing.Bitmap(srcW, srcH, System.Drawing.Imaging.PixelFormat.Format24bppRgb)) {
+      using (var g = System.Drawing.Graphics.FromImage(raw)) {
+        g.CopyFromScreen(
+          srcX,
+          srcY,
+          0,
+          0,
+          new System.Drawing.Size(srcW, srcH),
+          System.Drawing.CopyPixelOperation.SourceCopy
+        );
+      }
+
+      System.Drawing.Bitmap target = raw;
+      System.Drawing.Bitmap resized = null;
+      try {
+        if (outW != srcW || outH != srcH) {
+          resized = new System.Drawing.Bitmap(outW, outH, System.Drawing.Imaging.PixelFormat.Format24bppRgb);
+          using (var g = System.Drawing.Graphics.FromImage(resized)) {
+            g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+            g.CompositingQuality = System.Drawing.Drawing2D.CompositingQuality.HighSpeed;
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.HighSpeed;
+            g.DrawImage(raw, 0, 0, outW, outH);
+          }
+          target = resized;
+        }
+        using (var ms = new System.IO.MemoryStream()) {
+          if (usePng) {
+            target.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
+            return new CaptureResult {
+              image = "data:image/png;base64," + Convert.ToBase64String(ms.ToArray()),
+              width = outW,
+              height = outH
+            };
+          }
+          int q = quality >= 1 && quality <= 100 ? quality : 78;
+          var encoder = FindEncoder(System.Drawing.Imaging.ImageFormat.Jpeg);
+          if (encoder == null) {
+            target.Save(ms, System.Drawing.Imaging.ImageFormat.Jpeg);
+          } else {
+            using (var encParams = new System.Drawing.Imaging.EncoderParameters(1))
+            using (var qParam = new System.Drawing.Imaging.EncoderParameter(System.Drawing.Imaging.Encoder.Quality, (long)q)) {
+              encParams.Param[0] = qParam;
+              target.Save(ms, encoder, encParams);
+            }
+          }
+          return new CaptureResult {
+            image = "data:image/jpeg;base64," + Convert.ToBase64String(ms.ToArray()),
+            width = outW,
+            height = outH
+          };
+        }
+      } finally {
+        if (resized != null) resized.Dispose();
+      }
+    }
+  }
+}
+
+public sealed class OcrRect {
+  public int left, top, right, bottom;
+}
+
+public sealed class OcrWord {
+  public string text;
+  public double confidence;
+  public OcrRect rect;
+  public int flags;
+}
+
+#if WINRT_OCR
+public static class WinRtOcr {
+  static Windows.Media.Ocr.OcrEngine cachedEngine;
+  static bool initialized;
+
+  static Windows.Media.Ocr.OcrEngine GetEngine() {
+    if (initialized) return cachedEngine;
+    initialized = true;
+    try {
+      cachedEngine = Windows.Media.Ocr.OcrEngine.TryCreateFromUserProfileLanguages();
+    } catch {
+      cachedEngine = null;
+    }
+    if (cachedEngine == null) {
+      try {
+        cachedEngine = Windows.Media.Ocr.OcrEngine.TryCreateFromLanguage(
+          new Windows.Globalization.Language("en-US")
+        );
+      } catch {
+        cachedEngine = null;
+      }
+    }
+    return cachedEngine;
+  }
+
+  public static List<OcrWord> Recognize(int width, int height, string bgraBase64) {
+    var words = new List<OcrWord>();
+    if (width <= 0 || height <= 0 || String.IsNullOrEmpty(bgraBase64)) return words;
+    var engine = GetEngine();
+    if (engine == null) return words;
+    byte[] bytes = Convert.FromBase64String(bgraBase64);
+    int expected = checked(width * height * 4);
+    if (bytes.Length < expected) return words;
+    if (bytes.Length > expected) {
+      var trimmed = new byte[expected];
+      Buffer.BlockCopy(bytes, 0, trimmed, 0, expected);
+      bytes = trimmed;
+    }
+    Windows.Storage.Streams.IBuffer buffer;
+    using (var writer = new Windows.Storage.Streams.DataWriter()) {
+      writer.WriteBytes(bytes);
+      buffer = writer.DetachBuffer();
+    }
+    using (var bmp = Windows.Graphics.Imaging.SoftwareBitmap.CreateCopyFromBuffer(
+      buffer,
+      Windows.Graphics.Imaging.BitmapPixelFormat.Bgra8,
+      width,
+      height,
+      Windows.Graphics.Imaging.BitmapAlphaMode.Premultiplied
+    )) {
+      var op = engine.RecognizeAsync(bmp);
+      using (var done = new System.Threading.ManualResetEventSlim(false)) {
+        op.Completed = delegate { done.Set(); };
+        if (!done.Wait(5000)) {
+          try { op.Cancel(); } catch {}
+          return words;
+        }
+      }
+      var result = op.GetResults();
+      if (result == null || result.Lines == null) return words;
+      foreach (var line in result.Lines) {
+        if (line == null || line.Words == null) continue;
+        int count = line.Words.Count;
+        for (int i = 0; i < count; i++) {
+          var word = line.Words[i];
+          var r = word.BoundingRect;
+          words.Add(new OcrWord {
+            text = word.Text ?? "",
+            confidence = 0.95,
+            rect = new OcrRect {
+              left = (int)Math.Floor(r.X),
+              top = (int)Math.Floor(r.Y),
+              right = (int)Math.Ceiling(r.X + r.Width),
+              bottom = (int)Math.Ceiling(r.Y + r.Height)
+            },
+            flags = i == count - 1 ? 2 : 0
+          });
+        }
+      }
+    }
+    return words;
+  }
+}
+#endif
+
+public static class OpenskyHelperMain {
+  [DllImport("user32.dll")] static extern IntPtr SetProcessDpiAwarenessContext(IntPtr context);
+
+  static bool ReadBool(Dictionary<string, object> map, string key) {
+    object v;
+    if (map == null || !map.TryGetValue(key, out v) || v == null) return false;
+    if (v is bool) return (bool)v;
+    return false;
+  }
+
+  static int ReadInt(Dictionary<string, object> map, string key, int fallback = 0) {
+    object v;
+    if (map == null || !map.TryGetValue(key, out v) || v == null) return fallback;
+    try {
+      return Convert.ToInt32(v);
+    } catch {
+      return fallback;
+    }
+  }
+
+  static double ReadDouble(Dictionary<string, object> map, string key, double fallback = 0) {
+    object v;
+    if (map == null || !map.TryGetValue(key, out v) || v == null) return fallback;
+    try {
+      return Convert.ToDouble(v);
+    } catch {
+      return fallback;
+    }
+  }
+
+  static string ReadString(Dictionary<string, object> map, string key) {
+    object v;
+    if (map == null || !map.TryGetValue(key, out v) || v == null) return "";
+    return v as string ?? "";
+  }
+
+  [MTAThread]
+  public static void Main() {
+    try {
+      SetProcessDpiAwarenessContext(new IntPtr(-4));
+    } catch {}
+    var utf8 = new UTF8Encoding(false);
+    Console.InputEncoding = utf8;
+    Console.OutputEncoding = utf8;
+    var writer = new System.IO.StreamWriter(Console.OpenStandardOutput(), utf8);
+    writer.AutoFlush = true;
+    var json = new System.Web.Script.Serialization.JavaScriptSerializer();
+    json.MaxJsonLength = 32 * 1024 * 1024;
+
+    while (true) {
+      string line = Console.ReadLine();
+      if (line == null) return;
+      Dictionary<string, object> request;
+      try {
+        request = json.DeserializeObject(line) as Dictionary<string, object>;
+      } catch {
+        writer.WriteLine("null");
+        continue;
+      }
+      if (request == null) {
+        writer.WriteLine("null");
+        continue;
+      }
+      try {
+        if (ReadBool(request, "warm")) {
+          writer.WriteLine("true");
+          continue;
+        }
+        int self = ReadInt(request, "self");
+        if (ReadBool(request, "ime")) {
+          bool composing = self > 0 && ImeProbe.IsComposing(self);
+          writer.WriteLine(composing ? "true" : "false");
+          continue;
+        }
+        if (ReadBool(request, "focus")) {
+          FocusInfo focus = null;
+          if (self > 0) {
+            try { focus = ActiveWindow.Focus(self); } catch {}
+          }
+          writer.WriteLine(focus == null ? "null" : json.Serialize(focus));
+          continue;
+        }
+        if (ReadBool(request, "capture")) {
+          object cropObj;
+          Dictionary<string, object> crop = null;
+          if (request.TryGetValue("crop", out cropObj))
+            crop = cropObj as Dictionary<string, object>;
+          bool hasCrop = crop != null;
+          var shot = ScreenCapture.Grab(
+            ReadInt(request, "x"),
+            ReadInt(request, "y"),
+            ReadInt(request, "width"),
+            ReadInt(request, "height"),
+            hasCrop,
+            hasCrop ? ReadDouble(crop, "x") : 0,
+            hasCrop ? ReadDouble(crop, "y") : 0,
+            hasCrop ? ReadDouble(crop, "w") : 1000,
+            hasCrop ? ReadDouble(crop, "h") : 1000,
+            ReadInt(request, "maxDim", 1440),
+            ReadInt(request, "quality", 78),
+            ReadString(request, "format")
+          );
+          writer.WriteLine(shot == null ? "null" : json.Serialize(shot));
+          continue;
+        }
+        if (ReadBool(request, "ocr")) {
+#if WINRT_OCR
+          try {
+            var words = WinRtOcr.Recognize(
+              ReadInt(request, "width"),
+              ReadInt(request, "height"),
+              ReadString(request, "bgra")
+            );
+            writer.WriteLine(json.Serialize(words));
+          } catch {
+            writer.WriteLine("[]");
+          }
+#else
+          writer.WriteLine("[]");
+#endif
+          continue;
+        }
+
+        var view = new ActiveWindow(self);
+        bool ok = true;
+        string window = ReadString(request, "window");
+        bool headless = ReadBool(request, "headless");
+        if (!String.IsNullOrEmpty(window)) {
+          if (!String.Equals(window, view.window, StringComparison.Ordinal)) ok = false;
+          else view.Probe(ReadInt(request, "x"), ReadInt(request, "y"), headless);
+        } else if (ReadBool(request, "probe")) {
+          view.Probe(ReadInt(request, "x"), ReadInt(request, "y"), false);
+        } else {
+          view.Walk(
+            ReadBool(request, "named"),
+            ReadString(request, "mode"),
+            ReadString(request, "rootId")
+          );
+        }
+        if (!ok || !view.Active()) {
+          writer.WriteLine("null");
+          continue;
+        }
+        writer.WriteLine(json.Serialize(view));
+        if (ReadBool(request, "press")) {
+          string ack = Console.ReadLine();
+          if (String.Equals(ack, "invoke", StringComparison.Ordinal)) {
+            writer.WriteLine(view.Activate(headless) ? "true" : "false");
+          }
+        }
+      } catch {
+        writer.WriteLine("null");
+      }
+    }
+  }
+}
+#endif

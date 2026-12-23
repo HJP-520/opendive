@@ -8,14 +8,23 @@ const { wave } = require("./speech");
 
 // scripts/whisper.js builds these files for the installer.
 const model = "ggml-base-q5_1.bin";
+const modelSize = 59707625;
 const modelDigest =
   "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898";
+const modelUrl =
+  "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/" +
+  model;
 function programs(platform) {
   return platform === "win32"
     ? ["whisper-server.exe", "whisper-server-compat.exe"]
     : ["whisper-server"];
 }
-const files = (platform) => [...programs(platform), model, "LICENSE"];
+// On Windows the 57 MB model downloads on demand into userData so the installer
+// stays compact; macOS keeps the model bundled alongside whisper-server.
+const files = (platform) =>
+  platform === "win32"
+    ? [...programs(platform), "LICENSE"]
+    : [...programs(platform), model, "LICENSE"];
 const illegalInstruction = 0xc000001d;
 
 function freePort() {
@@ -148,6 +157,38 @@ class PackagedServer {
 }
 
 class WhisperServer extends PackagedServer {
+  constructor(dir, options = {}) {
+    super(dir, options);
+    this.modelDir = options.modelDir ?? dir;
+    this.fetchModel = options.fetchModel ?? require("./download").download;
+  }
+  modelFolder() {
+    if (this.modelDir !== this.dir && existsSync(join(this.dir, model)))
+      return this.dir;
+    return this.modelDir;
+  }
+  folder() {
+    return this.modelFolder();
+  }
+  async ensureModel() {
+    const folder = this.modelFolder();
+    if (folder === this.dir) return;
+    const file = join(folder, model);
+    if (existsSync(file)) return;
+    await this.fetchModel(
+      {
+        url: modelUrl,
+        size: modelSize,
+        digest: modelDigest,
+      },
+      file,
+      { request: this.request },
+    );
+  }
+  async launch() {
+    await this.ensureModel();
+    return super.launch();
+  }
   available() {
     return files(this.platform).every((name) =>
       existsSync(join(this.dir, name)),
@@ -187,5 +228,7 @@ module.exports = {
   files,
   programs,
   model,
+  modelSize,
+  modelUrl,
   modelDigest,
 };

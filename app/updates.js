@@ -97,7 +97,13 @@ class Updates {
     platform = process.platform,
     arch = process.arch,
     progress = () => {},
-    engine = () => require("electron-updater").autoUpdater,
+    engine = () => {
+      try {
+        return require("electron-updater").autoUpdater;
+      } catch {
+        return null;
+      }
+    },
     allowInstall = true,
   }) {
     Object.assign(this, {
@@ -116,6 +122,37 @@ class Updates {
       allowInstall: Boolean(allowInstall),
     });
     this.current = app.getVersion();
+  }
+  hasUpdater() {
+    if (this.updater) return true;
+    const instance = this.engine?.();
+    if (!instance) return false;
+    this.updater = this.configureUpdater(instance);
+    return true;
+  }
+  configureUpdater(engine) {
+    engine.autoDownload = false;
+    engine.autoInstallOnAppQuit = false;
+    engine.allowDowngrade = false;
+    engine.allowPrerelease = false;
+    engine.disableDifferentialDownload = true;
+    engine.on("download-progress", (info) => {
+      const percent = info?.percent;
+      if (typeof percent !== "number" || !Number.isFinite(percent)) return;
+      const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+      this.progress(
+        this.tr("Getting Opensky {version}", { version: this.getting }),
+        clamped,
+      );
+    });
+    // Squirrel can still reject the signature after quitAndInstall is called.
+    engine.on("error", () => {
+      if (this.ready) {
+        this.ready = null;
+        this.failure().catch(() => {});
+      }
+    });
+    return engine;
   }
   // Only a saved “on” starts the daily check. Without a saved choice, people
   // are told about GitHub first, and nothing is sent until they answer.
@@ -203,7 +240,8 @@ class Updates {
           this.allowInstall &&
           this.app.isPackaged &&
           update.automatic &&
-          (this.platform !== "linux" || !!process.env.APPIMAGE);
+          (this.platform !== "linux" || !!process.env.APPIMAGE) &&
+          this.hasUpdater();
         const accept = await this.confirm(
           available,
           this.tr(
@@ -268,28 +306,9 @@ class Updates {
       throw Error("Automatic updates are disabled in this build.");
     }
     if (!this.updater) {
-      const engine = (this.updater = this.engine());
-      engine.autoDownload = false;
-      engine.autoInstallOnAppQuit = false;
-      engine.allowDowngrade = false;
-      engine.allowPrerelease = false;
-      engine.disableDifferentialDownload = true;
-      engine.on("download-progress", (info) => {
-        const percent = info?.percent;
-        if (typeof percent !== "number" || !Number.isFinite(percent)) return;
-        const clamped = Math.max(0, Math.min(100, Math.round(percent)));
-        this.progress(
-          this.tr("Getting Opensky {version}", { version: this.getting }),
-          clamped,
-        );
-      });
-      // Squirrel can still reject the signature after quitAndInstall is called.
-      engine.on("error", () => {
-        if (this.ready) {
-          this.ready = null;
-          this.failure().catch(() => {});
-        }
-      });
+      const instance = this.engine?.();
+      if (!instance) throw Error("Automatic updates are unavailable.");
+      this.updater = this.configureUpdater(instance);
     }
     const engine = this.updater;
     engine.setFeedURL({

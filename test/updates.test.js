@@ -353,3 +353,22 @@ test("personal builds with allowInstall false never auto-schedule or download up
   );
   await assert.rejects(client.download({ version: "0.10.1" }), /disabled/);
 });
+
+test("missing electron-updater falls back cleanly to opening the release page", async () => {
+  let openedUrl = "";
+  const { client, events } = fixture([true], {
+    engine: () => null,
+    shell: {
+      openExternal: async (url) => {
+        openedUrl = url;
+      },
+    },
+  });
+  await client.check();
+  assert.deepEqual(events, ["View release"]);
+  assert.equal(
+    openedUrl,
+    "https://github.com/saadkamal/opensky/releases/tag/v0.10.1",
+  );
+  await assert.rejects(client.download({ version: "0.10.1" }), /unavailable/);
+});

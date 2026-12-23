@@ -294,7 +294,10 @@ function release() {
   version++;
   releaseDisplay();
 }
+let displayIdleTimer;
 function releaseDisplay() {
+  clearTimeout(displayIdleTimer);
+  displayIdleTimer = null;
   displayVersion++;
   if (recorder?.state === "recording") recorder.stop();
   const current = display;
@@ -452,6 +455,8 @@ function typeInstead(e) {
   input.focus();
 }
 function capture() {
+  clearTimeout(displayIdleTimer);
+  displayIdleTimer = null;
   if (opening) return opening;
   const v = displayVersion;
   const screenCancelled = Error("Cancelled");
@@ -530,7 +535,15 @@ async function media(kind, arg, fresh = false) {
     c.width,
     c.height,
   );
-  return kind === "crop" ? c.toDataURL() : c.toDataURL("image/jpeg", 0.78);
+  const out = kind === "crop" ? c.toDataURL() : c.toDataURL("image/jpeg", 0.78);
+  if (!voice && (!recorder || recorder.state !== "recording")) {
+    clearTimeout(displayIdleTimer);
+    displayIdleTimer = setTimeout(() => {
+      if (!voice && (!recorder || recorder.state !== "recording"))
+        releaseDisplay();
+    }, 15000);
+  }
+  return out;
 }
 function record(seconds) {
   const started = performance.now();

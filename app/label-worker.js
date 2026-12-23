@@ -1,8 +1,9 @@
 // Look for white UI text on a colored surface. Runs in an isolated worker that
 // stays alive between requests. Never download the engine or model.
 const { parentPort } = require("node:worker_threads");
-const { readFileSync } = require("node:fs");
-const { dirname, join } = require("node:path");
+const { spawn } = require("node:child_process");
+const { existsSync, readFileSync } = require("node:fs");
+const { dirname, join, resolve } = require("node:path");
 const { gunzipSync } = require("node:zlib");
 
 function mask({ data, width: w, height: h }) {
@@ -43,29 +44,148 @@ function mask({ data, width: w, height: h }) {
 let engine;
 let loading;
 
-async function createEngine() {
-  const { createOCREngine, supportsFastBuild } = await import("tesseract-wasm");
-  const wasm = supportsFastBuild()
-    ? "tesseract-core.wasm"
-    : "tesseract-core-fallback.wasm";
-  const instance = await createOCREngine({
-    wasmBinary: readFileSync(
-      join(dirname(require.resolve("tesseract-wasm")), wasm),
+function resolveHelperExe() {
+  if (process.platform !== "win32") return null;
+  const candidates = [];
+  if (process.resourcesPath) {
+    candidates.push(join(process.resourcesPath, "helper", "OpenskyHelper.exe"));
+  }
+  candidates.push(
+    resolve(__dirname, "..", "..", "helper", "OpenskyHelper.exe"),
+    resolve(
+      __dirname,
+      "..",
+      "vendor",
+      "helper",
+      "win-" + process.arch,
+      "OpenskyHelper.exe",
     ),
+  );
+  return candidates.find((file) => existsSync(file)) || null;
+}
+
+function createWinRtEngine(helperPath) {
+  const sysRoot = process.env.SystemRoot || "C:\\Windows";
+  const child = spawn(helperPath, [], {
+    shell: false,
+    windowsHide: true,
+    stdio: ["pipe", "pipe", "ignore"],
+    cwd: dirname(helperPath),
+    env: {
+      SystemRoot: sysRoot,
+      WINDIR: sysRoot,
+    },
   });
+  let buffer = "";
+  let pending = null;
+  let currentImage = null;
+  let closed = false;
+  const fail = () => {
+    closed = true;
+    const wait = pending;
+    pending = null;
+    wait?.resolve([]);
+  };
+  child.once("error", fail);
+  child.once("close", fail);
+  child.stdin.once("error", fail);
+  child.stdout.once("error", fail);
+  child.stdout.setEncoding("utf8").on("data", (chunk) => {
+    buffer += chunk;
+    if (buffer.length > 2 * 1024 * 1024) {
+      buffer = "";
+      return fail();
+    }
+    const nl = buffer.indexOf("\n");
+    if (nl === -1) return;
+    const line = buffer.slice(0, nl);
+    buffer = buffer.slice(nl + 1);
+    const wait = pending;
+    pending = null;
+    try {
+      const parsed = JSON.parse(line);
+      wait?.resolve(Array.isArray(parsed) ? parsed : []);
+    } catch {
+      wait?.resolve([]);
+    }
+  });
+  return {
+    loadImage(img) {
+      currentImage = img;
+    },
+    async getTextBoxes() {
+      if (closed || !currentImage || !currentImage.data) return [];
+      const bgra = Buffer.from(
+        currentImage.data.buffer,
+        currentImage.data.byteOffset,
+        currentImage.data.byteLength,
+      ).toString("base64");
+      return new Promise((resolve) => {
+        pending = { resolve };
+        try {
+          child.stdin.write(
+            JSON.stringify({
+              ocr: true,
+              width: currentImage.width,
+              height: currentImage.height,
+              bgra,
+            }) + "\n",
+          );
+        } catch {
+          fail();
+        }
+      });
+    },
+    clearImage() {
+      currentImage = null;
+    },
+    destroy() {
+      closed = true;
+      try {
+        child.stdin.end();
+      } catch {}
+      try {
+        if (child.exitCode === null) child.kill();
+      } catch {}
+    },
+  };
+}
+
+async function createEngine() {
+  const helper = resolveHelperExe();
+  if (helper) return createWinRtEngine(helper);
   try {
-    instance.loadModel(
-      gunzipSync(
-        readFileSync(
-          require.resolve("@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz"),
-        ),
+    const { createOCREngine, supportsFastBuild } =
+      await import("tesseract-wasm");
+    const wasm = supportsFastBuild()
+      ? "tesseract-core.wasm"
+      : "tesseract-core-fallback.wasm";
+    const instance = await createOCREngine({
+      wasmBinary: readFileSync(
+        join(dirname(require.resolve("tesseract-wasm")), wasm),
       ),
-    );
-    instance.setVariable("tessedit_pageseg_mode", "11");
-    return instance;
-  } catch (error) {
-    instance.destroy();
-    throw error;
+    });
+    try {
+      instance.loadModel(
+        gunzipSync(
+          readFileSync(
+            require.resolve("@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz"),
+          ),
+        ),
+      );
+      instance.setVariable("tessedit_pageseg_mode", "11");
+      return instance;
+    } catch (error) {
+      instance.destroy();
+      throw error;
+    }
+  } catch {
+    return {
+      loadImage() {},
+      getTextBoxes: () => [],
+      clearImage() {},
+      destroy() {},
+    };
   }
 }
 
@@ -113,7 +233,7 @@ async function run(job, get = getEngine) {
       width: job.width,
       height: job.height,
     });
-    words = instance.getTextBoxes("word");
+    words = await instance.getTextBoxes("word");
   } catch {
     resetEngine();
     words = [];
