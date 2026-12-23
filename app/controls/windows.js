@@ -37,7 +37,8 @@ public sealed class ControlInfo {
 
   public bool Same(ControlInfo other) {
     return other != null && id == other.id && role == other.role && name == other.name &&
-      x == other.x && y == other.y && width == other.width && height == other.height &&
+      Math.Abs(x - other.x) <= 1.5 && Math.Abs(y - other.y) <= 1.5 &&
+      Math.Abs(width - other.width) <= 1.5 && Math.Abs(height - other.height) <= 1.5 &&
       state == other.state;
   }
 }
@@ -714,6 +715,7 @@ function snapshotData(value, named, { includeContainers = false } = {}) {
   };
 }
 
+const rectKeys = new Set(["x", "y", "width", "height"]);
 function sameTarget(reply, window, expected) {
   if (
     reply?.window !== window ||
@@ -725,7 +727,13 @@ function sameTarget(reply, window, expected) {
   return (
     current &&
     current.state === expected.state &&
-    Object.keys(expected).every((key) => current[key] === expected[key])
+    Object.keys(expected).every((key) =>
+      rectKeys.has(key)
+        ? Number.isFinite(current[key]) &&
+          Number.isFinite(expected[key]) &&
+          Math.abs(current[key] - expected[key]) <= 1.5
+        : current[key] === expected[key],
+    )
   );
 }
 
@@ -906,8 +914,9 @@ function createAdapter(
     const child = openHelper(start);
     worker = child;
     const abortWorker = () => {
+      if (worker !== child) return;
       const current = pending;
-      if (worker === child) dropWorker(false);
+      dropWorker(false);
       current?.fail();
     };
     child.once("error", abortWorker);
@@ -959,18 +968,17 @@ function createAdapter(
         clearTimeout(idleTimer);
         idleTimer = null;
         const cold = !worker || worker.exitCode !== null || worker.killed;
-        const timeout = warming
-          ? Math.max(40, Math.min(4800, timeoutMs ?? 4800))
-          : ime
-            ? Math.max(40, Math.min(1850, timeoutMs ?? (cold ? 1850 : 250)))
-            : probing || focusing
-              ? cold
-                ? 1850
-                : Math.max(
+        const timeout =
+          cold || warming
+            ? Math.max(40, Math.min(4800, timeoutMs ?? 4800))
+            : ime
+              ? Math.max(40, Math.min(1850, timeoutMs ?? 250))
+              : probing || focusing
+                ? Math.max(
                     40,
                     Math.min(1850, timeoutMs ?? (focusing ? 300 : 150)),
                   )
-              : 1850;
+                : 1850;
         const unknown = reading ? null : press ? "unsent" : "late";
         let child,
           checking = false,

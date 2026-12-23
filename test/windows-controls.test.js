@@ -619,4 +619,132 @@ test("Windows UIA script penetrates UWP CoreWindow hosts and skips stale nodes",
   assert.match(source, /bool CoreHost\(AutomationElement element\)/);
   assert.match(source, /!Allowed\(ancestor\) && !CoreHost\(ancestor\)/);
   assert.match(source, /catch \(ElementNotAvailableException\)/);
+  assert.match(source, /Math\.Abs\(width - other\.width\) <= 1\.5/);
+  assert.match(source, /if \(worker !== child\) return;/);
+});
+
+test("Windows accepts sub-pixel UWP DPI rect jitter while rejecting >= 2px drift", async () => {
+  for (const method of ["matches", "press"]) {
+    const child = bridge();
+    const jittered = {
+      ...control,
+      x: control.x - 0.5,
+      y: control.y + 0.25,
+      width: control.width + 0.999939,
+      height: control.height - 0.75,
+    };
+    const res = child.adapter[method]({
+      ...target,
+      check: async () => true,
+    });
+    child.send({ window, controls: [jittered] });
+    if (method === "press") {
+      await new Promise(setImmediate);
+      assert.deepEqual(child.lines.slice(1), ["invoke"]);
+      child.send(true);
+    }
+    child.close();
+    assert.equal(await res, true);
+  }
+  for (const drift of [
+    { x: control.x + 2 },
+    { width: control.width + 2 },
+    { y: control.y - 2 },
+    { height: control.height + 2 },
+  ]) {
+    const child = bridge();
+    const res = child.adapter.press(target);
+    child.send({ window, controls: [{ ...control, ...drift }] });
+    child.close();
+    assert.equal(await res, false);
+    assert.equal(child.lines.length, 1);
+  }
+});
+
+test("stale close event from a killed worker never fails a newer worker request", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const children = [];
+  const adapter = createAdapter(
+    () => {
+      const child = new EventEmitter();
+      child.exitCode = null;
+      child.stdin = new PassThrough();
+      child.stdout = new PassThrough();
+      child.lines = [];
+      child.stdin.on("data", (chunk) =>
+        child.lines.push(chunk.toString().trim()),
+      );
+      // Simulate delayed OS close arriving after the next worker is already spawned.
+      child.kill = () => {
+        child.killed = true;
+      };
+      child.send = (value) =>
+        child.stdout.write(JSON.stringify(value) + "\r\n");
+      children.push(child);
+      return child;
+    },
+    { persistent: true },
+  );
+  t.after(() => adapter.dispose());
+
+  const first = adapter.snapshot();
+  await new Promise(setImmediate);
+  assert.equal(children.length, 1);
+  t.mock.timers.tick(4800);
+  assert.equal(children[0].killed, true);
+  assert.equal(await first, null);
+
+  const second = adapter.snapshot();
+  await new Promise(setImmediate);
+  assert.equal(children.length, 2);
+
+  // Delayed close from killed child1 must be ignored by child2.
+  children[0].exitCode = 1;
+  children[0].emit("close", 1);
+  await new Promise(setImmediate);
+  assert.equal(children[1].killed, undefined);
+
+  children[1].send(snapshot);
+  assert.deepEqual(await second, snapshot);
+});
+
+test("cold persistent snapshot waits up to 4800ms before timing out", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const children = [];
+  const adapter = createAdapter(
+    () => {
+      const child = new EventEmitter();
+      child.exitCode = null;
+      child.stdin = new PassThrough();
+      child.stdout = new PassThrough();
+      child.kill = () => {
+        child.killed = true;
+        child.exitCode = 1;
+        child.emit("close", 1);
+      };
+      child.send = (value) =>
+        child.stdout.write(JSON.stringify(value) + "\r\n");
+      children.push(child);
+      return child;
+    },
+    { persistent: true },
+  );
+  t.after(() => adapter.dispose());
+
+  const slowCold = adapter.snapshot();
+  await new Promise(setImmediate);
+  t.mock.timers.tick(2200);
+  assert.equal(children[0].killed, undefined);
+  children[0].send(snapshot);
+  assert.deepEqual(await slowCold, snapshot);
+
+  // Cold timeout after drop still fires at 4800ms.
+  adapter.dispose();
+  const hungCold = adapter.snapshot();
+  await new Promise(setImmediate);
+  t.mock.timers.tick(4799);
+  assert.equal(children[1].killed, undefined);
+  t.mock.timers.tick(1);
+  assert.equal(children[1].killed, true);
+  assert.equal(await hungCold, null);
 });
