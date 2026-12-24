@@ -75,3 +75,17 @@ test("the menu opens next to its icon and stays on that screen", () => {
   );
   assert(above.y + size.height <= 852 - 10);
 });
+
+test("beside falls back to cursor anchor when Windows 11 overflow tray icon bounds are empty", () => {
+  const size = { width: 250, height: 300 };
+  const screen = () => ({
+    bounds: { x: 0, y: 0, width: 1440, height: 900 },
+    workArea: { x: 0, y: 0, width: 1440, height: 852 },
+  });
+  const placed = beside({ x: 0, y: 0, width: 0, height: 0 }, size, screen, {
+    x: 1200,
+    y: 840,
+  });
+  assert.equal(placed.x, 1200 - 125);
+  assert.equal(placed.y, 840 - 300 - 10);
+});

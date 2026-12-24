@@ -60,6 +60,7 @@ module.exports = async ({
     "/app/controls/windows.js",
     "/app/controls/windows-helper.cs",
     "/app/controls/win-capture.js",
+    "/app/proxy.js",
     "/app/label-worker.js",
     "/app/acting-lock.js",
     "/app/app-notes.js",

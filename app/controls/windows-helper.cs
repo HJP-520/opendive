@@ -101,8 +101,13 @@ public sealed class Place {
   public string id;
   public double x, y, width, height;
 
+  static bool Valid(double value) {
+    return !Double.IsNaN(value) && !Double.IsInfinity(value) && Math.Abs(value) <= 1000000;
+  }
+
   public static Place From(Rect box) {
-    return box.IsEmpty || box.Width < 1 || box.Height < 1 ? null :
+    return box.IsEmpty || !Valid(box.X) || !Valid(box.Y) ||
+      !Valid(box.Width) || !Valid(box.Height) || box.Width < 1 || box.Height < 1 ? null :
       new Place { x = box.X, y = box.Y, width = box.Width, height = box.Height };
   }
 }
@@ -118,10 +123,16 @@ public sealed class ActiveWindow {
   [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
   [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr window);
   [DllImport("user32.dll")] static extern bool IsIconic(IntPtr window);
-  [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr window);
   [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out WindowRect rect);
   [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(
     IntPtr window, int attribute, out WindowRect rect, int size);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool GetProcessTimes(
+    IntPtr process, out long creation, out long exit, out long kernel, out long user);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool CloseHandle(IntPtr handle);
   struct WindowRect {
     public int left, top, right, bottom;
     public Place Box() {
@@ -161,8 +172,28 @@ public sealed class ActiveWindow {
     cachedRoot = null;
   }
 
+  // PROCESS_QUERY_LIMITED_INFORMATION works for elevated and AppContainer
+  // processes where PROCESS_QUERY_INFORMATION fails with access denied.
+  public static long ProcessStartTime(int pid) {
+    if (pid <= 0) throw new InvalidOperationException();
+    var process = OpenProcess(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, false, pid);
+    if (process == IntPtr.Zero) throw new InvalidOperationException();
+    try {
+      long created, exit, kernel, user;
+      if (!GetProcessTimes(process, out created, out exit, out kernel, out user))
+        throw new InvalidOperationException();
+      return created;
+    } finally {
+      CloseHandle(process);
+    }
+  }
+
   static string Identity(AutomationElement element, string prefix) {
-    int[] id = element.GetRuntimeId();
+    int[] id = null;
+    try {
+      id = element.GetCachedPropertyValue(AutomationElement.RuntimeIdProperty, true) as int[];
+    } catch {}
+    if (id == null || id.Length == 0) id = element.GetRuntimeId();
     if (id == null || id.Length == 0) throw new InvalidOperationException();
     using (var sha = SHA256.Create()) {
       var bytes = Encoding.UTF8.GetBytes(prefix + ":" + String.Join(".", id));
@@ -186,14 +217,14 @@ public sealed class ActiveWindow {
       root = AutomationElement.FromHandle(handle);
       if (root.Current.ProcessId == self || root.Current.IsPassword || root.Current.IsOffscreen)
         throw new InvalidOperationException();
-      using (var app = Process.GetProcessById(owner))
-        window = Identity(root, owner + ":" + app.StartTime.Ticks + ":" + handle);
+      window = Identity(root, owner + ":" + ProcessStartTime(owner) + ":" + handle);
       cachedHandle = handle;
       cachedOwner = owner;
       cachedSelf = self;
       cachedWindow = window;
       cachedRoot = root;
     }
+    cache.Add(AutomationElement.RuntimeIdProperty);
     cache.Add(AutomationElement.ControlTypeProperty);
     cache.Add(AutomationElement.ClassNameProperty);
     cache.Add(AutomationElement.ProcessIdProperty);
@@ -209,6 +240,20 @@ public sealed class ActiveWindow {
     return handle != IntPtr.Zero && GetForegroundWindow() == handle &&
       GetWindowThreadProcessId(handle, out pid) != 0 && pid == owner &&
       IsWindowVisible(handle) && IsWindowEnabled(handle) && !IsIconic(handle);
+  }
+
+  public static bool VisibleBounds(IntPtr window, out Place outer, out Place visible) {
+    WindowRect raw, extended;
+    if (GetWindowRect(window, out raw) &&
+        DwmGetWindowAttribute(window, 9 /* DWMWA_EXTENDED_FRAME_BOUNDS */,
+          out extended, Marshal.SizeOf(typeof(WindowRect))) == 0) {
+      outer = raw.Box();
+      visible = extended.Box();
+      return true;
+    }
+    outer = null;
+    visible = null;
+    return false;
   }
 
   // Which control gets the keys. Only an opaque ID and a place. Its name, kind
@@ -231,14 +276,12 @@ public sealed class ActiveWindow {
     } catch (Exception) {
       info.field = null;
     }
-    // GetWindowRect includes invisible resize borders on maximized windows.
-    // DWM reports the visible frame in the same physical screen coordinates.
-    WindowRect outer, visible;
-    if (IsZoomed(view.handle) && GetWindowRect(view.handle, out outer) &&
-        DwmGetWindowAttribute(view.handle, 9 /* DWMWA_EXTENDED_FRAME_BOUNDS */,
-          out visible, Marshal.SizeOf(typeof(WindowRect))) == 0) {
-      info.outer = outer.Box();
-      info.visible = visible.Box();
+    // GetWindowRect includes invisible DWM resize borders on normal, snapped,
+    // and maximized windows. DWM reports the visible frame in physical pixels.
+    Place outer, visible;
+    if (VisibleBounds(view.handle, out outer, out visible)) {
+      info.outer = outer;
+      info.visible = visible;
     }
     return view.Active() ? info : null;
   }
@@ -315,11 +358,11 @@ public sealed class ActiveWindow {
   ControlInfo Read(AutomationElement element, bool skipHit) {
     var info = element.Cached;
     string role = Role(info.ControlType);
-    var box = info.BoundingRectangle;
-    if (role == null || box.IsEmpty || box.Width < 1 || box.Height < 1) return null;
+    var place = Place.From(info.BoundingRectangle);
+    if (role == null || place == null) return null;
     if (!skipHit) {
-      int x = checked((int)Math.Floor(box.X + box.Width / 2));
-      int y = checked((int)Math.Floor(box.Y + box.Height / 2));
+      int x = checked((int)Math.Floor(place.x + place.width / 2));
+      int y = checked((int)Math.Floor(place.y + place.height / 2));
       var hit = Hit(x, y);
       if (hit == null || !Automation.Compare(element, hit)) return null;
     }
@@ -332,7 +375,7 @@ public sealed class ActiveWindow {
     return new ControlInfo {
       id = Identity(element, info.ProcessId.ToString()), role = role, name = name,
       state = State(element, role),
-      x = box.X, y = box.Y, width = box.Width, height = box.Height
+      x = place.x, y = place.y, width = place.width, height = place.height
     };
   }
 
@@ -358,8 +401,8 @@ public sealed class ActiveWindow {
   ControlInfo ReadContainer(AutomationElement element) {
     var info = element.Cached;
     string role = ContainerRole(info.ControlType);
-    var box = info.BoundingRectangle;
-    if (role == null || box.IsEmpty || box.Width < 8 || box.Height < 8) return null;
+    var place = Place.From(info.BoundingRectangle);
+    if (role == null || place == null || place.width < 8 || place.height < 8) return null;
     string name = element.Current.Name;
     if (String.IsNullOrWhiteSpace(name) || name.Length > 96) return null;
     int count = 0;
@@ -368,10 +411,10 @@ public sealed class ActiveWindow {
       while (child != null && count < 64) {
         try {
           if (Allowed(child) || CoreHost(child)) count++;
-        } catch (ElementNotAvailableException) {}
+        } catch (Exception) {}
         try {
           child = walker.GetNextSibling(child, cache);
-        } catch (ElementNotAvailableException) {
+        } catch (Exception) {
           break;
         }
       }
@@ -379,7 +422,7 @@ public sealed class ActiveWindow {
     return new ControlInfo {
       id = Identity(element, info.ProcessId.ToString()), role = role, name = name,
       childCount = count,
-      x = box.X, y = box.Y, width = box.Width, height = box.Height
+      x = place.x, y = place.y, width = place.width, height = place.height
     };
   }
 
@@ -388,7 +431,7 @@ public sealed class ActiveWindow {
     AutomationElement node;
     try {
       node = walker.GetFirstChild(parent, cache);
-    } catch (ElementNotAvailableException) {
+    } catch (Exception) {
       return null;
     }
     while (node != null && budget > 0 && sw.ElapsedMilliseconds < 400) {
@@ -404,10 +447,10 @@ public sealed class ActiveWindow {
           var nested = FindById(node, rootId, ref budget, sw);
           if (nested != null) return nested;
         }
-      } catch (ElementNotAvailableException) {}
+      } catch (Exception) {}
       try {
         node = walker.GetNextSibling(node, cache);
-      } catch (ElementNotAvailableException) {
+      } catch (Exception) {
         break;
       }
     }
@@ -437,7 +480,7 @@ public sealed class ActiveWindow {
     AutomationElement node;
     try {
       node = walker.GetFirstChild(parent, cache);
-    } catch (ElementNotAvailableException) {
+    } catch (Exception) {
       return;
     }
     if (depth >= 8 && node != null) { truncated = true; return; }
@@ -451,11 +494,11 @@ public sealed class ActiveWindow {
         } else if (CoreHost(node)) {
           VisitSkeleton(node, depth + 1);
         }
-      } catch (ElementNotAvailableException) {}
+      } catch (Exception) {}
       if (Done(false, 64)) return;
       try {
         node = walker.GetNextSibling(node, cache);
-      } catch (ElementNotAvailableException) {
+      } catch (Exception) {
         break;
       }
     }
@@ -466,7 +509,8 @@ public sealed class ActiveWindow {
     AutomationElement node;
     try {
       node = walker.GetFirstChild(parent, cache);
-    } catch (ElementNotAvailableException) {
+    } catch (Exception) {
+      if (named) truncated = true;
       return;
     }
     if (depth >= 32 && node != null) { truncated = true; return; }
@@ -480,11 +524,14 @@ public sealed class ActiveWindow {
         } else if (CoreHost(node)) {
           Visit(node, depth + 1, named);
         }
-      } catch (ElementNotAvailableException) {}
+      } catch (Exception) {
+        if (named) truncated = true;
+      }
       if (Done(named)) return;
       try {
         node = walker.GetNextSibling(node, cache);
-      } catch (ElementNotAvailableException) {
+      } catch (Exception) {
+        if (named) truncated = true;
         break;
       }
     }

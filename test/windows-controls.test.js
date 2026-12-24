@@ -850,3 +850,72 @@ test(
     }
   },
 );
+
+test("windows-helper.cs guards elevated PIDs, invalid rects, non-maximized DWM bounds, and caches RuntimeId", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const csharp = fs.readFileSync(
+    path.join(__dirname, "../app/controls/windows-helper.cs"),
+    "utf8",
+  );
+  assert.match(csharp, /PROCESS_QUERY_LIMITED_INFORMATION/);
+  assert.match(csharp, /GetProcessTimes/);
+  assert.match(
+    csharp,
+    /Double\.IsNaN\(value\) && !Double\.IsInfinity\(value\)/,
+  );
+  assert.match(csharp, /public static bool VisibleBounds\(/);
+  assert.doesNotMatch(csharp, /IsZoomed\(/);
+  assert.match(csharp, /cache\.Add\(AutomationElement\.RuntimeIdProperty\)/);
+  assert.match(
+    csharp,
+    /GetCachedPropertyValue\(AutomationElement\.RuntimeIdProperty, true\)/,
+  );
+});
+
+test("adapter.ocr validates WinRT OCR word boxes cleanly", async (t) => {
+  const child = new EventEmitter();
+  child.exitCode = null;
+  child.stdin = new PassThrough();
+  child.stdout = new PassThrough();
+  child.lines = [];
+  child.stdin.on("data", (chunk) => child.lines.push(chunk.toString().trim()));
+  child.kill = () => {
+    child.killed = true;
+    child.exitCode = 1;
+    child.emit("close", 1);
+  };
+  const adapter = createAdapter(() => child, {
+    persistent: true,
+    helperPath: "C:\\fake\\helper\\OpenskyHelper.exe",
+  });
+  t.after(() => adapter.dispose());
+  const p = adapter.ocr({ width: 100, height: 40, bgra: "AAAA" });
+  await new Promise(setImmediate);
+  assert.deepEqual(JSON.parse(child.lines[0]), {
+    self: process.pid,
+    ocr: true,
+    width: 100,
+    height: 40,
+    bgra: "AAAA",
+  });
+  child.stdout.write(
+    JSON.stringify([
+      {
+        text: "Save",
+        confidence: 0.95,
+        rect: { left: 10, top: 5, right: 50, bottom: 25 },
+        flags: 2,
+      },
+      { text: "bad", rect: { left: 20, top: 5, right: 10, bottom: 25 } },
+    ]) + "\n",
+  );
+  assert.deepEqual(await p, [
+    {
+      text: "Save",
+      confidence: 0.95,
+      rect: { left: 10, top: 5, right: 50, bottom: 25 },
+      flags: 2,
+    },
+  ]);
+});

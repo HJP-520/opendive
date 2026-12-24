@@ -2,7 +2,23 @@ const { conversation } = require("./conversation");
 const { Speech, noTranscript } = require("./speech");
 const { readMessage, IncompleteResponseError } = require("./chat-stream");
 const { instructions } = require("./realtime");
-const { tool, validate, validateModel, LocalCommands } = require("./commands");
+const {
+  tool,
+  validate,
+  validateModel,
+  LocalCommands,
+  repeats,
+} = require("./commands");
+const mostRepeats = 5;
+const mostInARow = 12;
+const movesOn = ([step, key, ...more]) =>
+  step?.action === "type" &&
+  key?.action === "press" &&
+  /^(?:tab|down|right)$/.test(key.text) &&
+  !more.length;
+const loopUnsure =
+  "Opensky did the first part, but can’t tell if it’s finished. Check the screen, then ask for the next step.";
+const leavesTraces = ({ action }) => /click|^type$/.test(action);
 
 // This check only adds a hint to the displayed answer. Some gateways leave
 // a closing tool tag and an extra brace after the JSON. Never dispatch it.
@@ -170,6 +186,7 @@ class ChatCompletions {
         prevResult = "",
         prevSig = null,
         repeatStreak = 0;
+      const past = [];
       for (let i = 0; i < 20; i++) {
         this.arm();
         let dispatch = null;
@@ -277,6 +294,16 @@ class ChatCompletions {
           throw Error("Invalid tool arguments from " + label + ".");
         }
         const steps = validateModel(parsed?.steps);
+        const sameAs = (before) => repeats(before, steps);
+        const known = past.filter(sameAs).length;
+        const inARow =
+          (movesOn(steps) ||
+            (steps.length === 1 && steps[0].action === "click")) &&
+          past.slice(-known).every(sameAs);
+        if (known >= (inARow ? mostInARow : mostRepeats)) {
+          this.done(this.tr?.(loopUnsure) ?? loopUnsure);
+          return;
+        }
         const mutating = steps.some((s) => !passive.has(s.action));
         const sig = mutating ? stepsSignature(steps) : null;
         const unchanged =
@@ -294,6 +321,7 @@ class ChatCompletions {
         prevSig = sig;
         const result = await (dispatch ? dispatch(steps) : this.act(steps));
         if (turn.signal.aborted) return;
+        if (steps.some(leavesTraces)) past.push(steps);
         prevFrame = curFrame;
         prevResult = result || "";
         const toolContent =

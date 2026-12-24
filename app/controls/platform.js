@@ -115,6 +115,25 @@ class Access {
       clearTimeout(timer);
     }
   }
+  async ocr(options = {}) {
+    if (!this.can("ocr")) return [];
+    const controller = new AbortController();
+    const timer = setTimeout(
+      () => controller.abort(),
+      options.timeoutMs ?? 3000,
+    );
+    try {
+      const result = await this.adapter.ocr({
+        ...options,
+        signal: controller.signal,
+      });
+      return controller.signal.aborted || !Array.isArray(result) ? [] : result;
+    } catch {
+      return [];
+    } finally {
+      clearTimeout(timer);
+    }
+  }
   async run(method, target = {}) {
     if (
       !this.adapter ||

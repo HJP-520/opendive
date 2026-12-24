@@ -170,6 +170,9 @@ class Presence {
     // A click on the icon also takes the focus away and hides the menu.
     if (Date.now() - (this.hidden || 0) < 250) return;
     if (!this.menu || this.menu.isDestroyed()) this.createMenu();
+    // Hidden overflow icons on Windows 11 can report an empty rect once the
+    // overflow flyout closes. Capture the click location before menu loads.
+    this.anchorPoint = screen?.getCursorScreenPoint?.();
     const show = () => {
       const state = this.state();
       this.menu.webContents.send("menu:items", {
@@ -216,21 +219,35 @@ class Presence {
     menu.loadFile(path.join(__dirname, "menu.html"));
   }
   place(height) {
-    if (!this.menu || !this.tray) return;
-    this.menu.setBounds(
-      beside(this.tray.getBounds(), { width, height }, (point) =>
-        screen.getDisplayNearestPoint(point),
-      ),
+    if (!this.menu || this.menu.isDestroyed() || !this.tray) return;
+    const bounds = beside(
+      this.tray.getBounds(),
+      { width, height },
+      (point) => screen.getDisplayNearestPoint(point),
+      this.anchorPoint ?? screen?.getCursorScreenPoint?.(),
     );
+    this.anchorPoint = null;
+    this.menu.setBounds(bounds);
+    if (win) this.menu.setBounds(bounds);
     this.menu.show();
     this.menu.focus();
   }
 }
 // Next to its icon, and 10 inside the screen on every side.
-function beside(icon, size, displayAt) {
+function beside(icon, size, displayAt, fallback) {
+  const valid =
+    icon &&
+    [icon.x, icon.y, icon.width, icon.height].every(Number.isFinite) &&
+    icon.width > 0 &&
+    icon.height > 0;
+  const target = valid
+    ? icon
+    : fallback && Number.isFinite(fallback.x) && Number.isFinite(fallback.y)
+      ? { x: fallback.x, y: fallback.y, width: 0, height: 0 }
+      : icon;
   const middle = {
-    x: Math.round(icon.x + icon.width / 2),
-    y: Math.round(icon.y + icon.height / 2),
+    x: Math.round(target.x + target.width / 2),
+    y: Math.round(target.y + target.height / 2),
   };
   const { bounds, workArea } = displayAt(middle);
   const top = middle.y < bounds.y + bounds.height / 2;
@@ -242,10 +259,10 @@ function beside(icon, size, displayAt) {
     ),
   );
   const y = top
-    ? Math.max(workArea.y + 5, icon.y + icon.height + 5)
+    ? Math.max(workArea.y + 5, target.y + target.height + 5)
     : Math.min(
         workArea.y + workArea.height - size.height - 10,
-        icon.y - size.height - 10,
+        target.y - size.height - 10,
       );
   return { x, y, ...size };
 }

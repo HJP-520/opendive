@@ -198,6 +198,12 @@ function windows() {
   const send = lib.func("uint32_t SendInput(uint32_t, const void *, int)");
   const active = lib.func("void *GetForegroundWindow()");
   const focus = lib.func("int SetForegroundWindow(void *)");
+  const owner = lib.func("uint32_t GetWindowThreadProcessId(void *, void *)");
+  const guiThreadInfo = lib.func("int GetGUIThreadInfo(uint32_t, void *)");
+  const kbLayout = lib.func("void *GetKeyboardLayout(uint32_t)");
+  const mapScan = lib.func(
+    "uint32_t MapVirtualKeyExW(uint32_t, uint32_t, void *)",
+  );
   const classOf = lib.func("int GetClassNameW(void *, void *, int)");
   const keyboard = windowsKeyboard(lib.func("int16_t GetAsyncKeyState(int)"));
   const held = countPresses(keyboard);
@@ -279,11 +285,9 @@ function windows() {
       }
     }
   }
-  // Page Up through the arrows and Delete share scan codes with the keypad.
-  // Without the extended flag, Num Lock makes Windows release Shift around them.
-  const extended = new Set([33, 34, 35, 36, 37, 38, 39, 40, 46]);
-  // Browser apps use these extended scan codes to identify the arrow keys.
-  const arrows = { 37: 0x4b, 38: 0x48, 39: 0x4d, 40: 0x50 };
+  // Page Up through the arrows, Delete, and Windows key share scan codes with
+  // the keypad or only exist as extended codes.
+  const extended = new Set([33, 34, 35, 36, 37, 38, 39, 40, 46, 91]);
   const mouseFlags = {
     left: [0x0002, 0x0004],
     right: [0x0008, 0x0010],
@@ -296,11 +300,26 @@ function windows() {
   const cursorBuf = Buffer.alloc(8);
   const rectBuf = Buffer.alloc(16);
   const classBuf = Buffer.alloc(64);
+  const guiThreadBuf = Buffer.alloc(72);
+  const className = (window) => {
+    if (!window) return "";
+    const length = classOf(window, classBuf, 32);
+    return classBuf.toString("utf16le", 0, length * 2);
+  };
+  const inBrowser = () => {
+    guiThreadBuf.fill(0);
+    guiThreadBuf.writeUInt32LE(guiThreadBuf.length, 0);
+    const box =
+      guiThreadInfo(0, guiThreadBuf) && guiThreadBuf.readBigUInt64LE(16);
+    return /^(?:Chrome_|Mozilla)/.test(className(box || active()));
+  };
+  const scan = (code) =>
+    mapScan(code, 0, kbLayout(owner(active(), null))) & 0xff;
   function key(code, down, unicode = false) {
     singleInputBuf.fill(0);
     singleInputBuf.writeUInt32LE(1, 0);
     singleInputBuf.writeUInt16LE(unicode ? 0 : code, 8);
-    singleInputBuf.writeUInt16LE(unicode ? code : (arrows[code] ?? 0), 10);
+    singleInputBuf.writeUInt16LE(unicode ? code : scan(code), 10);
     singleInputBuf.writeUInt32LE(
       (unicode ? 4 : extended.has(code) ? 1 : 0) | (down ? 0 : 2),
       12,
@@ -323,10 +342,7 @@ function windows() {
     focus,
     // The taskbar has the keyboard for a moment while it moves between apps.
     passing(window) {
-      const length = classOf(window, classBuf, 32);
-      return /^Shell_(?:Secondary)?TrayWnd$/.test(
-        classBuf.toString("utf16le", 0, length * 2),
-      );
+      return /^Shell_(?:Secondary)?TrayWnd$/.test(className(window));
     },
     isElevated,
     typing: () => windowsTyping(held),
@@ -511,14 +527,17 @@ function windows() {
       }
     },
     type(value) {
-      const normalized = String(value).replace(/\r\n/g, "\n");
+      const normalized = String(value).replace(/\r\n?/g, "\n");
       for (let i = 0; i < normalized.length; i++) {
         const ch = normalized.charCodeAt(i);
-        if (ch === 10 || ch === 13)
-          for (const down of [true, false]) key(13, down, false);
-        else if (ch === 9)
+        if (ch === 10) {
+          if (inBrowser()) driver.press("shift+enter");
+          else for (const down of [true, false]) key(13, down, false);
+        } else if (ch === 9) {
           for (const down of [true, false]) key(9, down, false);
-        else for (const down of [true, false]) key(ch, down, true);
+        } else {
+          for (const down of [true, false]) key(ch, down, true);
+        }
       }
     },
   };

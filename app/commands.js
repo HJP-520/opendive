@@ -504,6 +504,20 @@ function validate(steps, { requireEffect = false } = {}) {
   }
   return steps;
 }
+// The same actions in nearly the same places.
+const repeats = (before, now) =>
+  before.length === now.length &&
+  now.every((step, i) => {
+    const old = before[i];
+    return (
+      step.action === old.action &&
+      step.ref === old.ref &&
+      step.text === old.text &&
+      step.dy === old.dy &&
+      Math.abs((step.x ?? 0) - (old.x ?? 0)) <= 25 &&
+      Math.abs((step.y ?? 0) - (old.y ?? 0)) <= 25
+    );
+  });
 // Only model tool calls must declare an effect. Opensky's own commands
 // are checked locally without a model supplying their consequences.
 function validateModel(steps) {
@@ -518,6 +532,7 @@ module.exports = {
   navigation,
   normalizeShortcut,
   normalizeHoldTarget,
+  repeats,
   LocalCommands,
   programs,
   folders,

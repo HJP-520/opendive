@@ -5,14 +5,35 @@ const assert = require("node:assert/strict");
 // in its own process, so the platform override stays here.
 Object.defineProperty(process, "platform", { value: "win32" });
 const sent = [];
+const scanMap = { 37: 0x4b, 38: 0x48, 39: 0x4d, 40: 0x50, 91: 0x5b };
+let mockGuiClass = "";
 const user32 = {
-  func: (signature) =>
-    signature.includes("SendInput")
-      ? (count, input) => {
-          sent.push(Buffer.from(input));
-          return count;
-        }
-      : () => 1,
+  func: (signature) => {
+    if (signature.includes("SendInput")) {
+      return (count, input) => {
+        sent.push(Buffer.from(input));
+        return count;
+      };
+    }
+    if (signature.includes("MapVirtualKeyExW")) {
+      return (code) => scanMap[code] ?? 0;
+    }
+    if (signature.includes("GetGUIThreadInfo")) {
+      return (_t, buf) => {
+        if (!mockGuiClass) return 0;
+        buf.writeBigUInt64LE(2n, 16);
+        return 1;
+      };
+    }
+    if (signature.includes("GetClassNameW")) {
+      return (_h, buf) => {
+        if (!mockGuiClass) return 0;
+        buf.write(mockGuiClass, 0, "utf16le");
+        return mockGuiClass.length;
+      };
+    }
+    return () => 1;
+  },
 };
 const koffi = require.resolve("koffi");
 require.cache[koffi] = {
@@ -131,4 +152,23 @@ test("Windows driver.type sends VK_RETURN for newlines and VK_TAB for tabs", () 
     { vk: 0, scan: "d".charCodeAt(0), flags: 4 },
     { vk: 0, scan: "d".charCodeAt(0), flags: 6 },
   ]);
+});
+
+test("Windows driver.type uses Shift+Enter for newlines inside Chromium/Firefox editors", () => {
+  mockGuiClass = "Chrome_RenderWidgetHostHWND";
+  try {
+    driver.type("a\nb");
+    assert.deepEqual(events(), [
+      { vk: 0, scan: "a".charCodeAt(0), flags: 4 },
+      { vk: 0, scan: "a".charCodeAt(0), flags: 6 },
+      { vk: 16, scan: 0, flags: 0 },
+      { vk: 13, scan: 0, flags: 0 },
+      { vk: 13, scan: 0, flags: 2 },
+      { vk: 16, scan: 0, flags: 2 },
+      { vk: 0, scan: "b".charCodeAt(0), flags: 4 },
+      { vk: 0, scan: "b".charCodeAt(0), flags: 6 },
+    ]);
+  } finally {
+    mockGuiClass = "";
+  }
 });

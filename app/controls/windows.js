@@ -255,6 +255,29 @@ function windowsFocus(value) {
   return focus;
 }
 
+function ocrData(value) {
+  if (!Array.isArray(value)) return [];
+  const out = [];
+  for (const entry of value) {
+    if (!entry || typeof entry.text !== "string") continue;
+    const r = entry.rect;
+    if (
+      !r ||
+      ![r.left, r.top, r.right, r.bottom].every(Number.isFinite) ||
+      r.right <= r.left ||
+      r.bottom <= r.top
+    )
+      continue;
+    out.push({
+      text: entry.text,
+      confidence: Number.isFinite(entry.confidence) ? entry.confidence : 0,
+      rect: { left: r.left, top: r.top, right: r.right, bottom: r.bottom },
+      flags: Number.isInteger(entry.flags) ? entry.flags : 0,
+    });
+  }
+  return out;
+}
+
 function captureData(value) {
   if (
     !value ||
@@ -355,15 +378,17 @@ function createAdapter(
       maxDim,
       quality,
       format,
+      bgra,
     } = options ?? {};
     const warming = method === "warm";
     const ime = method === "ime";
     const capturing = method === "capture";
+    const ocring = method === "ocr";
     const probing = method === "probe";
     const focusing = method === "focus";
     const reading = method === "snapshot" || probing || focusing;
     const press = method === "press";
-    const failure = reading || capturing ? null : false;
+    const failure = ocring ? [] : reading || capturing ? null : false;
     if (!start || signal?.aborted) return { ok: false, failure };
     const request = { self: process.pid };
     let expected;
@@ -372,6 +397,21 @@ function createAdapter(
       request.warm = true;
     } else if (ime) {
       request.ime = true;
+    } else if (ocring) {
+      if (
+        !helperPath ||
+        !Number.isInteger(width) ||
+        !Number.isInteger(height) ||
+        width < 1 ||
+        height < 1 ||
+        typeof bgra !== "string" ||
+        !bgra.length
+      )
+        return { ok: false, failure };
+      request.ocr = true;
+      request.width = width;
+      request.height = height;
+      request.bgra = bgra;
     } else if (capturing) {
       if (
         !helperPath ||
@@ -442,6 +482,7 @@ function createAdapter(
       warming,
       ime,
       capturing,
+      ocring,
       reading,
       probing,
       focusing,
@@ -454,7 +495,11 @@ function createAdapter(
       signal,
       check,
       timeoutMs,
-      maxBuffer: capturing ? 8 * 1024 * 1024 : 96 * 1024,
+      maxBuffer: capturing
+        ? 8 * 1024 * 1024
+        : ocring
+          ? 2 * 1024 * 1024
+          : 96 * 1024,
     };
   }
 
@@ -518,6 +563,7 @@ function createAdapter(
       warming,
       ime,
       capturing,
+      ocring,
       reading,
       probing,
       focusing,
@@ -543,15 +589,23 @@ function createAdapter(
             ? Math.max(40, Math.min(4800, timeoutMs ?? 4800))
             : capturing
               ? Math.max(40, Math.min(5000, timeoutMs ?? 2500))
-              : ime
-                ? Math.max(40, Math.min(1850, timeoutMs ?? 250))
-                : probing || focusing
-                  ? Math.max(
-                      40,
-                      Math.min(1850, timeoutMs ?? (focusing ? 300 : 150)),
-                    )
-                  : 1850;
-        const unknown = reading || capturing ? null : press ? "unsent" : "late";
+              : ocring
+                ? Math.max(40, Math.min(8000, timeoutMs ?? 3000))
+                : ime
+                  ? Math.max(40, Math.min(1850, timeoutMs ?? 250))
+                  : probing || focusing
+                    ? Math.max(
+                        40,
+                        Math.min(1850, timeoutMs ?? (focusing ? 300 : 150)),
+                      )
+                    : 1850;
+        const unknown = ocring
+          ? []
+          : reading || capturing
+            ? null
+            : press
+              ? "unsent"
+              : "late";
         let child,
           checking = false,
           confirmed = false,
@@ -593,6 +647,7 @@ function createAdapter(
                 workerReady = true;
                 if (warming) return finish(reply === true);
                 if (ime) return finish(reply === true);
+                if (ocring) return finish(ocrData(reply));
                 if (capturing) return finish(captureData(reply));
                 if (focusing) return finish(windowsFocus(reply));
                 if (reading)
@@ -641,6 +696,7 @@ function createAdapter(
       warming,
       ime,
       capturing,
+      ocring,
       reading,
       probing,
       focusing,
@@ -673,9 +729,11 @@ function createAdapter(
       const cancel = () => finish(failure);
       const timeout = capturing
           ? Math.max(40, Math.min(5000, timeoutMs ?? 2500))
-          : probing || focusing
-            ? Math.max(40, Math.min(1850, timeoutMs ?? 1850))
-            : 1850,
+          : ocring
+            ? Math.max(40, Math.min(8000, timeoutMs ?? 3000))
+            : probing || focusing
+              ? Math.max(40, Math.min(1850, timeoutMs ?? 1850))
+              : 1850,
         deadline = performance.now() + timeout;
       const timer = setTimeout(cancel, timeout);
       try {
@@ -702,6 +760,7 @@ function createAdapter(
             buffer = "";
             if (warming) return (result = reply === true);
             if (ime) return (result = reply === true);
+            if (ocring) return (result = ocrData(reply));
             if (capturing) return (result = captureData(reply));
             if (focusing) return (result = windowsFocus(reply));
             if (reading)
@@ -763,6 +822,7 @@ function createAdapter(
     probe: (options) => run("probe", options),
     focus: (options) => run("focus", options),
     ime: (options) => run("ime", options),
+    ocr: (options) => run("ocr", options),
     capture: (options) => run("capture", options),
     matches: (options) => run("matches", options),
     press: (options) => run("press", options),

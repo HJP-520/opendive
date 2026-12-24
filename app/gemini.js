@@ -1,4 +1,4 @@
-const WebSocket = require("ws");
+const { ProxiedSocket } = require("./proxy");
 const { isDeepStrictEqual } = require("node:util");
 const { setTimeout: delay } = require("node:timers/promises");
 const { validate, validateModel, local } = require("./commands");
@@ -99,7 +99,7 @@ class ScreenStream {
 }
 
 class Gemini {
-  constructor(key, callbacks, Socket = WebSocket) {
+  constructor(key, callbacks, Socket = ProxiedSocket) {
     Object.assign(this, callbacks);
     this.Socket = Socket;
     this.direct = this.provider === "gemini";

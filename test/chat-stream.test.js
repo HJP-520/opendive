@@ -257,6 +257,23 @@ test("oversized streams stop before buffering an unterminated event", async () =
   assert.equal(stream.cancelled, 1);
 });
 
+test("a blank call ID after the first streamed piece keeps the original ID", async () => {
+  const later = (text, id = "") =>
+    delta(calls({ index: 0, id, function: { name: "", arguments: text } }));
+  const first = delta(calls(tool(args.slice(0, 8))));
+  const { index: _index, ...whole } = tool(args);
+  const message = await readMessage(
+    response(first + later(args.slice(8, 20)) + later(args.slice(20)) + finish),
+  );
+  assert.deepEqual(message.tool_calls, [whole]);
+  await assert.rejects(
+    readMessage(
+      response(first + later("") + later(args.slice(8), "call-2") + finish),
+    ),
+    { message: "Unsupported tool request." },
+  );
+});
+
 for (const Provider of [OpenRouter, Vercel]) {
   test(
     Provider.label + " runs a finished call before EOF and sends a fresh frame",

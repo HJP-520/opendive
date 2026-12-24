@@ -98,3 +98,33 @@ test("the prompt shows only the fields each action uses", () => {
     'press "enter"',
   );
 });
+
+test("approval prompt removes signal listeners on every settlement path", async () => {
+  const { getEventListeners } = require("node:events");
+  const controller = new AbortController();
+  let current;
+  const approve = terminalApprover({
+    open: () => current.open(),
+    code: () => "4821",
+  });
+  const count = () => getEventListeners(controller.signal, "abort").length;
+
+  current = terminal();
+  const accepted = approve(steps, controller.signal);
+  assert.equal(count(), 1);
+  current.input.write("4821\n");
+  await accepted;
+  assert.equal(count(), 0);
+
+  current = terminal();
+  const rejected = approve(steps, controller.signal);
+  current.input.write("no\n");
+  await assert.rejects(rejected, /Action cancelled/);
+  assert.equal(count(), 0);
+
+  current = terminal();
+  const closed = approve(steps, controller.signal);
+  current.input.end();
+  await assert.rejects(closed, /Action cancelled/);
+  assert.equal(count(), 0);
+});

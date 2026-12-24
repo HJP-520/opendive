@@ -1,7 +1,12 @@
 // Compare vertical motion near the wheel, not the whole desktop. A clock,
 // caret, hover or redraw can change a frame without scrolling the pane.
 // Pixels stay local and are only sampled while checking this one action.
-function scrollMoved(a, b, { x, y, dy }) {
+// The mouse pointer can be in the picture. It stays where it is, on top of what
+// moves. An arrow points at the spot from below, and a text cursor is around it.
+// `mouse` is where the person's own rests, if that isn't where Opensky scrolled.
+const cursor = { left: 12, right: 24, above: 16, below: 28 };
+
+function scrollMoved(a, b, { x, y, dy, mouse }) {
   if (!a || !b || !(x >= 0 && y >= 0 && x <= 1000 && y <= 1000) || !dy)
     return false;
   const { width, height } = a;
@@ -16,8 +21,20 @@ function scrollMoved(a, b, { x, y, dy }) {
     return false;
   // Sample nine vertical lines around the pointer. Compare only where the
   // original pixel visibly changed. Matching blank space proves nothing.
-  const cx = Math.round((x * (width - 1)) / 1000),
-    cy = Math.round((y * (height - 1)) / 1000);
+  const pixel = (at) => [
+    Math.round((at.x * (width - 1)) / 1000),
+    Math.round((at.y * (height - 1)) / 1000),
+  ];
+  const [cx, cy] = pixel({ x, y });
+  const arrows = [[cx, cy], ...(mouse ? [pixel(mouse)] : [])];
+  const underCursor = (col, row) =>
+    arrows.some(
+      ([ax, ay]) =>
+        col >= ax - cursor.left &&
+        col <= ax + cursor.right &&
+        row >= ay - cursor.above &&
+        row <= ay + cursor.below,
+    );
   const gap = Math.max(2, Math.floor(width / 55));
   const stride = width * 4;
   const samples = [];
@@ -94,6 +111,7 @@ function scrollMoved(a, b, { x, y, dy }) {
     for (let line = -4; line <= 4; line++) {
       const column = cx + line * gap;
       if (column < 0 || column >= width) continue;
+      if (underCursor(column, row)) continue;
       const i = row * stride + column * 4;
       if (distance(i, i) > 105) samples.push({ i, row, col: column });
     }
@@ -108,6 +126,7 @@ function scrollMoved(a, b, { x, y, dy }) {
   const raw = [];
   for (let column = colStart; column < colEnd; column += colStep) {
     for (let row = rowStart; row < rowEnd; row += wideRowStep) {
+      if (underCursor(column, row)) continue;
       const i = row * stride + column * 4;
       if (distance(i, i) > 105) raw.push({ i, row, col: column });
     }

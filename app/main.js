@@ -54,6 +54,7 @@ const {
   transcribe,
   endpoint,
   usePackagedWhisper,
+  expectLanguages,
   WhisperUnavailable,
 } = require("./local-services");
 const { WhisperServer } = require("./whisper");
@@ -142,6 +143,7 @@ const {
 } = require("./controls/review");
 const winCapture = require("./controls/win-capture");
 const { trustSystem } = require("./certificates");
+const { followSystemProxy, followProxy } = require("./proxy");
 const { paste } = require("./paste");
 const { portalDisplay, portalSource } = require("./gnome");
 const { createShare, WorkScreen } = require("./share");
@@ -1742,6 +1744,72 @@ async function keyboardTarget(signal, check, expected) {
   if (!target) throw Error("Paused · The target changed. Ask again.");
   return target;
 }
+const roundMs = (v) => Math.round(v * 10) / 10;
+function formatOcrLines(words, width, height, region = null) {
+  if (!Array.isArray(words) || !words.length || !(width > 0) || !(height > 0)) {
+    return { items: [], truncated: false };
+  }
+  const rx = region ? region.x : 0;
+  const ry = region ? region.y : 0;
+  const rw = region ? region.w : 1000;
+  const rh = region ? region.h : 1000;
+  const items = [];
+  let line = [];
+  let truncated = false;
+  const flush = () => {
+    if (!line.length) return;
+    if (items.length >= 120) {
+      truncated = true;
+      line = [];
+      return;
+    }
+    const text = line
+      .map((w) => w.text)
+      .join(" ")
+      .replace(/[\x00-\x1f\x7f]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 96);
+    if (text) {
+      const leftPx = Math.min(...line.map((w) => w.rect.left));
+      const topPx = Math.min(...line.map((w) => w.rect.top));
+      const rightPx = Math.max(...line.map((w) => w.rect.right));
+      const bottomPx = Math.max(...line.map((w) => w.rect.bottom));
+      const left = Math.max(
+        0,
+        Math.min(1000, Math.round(rx + (leftPx / width) * rw)),
+      );
+      const top = Math.max(
+        0,
+        Math.min(1000, Math.round(ry + (topPx / height) * rh)),
+      );
+      const right = Math.max(
+        left,
+        Math.min(1000, Math.round(rx + (rightPx / width) * rw)),
+      );
+      const bottom = Math.max(
+        top,
+        Math.min(1000, Math.round(ry + (bottomPx / height) * rh)),
+      );
+      items.push({
+        text,
+        x: Math.round((left + right) / 2),
+        y: Math.round((top + bottom) / 2),
+        left,
+        top,
+        w: Math.max(1, right - left),
+        h: Math.max(1, bottom - top),
+      });
+    }
+    line = [];
+  };
+  for (const w of words) {
+    if (w && typeof w.text === "string" && w.rect) line.push(w);
+    if (w && w.flags & 2) flush();
+  }
+  flush();
+  return { items, truncated };
+}
 async function execute(
   steps,
   localOnly,
@@ -1750,7 +1818,7 @@ async function execute(
   progress,
   options = {},
 ) {
-  const { resolvedByIndex = null } = options;
+  const { resolvedByIndex = null, timings = null } = options;
   checkCapture?.();
   disarm();
   if (!localOnly) shortcuts.reset();
@@ -1868,9 +1936,11 @@ async function execute(
       ) {
         guard.observation.map = Promise.resolve([leased]);
       }
+      const beforeStarted = timings ? performance.now() : 0;
       const before = localOnly
         ? {}
         : await guard.before(s, check, { requireReview: !!resolveStep });
+      if (timings) timings.beforeMs += performance.now() - beforeStarted;
       if (token !== epoch) throw Error("Cancelled");
       if (before.reviewed) hookSnap = winHooks.snapshot();
       let arrived = false;
@@ -1916,6 +1986,7 @@ async function execute(
         if (localOnly) return;
         if (token !== epoch) throw Error("Cancelled");
         if (a === "move") return guard.hover(s, before);
+        const settleStarted = timings ? performance.now() : 0;
         const feedback = await guard.after(s, steps[index + 1], {
           arrived,
           pressed: Boolean(before.pressed),
@@ -1923,6 +1994,7 @@ async function execute(
           hand,
           target: before.target,
         });
+        if (timings) timings.settleMs += performance.now() - settleStarted;
         if (feedback) result = [result, feedback].filter(Boolean).join(" ");
       };
       if (before.pressed) {
@@ -2130,6 +2202,7 @@ async function execute(
         }
       }
       if (a.includes("click")) {
+        const inputStarted = timings ? performance.now() : 0;
         assertAtomicFence();
         const double = a === "double_click" ? 2 : 1;
         starts({ clicks: mac ? double : 1 });
@@ -2143,6 +2216,7 @@ async function execute(
           double,
         );
         driver.clicks?.();
+        if (timings) timings.inputMs += performance.now() - inputStarted;
         if (targetPoint) arrived = true;
       }
       if (a === "drag") {
@@ -2190,6 +2264,8 @@ async function execute(
         }
       }
       if (a === "scroll") {
+        await check();
+        if (process.platform === "win32" && targetPoint) await delay(100);
         await check();
         assertAtomicFence();
         await driver.scroll(s.dy || 0, s.dx || 0);
@@ -2990,7 +3066,9 @@ if (relaunch) {
 else
   app.whenReady().then(() => {
     startedAtLogin = login.launchedAtLogin();
-    locale = language(app.getPreferredSystemLanguages()[0] || app.getLocale());
+    const systemLanguages = app.getPreferredSystemLanguages();
+    locale = language(systemLanguages[0] || app.getLocale());
+    expectLanguages(systemLanguages);
     configPath = path.join(app.getPath("userData"), "preferences.json");
     if (driver.gnome) {
       const file = path.join(app.getPath("userData"), "gnome-session");
@@ -3054,6 +3132,10 @@ else
     if (!waylandOnly) {
       // Before the first connection, while the windows load.
       trustSystem();
+      followSystemProxy(session.defaultSession);
+      const refreshProxy = () => followProxy(provider());
+      refreshProxy();
+      app.on("browser-window-focus", refreshProxy);
       const defaultLlama = packagedPrograms("llama");
       const userLlama = path.join(app.getPath("userData"), "bin", "llama");
       const llamaPrograms =
@@ -3292,6 +3374,17 @@ else
           watchEscape();
           clearTimeout(idleTimer);
           const token = epoch;
+          const actStarted = performance.now();
+          const timings = {
+            parkMs: 0,
+            baselineMs: 0,
+            beforeMs: 0,
+            inputMs: 0,
+            settleMs: 0,
+            postImageMs: 0,
+            totalMs: 0,
+            steps: resolved.steps.length,
+          };
           request = "Direct actions";
           acted = false;
           busy = true;
@@ -3299,6 +3392,7 @@ else
           try {
             await release();
             if (token !== epoch) throw Error("Cancelled");
+            const parkStarted = performance.now();
             const needsPark = (() => {
               if (
                 reviewing() ||
@@ -3336,7 +3430,9 @@ else
               });
             })();
             if (needsPark && visibility?.park()) await delay(20);
+            timings.parkMs = performance.now() - parkStarted;
             if (token !== epoch) throw Error("Cancelled");
+            const baselineStarted = performance.now();
             let baselineFrame;
             if (priorObservation) {
               baselineFrame = priorObservation.frame;
@@ -3349,6 +3445,7 @@ else
               await guard.observe(baselineFrame, false);
               if (token !== epoch) throw Error("Cancelled");
             }
+            timings.baselineMs = performance.now() - baselineStarted;
             if (resolved.leasedItems.length > 0 && guard.observation) {
               guard.observation.map = Promise.resolve(resolved.leasedItems);
             }
@@ -3357,6 +3454,7 @@ else
               (s, checkCapture) =>
                 act(s, false, checkCapture, {
                   resolvedByIndex: resolved.resolvedByIndex,
+                  timings,
                 }),
               { allowMultiClick: true },
             );
@@ -3365,6 +3463,7 @@ else
               return { ok: false, kind: "stopped", text: "Stopped" };
             let snapshotPayload = {};
             if (includeImage) {
+              const postStarted = performance.now();
               const snap = await desktopState();
               if (token !== epoch)
                 return { ok: false, kind: "stopped", text: "Stopped" };
@@ -3385,6 +3484,7 @@ else
                 bounds: snap.bounds,
                 scaleFactor: display?.scaleFactor ?? 1,
               });
+              timings.postImageMs = performance.now() - postStarted;
               snapshotPayload = {
                 ...snap,
                 imageDataUrl,
@@ -3404,12 +3504,24 @@ else
             const verification = guard.lastOutcome?.verification ?? null;
             if (token !== epoch)
               return { ok: false, kind: "stopped", text: "Stopped" };
+            timings.totalMs = performance.now() - actStarted;
+            const roundedTimings = {
+              parkMs: roundMs(timings.parkMs),
+              baselineMs: roundMs(timings.baselineMs),
+              beforeMs: roundMs(timings.beforeMs),
+              inputMs: roundMs(timings.inputMs),
+              settleMs: roundMs(timings.settleMs),
+              postImageMs: roundMs(timings.postImageMs),
+              totalMs: roundMs(timings.totalMs),
+              steps: timings.steps,
+            };
             finish(result || tr("Done"), acted ? "done" : "reply");
             return {
               ok: !halted,
               kind: halted ? "notice" : "done",
               outcome,
               ...(verification ? { verification } : {}),
+              timings: roundedTimings,
               text: notice
                 ? [notice.title, notice.text].filter(Boolean).join(": ")
                 : result || "Executed",
@@ -3481,9 +3593,15 @@ else
           includeImage = true,
           region = null,
           includeControls = false,
+          includeOcrText = false,
           controlsMode = "interactive",
           controlRootId = null,
         } = {}) => {
+          const observeStarted = performance.now();
+          let parkMs = 0,
+            captureMs = 0,
+            controlsMs = 0,
+            ocrMs = 0;
           followActiveScreen();
           const snapshot = await desktopState();
           const display = compositor ? null : shared();
@@ -3491,8 +3609,51 @@ else
           const scaleFactor = display?.scaleFactor ?? 1;
           const capturedAt = Date.now();
           const includeContainers = controlsMode === "skeleton";
+          const runOcr = async (shot, activeRegion) => {
+            if (!includeOcrText || !guard.access?.can?.("ocr")) return null;
+            const t0 = performance.now();
+            try {
+              let bitmap = shot?.bitmap ?? null;
+              let width = shot?.width ?? 0;
+              let height = shot?.height ?? 0;
+              if (
+                !bitmap &&
+                process.platform === "win32" &&
+                !compositor &&
+                display
+              ) {
+                if (winCapture.available()) {
+                  const phys = displayPixels(screen, driver, display);
+                  const grab = activeRegion
+                    ? winCapture.captureCrop(phys, activeRegion)
+                    : winCapture.captureFrame(phys, {
+                        maxDim: 1440,
+                        quality: 78,
+                      });
+                  if (grab) {
+                    bitmap = grab.bitmap;
+                    width = grab.width;
+                    height = grab.height;
+                  }
+                }
+              }
+              if (!bitmap || !width || !height)
+                return { items: [], truncated: false };
+              const words = await guard.access.ocr({
+                width,
+                height,
+                bgra: bitmap.toString("base64"),
+              });
+              return formatOcrLines(words, width, height, activeRegion);
+            } catch {
+              return { items: [], truncated: false };
+            } finally {
+              ocrMs = performance.now() - t0;
+            }
+          };
           const captureControls = async () => {
             if (!includeControls) return null;
+            const t0 = performance.now();
             let rootId = null;
             if (controlRootId != null) {
               const resolved = controlLeases.resolve(controlRootId);
@@ -3541,10 +3702,22 @@ else
                 truncated: false,
                 windowId: driver.active?.() ?? "",
               };
+            } finally {
+              controlsMs = performance.now() - t0;
             }
           };
+          const buildTimings = () => ({
+            parkMs: roundMs(parkMs),
+            captureMs: roundMs(captureMs),
+            controlsMs: roundMs(controlsMs),
+            ...(includeOcrText ? { ocrMs: roundMs(ocrMs) } : {}),
+            totalMs: roundMs(performance.now() - observeStarted),
+          });
           if (!includeImage) {
-            const ctrl = await captureControls();
+            const [ctrl, ocr] = await Promise.all([
+              captureControls(),
+              includeOcrText ? runOcr(null, region) : Promise.resolve(null),
+            ]);
             const lease = ctrl
               ? controlLeases.save({
                   frameId: null,
@@ -3564,6 +3737,13 @@ else
               displayId,
               scaleFactor,
               latestFrameId: frameRing.latest()?.frameId ?? null,
+              timings: buildTimings(),
+              ...(ocr
+                ? {
+                    ocrText: ocr.items,
+                    ...(ocr.truncated ? { ocrTruncated: true } : {}),
+                  }
+                : {}),
               ...(lease
                 ? {
                     controls: lease.list,
@@ -3575,12 +3755,55 @@ else
                 : {}),
             };
           }
+          const parkStarted = performance.now();
           const shouldRestore = visibility?.park();
-          if (shouldRestore) await delay(55);
+          if (shouldRestore) await delay(20);
+          parkMs = performance.now() - parkStarted;
+          const grabShot = async (activeRegion) => {
+            const t0 = performance.now();
+            try {
+              if (
+                process.platform === "win32" &&
+                !compositor &&
+                display &&
+                winCapture.available()
+              ) {
+                try {
+                  const phys = displayPixels(screen, driver, display);
+                  const shot = activeRegion
+                    ? winCapture.captureCrop(phys, activeRegion)
+                    : winCapture.captureFrame(phys, {
+                        maxDim: 1440,
+                        quality: 78,
+                      });
+                  if (shot?.dataUrl) {
+                    if (!activeRegion)
+                      cacheDecodedImage?.(
+                        shot.dataUrl,
+                        shot.image,
+                        shot.bitmap,
+                      );
+                    return shot;
+                  }
+                } catch {}
+              }
+              const dataUrl = await media(
+                activeRegion ? "crop" : "frame",
+                activeRegion,
+              );
+              return { dataUrl, bitmap: null, width: 0, height: 0 };
+            } finally {
+              captureMs = performance.now() - t0;
+            }
+          };
           try {
             if (region) {
-              const imageDataUrl = await media("crop", region);
-              const ctrl = await captureControls();
+              const [shot, ctrl] = await Promise.all([
+                grabShot(region),
+                captureControls(),
+              ]);
+              const imageDataUrl = shot.dataUrl;
+              const ocr = includeOcrText ? await runOcr(shot, region) : null;
               const lease = ctrl
                 ? controlLeases.save({
                     frameId: null,
@@ -3602,6 +3825,13 @@ else
                 displayId,
                 scaleFactor,
                 latestFrameId: frameRing.latest()?.frameId ?? null,
+                timings: buildTimings(),
+                ...(ocr
+                  ? {
+                      ocrText: ocr.items,
+                      ...(ocr.truncated ? { ocrTruncated: true } : {}),
+                    }
+                  : {}),
                 ...(lease
                   ? {
                       controls: lease.list,
@@ -3617,7 +3847,11 @@ else
             if (lastScrollAt > 0 && sinceScroll >= 0 && sinceScroll < 250) {
               await delay(Math.min(120, 250 - sinceScroll));
             }
-            const imageDataUrl = await media("frame");
+            const canParallelControls = includeControls && !controlRootId;
+            const [shot, parallelCtrl] = canParallelControls
+              ? await Promise.all([grabShot(null), captureControls()])
+              : [await grabShot(null), null];
+            const imageDataUrl = shot.dataUrl;
             if (!busy && !reviewing()) {
               await guard.observe(imageDataUrl, false).catch(() => {});
             }
@@ -3631,7 +3865,10 @@ else
               bounds: snapshot.bounds,
               scaleFactor,
             });
-            const ctrl = await captureControls();
+            const [ctrl, ocr] = await Promise.all([
+              parallelCtrl ? Promise.resolve(parallelCtrl) : captureControls(),
+              includeOcrText ? runOcr(shot, null) : Promise.resolve(null),
+            ]);
             const lease = ctrl
               ? controlLeases.save({
                   frameId: entry.frameId,
@@ -3653,6 +3890,13 @@ else
               capturedAt: entry.capturedAt,
               displayId,
               scaleFactor,
+              timings: buildTimings(),
+              ...(ocr
+                ? {
+                    ocrText: ocr.items,
+                    ...(ocr.truncated ? { ocrTruncated: true } : {}),
+                  }
+                : {}),
               ...(lease
                 ? {
                     controls: lease.list,

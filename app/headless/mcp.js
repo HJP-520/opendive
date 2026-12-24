@@ -488,6 +488,11 @@ const TOOLS = [
           description:
             "Include sanitized interactive UIA controls with short controlId handles (default false). Works with includeImage=true or includeImage=false.",
         },
+        includeOcrText: {
+          type: "boolean",
+          description:
+            "Run local zero-cost Windows WinRT OCR to return normalized 0-1000 text boxes (ocrText) for custom-drawn canvas apps where UIA controls are sparse.",
+        },
         controlsMode: {
           type: "string",
           enum: ["interactive", "skeleton"],
@@ -806,6 +811,7 @@ function createHandlers({
       autoLaunch = false,
       includeImage = true,
       includeControls = false,
+      includeOcrText = false,
       controlsMode = "interactive",
       controlRootId = null,
       region = null,
@@ -847,6 +853,7 @@ function createHandlers({
       const query = new URLSearchParams();
       if (!includeImage) query.set("image", "false");
       if (includeControls) query.set("controls", "true");
+      if (includeOcrText) query.set("ocr", "true");
       if (controlsMode !== "interactive")
         query.set("controlsMode", controlsMode);
       if (controlRootId != null) query.set("controlRootId", controlRootId);

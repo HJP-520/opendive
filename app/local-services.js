@@ -227,6 +227,41 @@ function timeoutError(error, signal, ms, text, tr) {
     cause: error,
   });
 }
+// The languages this computer is set to, as Whisper names them.
+let preferredLanguages = [];
+function expectLanguages(tags) {
+  const known = (Array.isArray(tags) ? tags : []).map((tag) =>
+    whisperLanguage(String(tag || "").split("-")[0]),
+  );
+  preferredLanguages = [...new Set(known)].filter(
+    (token) => token && token !== "auto",
+  );
+}
+// The small model easily takes a short request for another language. Weight
+// the computer's own languages 10x and English 3x (for English app names).
+function likeliest(odds) {
+  if (!odds || typeof odds !== "object") return null;
+  const weighed = preferredLanguages.some((token) => token !== "en");
+  const weight = (token) =>
+    !weighed
+      ? 1
+      : token === "en"
+        ? 3
+        : preferredLanguages.includes(token)
+          ? 10
+          : 1;
+  let best = null,
+    most = 0;
+  for (const [token, odd] of Object.entries(odds)) {
+    if (!Number.isFinite(odd) || odd <= 0) continue;
+    const score = odd * weight(token);
+    if (score > most) {
+      most = score;
+      best = token;
+    }
+  }
+  return best;
+}
 const whisperTimeout = 30000;
 async function transcribe(wav, request, signal, language, tr) {
   const token = whisperLanguage(language);
@@ -234,7 +269,6 @@ async function transcribe(wav, request, signal, language, tr) {
     throw Error(
       "Whisper has no speech model for this language. Type a command or choose another connection.",
     );
-  // Start the server before the time limit for this clip begins.
   const server = packaged;
   const url = server
     ? await ready("whisper", request, signal)
@@ -245,7 +279,7 @@ async function transcribe(wav, request, signal, language, tr) {
     new Blob([Buffer.from(wav.split(",")[1], "base64")], { type: "audio/wav" }),
     "command.wav",
   );
-  form.append("response_format", "json");
+  form.append("response_format", token === "auto" ? "verbose_json" : "json");
   form.append("temperature", "0");
   form.append("language", token);
   form.append("translate", "false");
@@ -284,9 +318,43 @@ async function transcribe(wav, request, signal, language, tr) {
       throw timeout(requestSignal.reason ?? error);
     throw Error("Local speech recognition failed. Check whisper-server.");
   });
-  const text = data?.text;
+  let text = data?.text;
+  if (
+    token === "auto" &&
+    data?.language_probabilities &&
+    preferredLanguages.length
+  ) {
+    const chosen = likeliest(data.language_probabilities);
+    const detected = data.language ? whisperLanguage(data.language) : null;
+    if (chosen && chosen !== "auto" && detected && chosen !== detected) {
+      const retryForm = new FormData();
+      retryForm.append(
+        "file",
+        new Blob([Buffer.from(wav.split(",")[1], "base64")], {
+          type: "audio/wav",
+        }),
+        "command.wav",
+      );
+      retryForm.append("response_format", "json");
+      retryForm.append("temperature", "0");
+      retryForm.append("language", chosen);
+      retryForm.append("translate", "false");
+      if (vocabulary[chosen]) retryForm.append("prompt", vocabulary[chosen]);
+      const retryRes = await request(url + "/inference", {
+        method: "POST",
+        body: retryForm,
+        redirect: "error",
+        signal: requestSignal,
+      }).catch(() => null);
+      if (retryRes?.ok) {
+        const retryData = await retryRes.json().catch(() => null);
+        if (typeof retryData?.text === "string") text = retryData.text;
+      }
+    }
+  }
   if (typeof text !== "string") throw Error("Missing local transcript.");
   const trimmed = text
+    .replace(/\s+/g, " ")
     .trim()
     .replace(/[.!?。]+$/u, "")
     .trim();
@@ -300,6 +368,7 @@ async function transcribe(wav, request, signal, language, tr) {
 module.exports = {
   WhisperUnavailable,
   usePackagedWhisper,
+  expectLanguages,
   studioId,
   endpoint,
   localModel,

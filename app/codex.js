@@ -17,7 +17,30 @@ const { ready, transcribe } = require("./local-services");
 const { instructions } = require("./realtime");
 const { Speech, noTranscript } = require("./speech");
 const { takeProviderEnvironment } = require("./providers");
+const { proxyVariables } = require("./proxy");
 const { connectorPath } = require("./connector");
+
+// Opensky shares its sign-in with the person's own Codex, and Codex reads their
+// settings with it. Their tools would act without Opensky's checks, so the AI
+// gets the desktop tool and nothing else. Codex ignores a name it doesn't know.
+const settings = [
+  'model_provider="openai"',
+  'web_search="disabled"',
+  "features.shell_tool=false",
+  "features.apps=false",
+  "features.plugins=false",
+  "features.hooks=false",
+  "features.multi_agent=false",
+  "features.goals=false",
+  "features.memories=false",
+  "features.view_image=false",
+  "features.image_generation=false",
+  "features.sleep_tool=false",
+  "skills.include_instructions=false",
+  "include_permissions_instructions=false",
+  "tools.experimental_request_user_input.enabled=false",
+  "notify=[]",
+].flatMap((setting) => ["-c", setting]);
 
 function command() {
   const own = connectorPath();
@@ -57,21 +80,10 @@ class Server {
     const [program, args] = command();
     const env = { ...process.env };
     takeProviderEnvironment(env);
+    Object.assign(env, proxyVariables(env));
     this.child = spawn(
       program,
-      [
-        ...args,
-        "app-server",
-        "--stdio",
-        "-c",
-        'model_provider="openai"',
-        "-c",
-        'web_search="disabled"',
-        "-c",
-        "features.shell_tool=false",
-        "-c",
-        "features.apps=false",
-      ],
+      [...args, "app-server", "--stdio", ...settings],
       {
         env,
         cwd: tmpdir(),
