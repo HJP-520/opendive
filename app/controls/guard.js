@@ -184,6 +184,7 @@ class Guard {
     read,
     approve,
     patchMatches,
+    diffRect = null,
     leftText = (old, now, area) =>
       !patchMatches(old, now, { action: "type" }, area),
     movement = null,
@@ -204,6 +205,7 @@ class Guard {
       read,
       approve,
       patchMatches,
+      diffRect,
       leftText,
       movement,
       scrollChanged,
@@ -541,7 +543,11 @@ class Guard {
     this.cached = null;
     return cached && this.now() - cached.at < 350 ? cached : null;
   }
-  async before(step, check, { requireReview = false } = {}) {
+  async before(
+    step,
+    check,
+    { requireReview = false, resolvedItem = null } = {},
+  ) {
     const { signal, observation } = this;
     this.cached = null;
     // What an earlier step knew about the person's clicks is out of date.
@@ -571,7 +577,9 @@ class Guard {
     const headlessField = step.action === "type" && step.headless === true;
     let item = null;
     if ((click || headlessField) && step.x != null && observation) {
-      if (observation.map) {
+      if (resolvedItem) {
+        item = resolvedItem;
+      } else if (observation.map) {
         item = hit(await observation.map, step.x, step.y);
       } else if (this.access.can?.("probe")) {
         item = await this.probe(step.x, step.y);

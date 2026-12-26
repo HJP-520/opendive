@@ -1396,4 +1396,73 @@ test("before() routes headless type on field control through setValue and falls 
   assert.equal(fbRes.typed, undefined);
   assert.equal(typeof fbRes.verify, "function");
   assert.equal(fbRun.calls.length, 1);
+
+  // Overlapping combobox + field: explicit resolvedItem avoids coordinate ambiguity.
+  const combo = {
+    id: "combo-1",
+    role: "combobox",
+    name: "Address",
+    x: 530,
+    y: 375,
+    width: 140,
+    height: 50,
+  };
+  const overlapRun = makeGuard(async () => true);
+  await overlapRun.guard.observe("before");
+  const [comboItem, fieldItem] = controlMap(view(combo, field), bounds);
+  overlapRun.guard.observation.map = Promise.resolve([comboItem, fieldItem]);
+  const overlapRes = await overlapRun.guard.before(
+    {
+      action: "type",
+      x: fieldItem.x,
+      y: fieldItem.y,
+      text: "overlap",
+      headless: true,
+      effect: "none",
+    },
+    noop,
+    { resolvedItem: fieldItem },
+  );
+  assert.equal(overlapRes.typed, true);
+  assert.equal(overlapRun.calls.length, 1);
+  assert.equal(overlapRun.calls[0].control, field);
+  assert.equal(overlapRun.calls[0].text, "overlap");
+});
+
+test("after() wires diffRect from Guard constructor into lastOutcome.verification.changedRect", async () => {
+  let frameIdx = 0;
+  const frames = ["before", "after"];
+  const rect = { x: 100, y: 200, w: 300, h: 150 };
+  const make = (diffResult) =>
+    new Guard({
+      bounds: () => bounds,
+      access: new Access({ snapshot: () => view() }, 120),
+      read: async () => frames[Math.min(frameIdx++, frames.length - 1)],
+      patchMatches: (a, b) => a === b,
+      diffRect: () => diffResult,
+      approve: async () => true,
+      delay: noop,
+      reviewMode: () => "never",
+    });
+
+  const changed = make({
+    changed: true,
+    caretOnly: false,
+    changedPixels: 120,
+    rect,
+  });
+  await changed.observe("before");
+  await changed.after(click, null, { settle: false });
+  assert.deepEqual(changed.lastOutcome.verification.changedRect, rect);
+
+  frameIdx = 0;
+  const unchanged = make({
+    changed: false,
+    caretOnly: false,
+    changedPixels: 0,
+    rect: null,
+  });
+  await unchanged.observe("before");
+  await unchanged.after(click, null, { settle: false });
+  assert.equal(unchanged.lastOutcome.verification.changedRect, undefined);
 });

@@ -1993,7 +1993,10 @@ async function execute(
       const beforeStarted = timings ? performance.now() : 0;
       const before = localOnly
         ? {}
-        : await guard.before(s, check, { requireReview: !!resolveStep });
+        : await guard.before(s, check, {
+            requireReview: !!resolveStep,
+            resolvedItem: leased ?? null,
+          });
       if (timings) timings.beforeMs += performance.now() - beforeStarted;
       if (token !== epoch) throw Error("Cancelled");
       if (before.reviewed) hookSnap = winHooks.snapshot();
@@ -2241,11 +2244,15 @@ async function execute(
         }
         if (
           a.includes("click") ||
-          (pointerInput && process.platform === "win32")
+          ((pointerInput || (a === "type" && s.headless === true)) &&
+            process.platform === "win32")
         )
           observed = await check();
       }
-      if (pointerInput && process.platform === "win32") {
+      if (
+        (pointerInput || (a === "type" && s.headless === true)) &&
+        process.platform === "win32"
+      ) {
         if (!observed) observed = await check();
         alignWindowsPointer(last, observed, screen, driver.move, mode);
       }
@@ -2386,14 +2393,8 @@ async function execute(
         !driver.gnome
       ) {
         await check();
-        await driver.move(
-          mac || compositor
-            ? targetPoint
-            : screen.dipToScreenPoint(targetPoint),
-        );
-        await check();
         assertAtomicFence();
-        await driver.click(targetPoint, "left", 1);
+        await driver.click(last, "left", 1);
         await delay(40);
       }
       if (a === "type" && driver.gnome && !(await driver.typable(s.text)))
