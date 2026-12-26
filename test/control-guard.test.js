@@ -1318,3 +1318,82 @@ test("after() retries unchanged native pressed frames with 25ms delay", async ()
   assert.deepEqual(delays, [25]);
   assert.equal(guard.lastOutcome.status, "unverified");
 });
+
+test("before() routes headless type on field control through setValue and falls back on pointer", async () => {
+  const field = {
+    id: "field-1",
+    role: "field",
+    name: "Address",
+    x: 540,
+    y: 380,
+    width: 120,
+    height: 40,
+  };
+  const makeGuard = (setValueImpl) => {
+    const calls = [];
+    const guard = new Guard({
+      bounds: () => bounds,
+      inFront: () => "private-window",
+      clicks: () => 0,
+      strokes: () => 0,
+      access: new Access(
+        {
+          snapshot: async () => view(field),
+          setValue: async (arg) => {
+            calls.push(arg);
+            return setValueImpl(arg);
+          },
+        },
+        120,
+      ),
+      read: async () => "before",
+      patchMatches: (a, b) => a === b,
+      approve: async () => true,
+      delay: noop,
+      reviewMode: () => "never",
+    });
+    return { guard, calls };
+  };
+
+  // Direct ValuePattern.SetValue success path.
+  const okRun = makeGuard(async () => true);
+  await okRun.guard.observe("before");
+  okRun.guard.unplaced = true;
+  const okRes = await okRun.guard.before(
+    {
+      action: "type",
+      x: 500,
+      y: 500,
+      text: "hello",
+      headless: true,
+      effect: "none",
+    },
+    noop,
+  );
+  assert.equal(okRes.typed, true);
+  assert.deepEqual(okRes.target, { window: "private-window", control: field });
+  assert.deepEqual(okRes.box, { x: 450, y: 475, w: 100, h: 50 });
+  assert.equal(okRun.calls.length, 1);
+  assert.equal(okRun.calls[0].text, "hello");
+  assert.equal(okRun.calls[0].control, field);
+  assert.equal(okRun.calls[0].window, "private-window");
+  assert.equal(typeof okRun.calls[0].check, "function");
+
+  // Pointer fallback path when helper reports pointerOnly.
+  const fbRun = makeGuard(async () => "pointer");
+  await fbRun.guard.observe("before");
+  const fbRes = await fbRun.guard.before(
+    {
+      action: "type",
+      x: 500,
+      y: 500,
+      text: "hello",
+      headless: true,
+      effect: "none",
+    },
+    noop,
+  );
+  assert.equal(fbRes.typed, undefined);
+  assert.equal(typeof fbRes.verify, "function");
+  assert.equal(fbRun.calls.length, 1);
+});

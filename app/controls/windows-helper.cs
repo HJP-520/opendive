@@ -777,31 +777,51 @@ public sealed class ActiveWindow {
 
   public void ProbeSetValue(string controlId, int x, int y) {
     if (ProbeRetained(controlId, true, false, true)) return;
-    Probe(x, y, true);
-    if (controls.Count != 1) return;
-    var row = controls[0];
-    if (row.role != "field" && row.role != "combobox") {
-      controls.Clear();
-      target = null;
-      targetPattern = null;
-      pointerOnly = false;
-      return;
-    }
-    var node = target;
-    if (node == null) {
-      var hit = Hit(x, y);
-      if (hit != null && Allowed(hit)) node = hit;
-    }
-    object vp = null;
-    bool hasVal = node != null && node.TryGetCurrentPattern(ValuePattern.Pattern, out vp) &&
-      vp is ValuePattern && !((ValuePattern)vp).Current.IsReadOnly;
-    pointerOnly = !hasVal;
-    if (hasVal) {
-      target = node;
-      targetPattern = vp;
-    } else {
-      target = null;
-      targetPattern = null;
+    try {
+      var hwnd = WindowFromPoint(new Pixel { x = x, y = y });
+      if (hwnd == IntPtr.Zero || GetAncestor(hwnd, 2 /* GA_ROOT */) != handle) return;
+      AutomationElement node;
+      using (cache.Activate()) {
+        node = AutomationElement.FromPoint(new Point(x, y));
+      }
+      // Keep Edit controls directly (unlike Hit, which climbs past Edit for buttons).
+      for (int i = 0; i < 4 && node != null; i++) {
+        var type = node.Cached.ControlType;
+        if (type != ControlType.Text && type != ControlType.Image && type != ControlType.Group) break;
+        node = walker.GetParent(node, cache);
+      }
+      if (node == null || !Allowed(node)) return;
+      var ancestor = node;
+      bool attached = false;
+      for (int depth = 0; depth < 32 && ancestor != null; depth++) {
+        if (!Allowed(ancestor) && !CoreHost(ancestor)) return;
+        ancestor = walker.GetParent(ancestor, cache);
+        if (ancestor != null && Automation.Compare(ancestor, root)) {
+          attached = true;
+          break;
+        }
+      }
+      if (!attached) return;
+      var row = Read(node, true);
+      if (row == null || (row.role != "field" && row.role != "combobox")) return;
+      object vp = null;
+      bool hasVal = node.TryGetCurrentPattern(ValuePattern.Pattern, out vp) &&
+        vp is ValuePattern && !((ValuePattern)vp).Current.IsReadOnly;
+      pointerOnly = !hasVal;
+      if (hasVal) {
+        target = node;
+        targetPattern = vp;
+      } else {
+        target = null;
+        targetPattern = null;
+      }
+      controls.Add(row);
+    } catch (ElementNotAvailableException) {
+      ClearCache();
+      throw;
+    } catch (COMException) {
+      ClearCache();
+      throw;
     }
   }
 
@@ -1304,12 +1324,12 @@ public static class OpenskyHelperMain {
           continue;
         }
         writer.WriteLine(json.Serialize(view));
-        if (ReadBool(request, "press")) {
+        if (ReadBool(request, "press") && !view.pointerOnly) {
           string ack = Console.ReadLine();
           if (String.Equals(ack, "invoke", StringComparison.Ordinal)) {
             writer.WriteLine(view.Activate(headless) ? "true" : "false");
           }
-        } else if (isSetValue) {
+        } else if (isSetValue && !view.pointerOnly) {
           string ackLine = Console.ReadLine();
           if (ackLine != null) {
             var ack = json.DeserializeObject(ackLine) as Dictionary<string, object>;

@@ -2043,10 +2043,11 @@ async function execute(
         const settleStarted = timings ? performance.now() : 0;
         const feedback = await guard.after(s, steps[index + 1], {
           arrived,
-          pressed: Boolean(before.pressed),
+          pressed: Boolean(before.pressed || before.typed),
           settle: true,
           hand,
           target: before.target,
+          box: before.box,
         });
         if (timings) timings.settleMs += performance.now() - settleStarted;
         if (feedback) result = [result, feedback].filter(Boolean).join(" ");
@@ -2072,6 +2073,19 @@ async function execute(
           await delay(config.slow ? 120 : 16);
         } else {
           await delay(config.slow ? 120 : 16);
+          await verify();
+          if (guard.unverified) break;
+        }
+        continue;
+      }
+      if (before.typed) {
+        if (before.hands) Object.assign(hand, before.hands);
+        guard.wrote(s.text);
+        batchMutated = true;
+        if (!localOnly && steps[index + 1]?.action === "wait") {
+          pendingVerify = { step: s, arrived, pressed: true, box: before.box };
+        } else {
+          await delay(config.slow ? 120 : 20);
           await verify();
           if (guard.unverified) break;
         }
@@ -2153,6 +2167,7 @@ async function execute(
                 arrived: prev.arrived,
                 pressed: Boolean(prev.pressed),
                 settle: true,
+                box: prev.box,
               },
             );
             if (feedback) result = [result, feedback].filter(Boolean).join(" ");
@@ -2166,7 +2181,8 @@ async function execute(
       if (mac && !systemPreferences.isTrustedAccessibilityClient(false))
         throw Error("Allow Accessibility in Settings to control apps.");
       const targetPoint =
-        s.x != null && (a === "move" || pointerInput)
+        s.x != null &&
+        (a === "move" || pointerInput || (a === "type" && s.headless === true))
           ? {
               x:
                 bounds.x +
@@ -2380,13 +2396,7 @@ async function execute(
         await driver.click(targetPoint, "left", 1);
         await delay(40);
       }
-      if (a === "type" && before.typed) {
-        // Already applied directly via UIA ValuePattern.SetValue after Guard approval.
-      } else if (
-        a === "type" &&
-        driver.gnome &&
-        !(await driver.typable(s.text))
-      )
+      if (a === "type" && driver.gnome && !(await driver.typable(s.text)))
         // Terminals paste from the selection, other apps from the clipboard.
         await paste(s.text, {
           places: [clipboard, clipboard.selection],

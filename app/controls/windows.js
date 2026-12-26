@@ -146,9 +146,9 @@ while ($true) {
       continue
     }
     $writer.WriteLine((ConvertTo-Json -InputObject $view -Depth 4 -Compress))
-    if ($request.press -and [Console]::ReadLine() -ceq 'invoke') {
+    if ($request.press -and -not $view.pointerOnly -and [Console]::ReadLine() -ceq 'invoke') {
       $writer.WriteLine($view.Activate([bool]$request.headless).ToString().ToLowerInvariant())
-    } elseif ($isSetValue) {
+    } elseif ($isSetValue -and -not $view.pointerOnly) {
       $ackLine = [Console]::ReadLine()
       if ($null -ne $ackLine) {
         $ack = ConvertFrom-Json -InputObject $ackLine
@@ -723,7 +723,7 @@ function createAdapter(
                 if (done || signal?.aborted) return cancel();
                 if (reply.pointerOnly) return finish("pointer", true);
                 if (performance.now() >= deadline - 400)
-                  return finish(unknown, true);
+                  return finish(unknown, false);
                 confirmed = true;
                 child.stdin.write(
                   settingValue
@@ -757,6 +757,8 @@ function createAdapter(
       probing,
       focusing,
       press,
+      settingValue,
+      valueText,
       includeContainers,
       failure,
       request,
@@ -826,7 +828,7 @@ function createAdapter(
             if (confirmed) return (result = reply === true);
             if (signal?.aborted || !sameTarget(reply, window, expected))
               return cancel();
-            if (!press) return (result = true);
+            if (!press && !settingValue) return (result = true);
             if (
               reply.pointerOnly !== undefined &&
               typeof reply.pointerOnly !== "boolean"
@@ -843,13 +845,17 @@ function createAdapter(
             if (reply.pointerOnly) return finish("pointer");
             if (performance.now() >= deadline) return cancel();
             confirmed = true;
-            child.stdin.end("invoke\n");
+            child.stdin.end(
+              settingValue
+                ? JSON.stringify({ cmd: "setvalue", text: valueText }) + "\n"
+                : "invoke\n",
+            );
           } catch {
             cancel();
           }
         });
         const line = JSON.stringify(request) + "\n";
-        if (press) child.stdin.write(line);
+        if (press || settingValue) child.stdin.write(line);
         else child.stdin.end(line);
       } catch {
         cancel();

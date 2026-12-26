@@ -560,10 +560,17 @@ class Guard {
     this.answered = false;
     // The click that should have chosen where they go wasn't sent, or nobody
     // knows who has the keyboard and the screen changed.
-    if (this.unplaced && keys(step) && needsReview(step)) redrawn(step);
+    if (
+      this.unplaced &&
+      keys(step) &&
+      !(step.action === "type" && step.headless === true && step.x != null) &&
+      needsReview(step)
+    )
+      redrawn(step);
     const click = step.action.includes("click");
+    const headlessField = step.action === "type" && step.headless === true;
     let item = null;
-    if (click && step.x != null && observation) {
+    if ((click || headlessField) && step.x != null && observation) {
       if (observation.map) {
         item = hit(await observation.map, step.x, step.y);
       } else if (this.access.can?.("probe")) {
@@ -685,7 +692,7 @@ class Guard {
       headlessType(step, item) && this.access.can?.("setValue");
     const skipPreRead =
       !reviewed &&
-      useCenter &&
+      (useCenter || useSetValue) &&
       !before.verify &&
       Number.isFinite(observedAt) &&
       this.now() - observedAt <= 400;
@@ -845,7 +852,12 @@ class Guard {
         throw Error(
           "Paused · Couldn’t confirm this field. No typing was sent.",
         );
-      return { typed: true, hands };
+      return {
+        typed: true,
+        hands,
+        target: item.target,
+        box: { x: item.left, y: item.top, w: item.w, h: item.h },
+      };
     }
     return before;
   }
@@ -1091,7 +1103,14 @@ class Guard {
   async after(
     step,
     more,
-    { arrived = false, pressed = false, settle = false, hand, target } = {},
+    {
+      arrived = false,
+      pressed = false,
+      settle = false,
+      hand,
+      target,
+      box: fieldBox,
+    } = {},
   ) {
     if (!mutates(step)) return "";
     this.newest = null;
@@ -1130,9 +1149,12 @@ class Guard {
       Boolean(step.dy) &&
       this.scrollChanged &&
       hand?.scroll;
-    let field = step.action === "type" && this.aimed?.field;
+    let field =
+      step.action === "type" &&
+      (pressed && fieldBox ? fieldBox : this.aimed?.field);
     if (field) {
-      const f = this.aimed.frame || everything;
+      const f =
+        pressed && fieldBox ? everything : this.aimed?.frame || everything;
       field = overlap(field, f);
       // An editor or terminal may expose only the caret spot; inspect the window.
       if (tiny(field)) field = overlap(f, everything);

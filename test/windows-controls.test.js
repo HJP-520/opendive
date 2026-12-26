@@ -920,3 +920,162 @@ test("adapter.ocr validates WinRT OCR word boxes cleanly", async (t) => {
     },
   ]);
 });
+
+test("Windows setValue handshakes cleanly in single and persistent modes and rejects non-fields", async (t) => {
+  const field = {
+    ...control,
+    id: "c".repeat(64),
+    role: "field",
+    name: "Address",
+  };
+  const fieldSnap = { window, controls: [field] };
+
+  // Non-field roles are rejected without spawning.
+  const rejected = bridge();
+  assert.equal(
+    await rejected.adapter.setValue({
+      window,
+      control,
+      text: "hello",
+    }),
+    false,
+  );
+  assert.equal(rejected.command, undefined);
+
+  // Single mode happy path.
+  const single = bridge();
+  let checks = 0;
+  const singleResult = single.adapter.setValue({
+    window,
+    control: field,
+    text: "hello",
+    check: async () => {
+      checks++;
+      return true;
+    },
+  });
+  assert.deepEqual(single.lines.map(JSON.parse), [
+    {
+      self: process.pid,
+      window,
+      controlId: field.id,
+      x: -229,
+      y: 68,
+      press: false,
+      setValue: true,
+      headless: true,
+    },
+  ]);
+  single.send(fieldSnap);
+  await new Promise(setImmediate);
+  assert.equal(checks, 1);
+  assert.deepEqual(JSON.parse(single.lines[1]), {
+    cmd: "setvalue",
+    text: "hello",
+  });
+  single.send(true);
+  single.close();
+  assert.equal(await singleResult, true);
+
+  // Persistent mode happy path.
+  const child = new EventEmitter();
+  child.exitCode = null;
+  child.stdin = new PassThrough();
+  child.stdout = new PassThrough();
+  child.lines = [];
+  child.stdin.on("data", (chunk) => child.lines.push(chunk.toString().trim()));
+  child.kill = () => {
+    child.killed = true;
+    child.exitCode = 1;
+    child.emit("close", 1);
+  };
+  const adapter = createAdapter(() => child, {
+    persistent: true,
+    helperPath: "C:\\fake\\helper\\OpenskyHelper.exe",
+  });
+  t.after(() => adapter.dispose());
+  const persistentResult = adapter.setValue({
+    window,
+    control: field,
+    text: "world",
+    check: async () => true,
+  });
+  await new Promise(setImmediate);
+  child.stdout.write(JSON.stringify(fieldSnap) + "\n");
+  await new Promise(setImmediate);
+  assert.deepEqual(JSON.parse(child.lines[1]), {
+    cmd: "setvalue",
+    text: "world",
+  });
+  child.stdout.write("true\n");
+  assert.equal(await persistentResult, true);
+  assert.equal(child.killed, undefined);
+});
+
+test("Windows persistent worker keeps pipe healthy after pointerOnly reply for setValue and press", async (t) => {
+  const field = {
+    ...control,
+    id: "d".repeat(64),
+    role: "field",
+    name: "Search",
+  };
+  const spawns = [];
+  const child = new EventEmitter();
+  child.exitCode = null;
+  child.stdin = new PassThrough();
+  child.stdout = new PassThrough();
+  child.lines = [];
+  child.stdin.on("data", (chunk) => child.lines.push(chunk.toString().trim()));
+  child.kill = () => {
+    child.killed = true;
+    child.exitCode = 1;
+    child.emit("close", 1);
+  };
+  const adapter = createAdapter(
+    () => {
+      spawns.push(child);
+      return child;
+    },
+    {
+      persistent: true,
+      helperPath: "C:\\fake\\helper\\OpenskyHelper.exe",
+    },
+  );
+  t.after(() => adapter.dispose());
+
+  // 1. setValue returns pointerOnly: no ack written, worker stays alive.
+  const sv = adapter.setValue({
+    window,
+    control: field,
+    text: "abc",
+    check: async () => true,
+  });
+  await new Promise(setImmediate);
+  child.stdout.write(
+    JSON.stringify({ window, controls: [field], pointerOnly: true }) + "\n",
+  );
+  assert.equal(await sv, "pointer");
+  assert.equal(child.lines.length, 1);
+
+  // 2. press returns pointerOnly: no ack written, worker stays alive.
+  const pr = adapter.press({
+    window,
+    control,
+    headless: true,
+    check: async () => true,
+  });
+  await new Promise(setImmediate);
+  child.stdout.write(
+    JSON.stringify({ window, controls: [control], pointerOnly: true }) + "\n",
+  );
+  assert.equal(await pr, "pointer");
+  assert.equal(child.lines.length, 2);
+
+  // 3. Follow-up snapshot reuses the exact same healthy worker process.
+  const snap = adapter.snapshot();
+  await new Promise(setImmediate);
+  child.stdout.write(JSON.stringify({ window, controls: [control] }) + "\n");
+  assert.deepEqual(await snap, { window, controls: [control] });
+  assert.equal(spawns.length, 1);
+  assert.equal(child.killed, undefined);
+});
