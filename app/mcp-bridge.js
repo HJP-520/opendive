@@ -4,6 +4,7 @@ const http = require("node:http");
 const path = require("node:path");
 const { validate } = require("./commands");
 const { normalizeApp } = require("./app-notes");
+const { normalizeSessionId } = require("./runtime/session-manager");
 
 const MAX_BODY_BYTES = 32 * 1024;
 const MAX_TEXT_LENGTH = 2000;
@@ -382,10 +383,21 @@ function createMcpBridge({
           error: error.message,
         });
       }
-      if (region && !includeImage) {
+      let sessionId = null;
+      try {
+        sessionId = normalizeSessionId(
+          req.headers["x-opensky-session"] ?? url.searchParams.get("sessionId"),
+        );
+      } catch (error) {
+        return sendJson(res, error.status || 400, {
+          ok: false,
+          error: error.message,
+        });
+      }
+      if (region && !includeImage && !includeOcrText) {
         return sendJson(res, 400, {
           ok: false,
-          error: "region requires image=true.",
+          error: "region requires image=true or ocr=true.",
         });
       }
       try {
@@ -397,6 +409,7 @@ function createMcpBridge({
           ...(includeWindows ? { includeWindows: true } : {}),
           ...(controlsMode !== "interactive" ? { controlsMode } : {}),
           ...(controlRootId !== null ? { controlRootId } : {}),
+          ...(sessionId ? { sessionId } : {}),
         });
         return sendJson(res, 200, { ok: true, ...state(), ...snapshot });
       } catch (error) {
@@ -571,6 +584,17 @@ function createMcpBridge({
           error: error?.message || "Invalid steps.",
         });
       }
+      let sessionId = null;
+      try {
+        sessionId = normalizeSessionId(
+          req.headers["x-opensky-session"] ?? body.sessionId,
+        );
+      } catch (error) {
+        return sendJson(res, error.status || 400, {
+          ok: false,
+          error: error.message,
+        });
+      }
       const sourceFrameId =
         body.sourceFrameId == null ? null : body.sourceFrameId;
       if (
@@ -588,6 +612,7 @@ function createMcpBridge({
             includeImage: false,
             dryRun: true,
             ...(sourceFrameId !== null ? { sourceFrameId } : {}),
+            ...(sessionId ? { sessionId } : {}),
           });
           return sendJson(res, 200, {
             ok: true,
@@ -623,6 +648,7 @@ function createMcpBridge({
           includeImage: Boolean(body.includeImage),
           dryRun: false,
           ...(sourceFrameId !== null ? { sourceFrameId } : {}),
+          ...(sessionId ? { sessionId } : {}),
         }),
       )
         .then((resPayload) => {
@@ -640,6 +666,7 @@ function createMcpBridge({
             blockingModal,
             imeComposing,
             timings,
+            sessionId: resSessionId,
             ...rest
           } = resPayload || {};
           const extra = {
@@ -655,6 +682,7 @@ function createMcpBridge({
             ...(blockingModal !== undefined ? { blockingModal } : {}),
             ...(imeComposing !== undefined ? { imeComposing } : {}),
             ...(timings !== undefined ? { timings } : {}),
+            ...(resSessionId !== undefined ? { sessionId: resSessionId } : {}),
             ...(imageDataUrl ? { imageDataUrl } : {}),
           };
           settleTask(

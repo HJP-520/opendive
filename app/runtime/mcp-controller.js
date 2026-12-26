@@ -14,6 +14,7 @@ function createMcpController(deps) {
     guard,
     frameRing,
     controlLeases,
+    sessionManager = null,
     winCapture,
     winHooks,
     visibility,
@@ -62,14 +63,29 @@ function createMcpController(deps) {
     busStats,
   } = deps;
 
-  function resolveControlSteps(rawSteps, { sourceFrameId = null } = {}) {
+  function getSession(sessionId = null) {
+    if (sessionManager) return sessionManager.get(sessionId);
+    return {
+      id: sessionId || "default",
+      frameRing,
+      controlLeases,
+    };
+  }
+
+  function resolveControlSteps(
+    rawSteps,
+    { sourceFrameId = null, sessionId = null } = {},
+  ) {
+    const session = getSession(sessionId);
     const resolvedByIndex = new Map();
     const leasedItems = [];
     const seenControls = new Set();
     const resolvedSteps = rawSteps.map((raw, index) => {
       const s = raw && typeof raw === "object" ? { ...raw } : raw;
       if (!s || s.controlId == null) return s;
-      const res = controlLeases.resolve(s.controlId, { sourceFrameId });
+      const res = session.controlLeases.resolve(s.controlId, {
+        sourceFrameId,
+      });
       if (!res.ok) {
         throw Error(
           "Paused · The referenced control is no longer available. Observe the screen again.",
@@ -105,12 +121,18 @@ function createMcpController(deps) {
     return { steps: resolvedSteps, resolvedByIndex, leasedItems };
   }
 
-  async function previewSteps(rawSteps, { sourceFrameId = null } = {}) {
+  async function previewSteps(
+    rawSteps,
+    { sourceFrameId = null, sessionId = null } = {},
+  ) {
     const cloned = Array.isArray(rawSteps)
       ? rawSteps.map((s) => (s && typeof s === "object" ? { ...s } : s))
       : rawSteps;
     const validated = validate(cloned, { requireEffect: true });
-    const resolved = resolveControlSteps(validated, { sourceFrameId });
+    const resolved = resolveControlSteps(validated, {
+      sourceFrameId,
+      sessionId,
+    });
     const steps = resolved.steps;
     const appInfo = await Promise.resolve(frontApp?.()).catch(() => null);
     const display = compositor ? null : shared();
@@ -209,11 +231,20 @@ function createMcpController(deps) {
 
   async function act(
     steps,
-    { includeImage = false, dryRun = false, sourceFrameId = null } = {},
+    {
+      includeImage = false,
+      dryRun = false,
+      sourceFrameId = null,
+      sessionId = null,
+    } = {},
   ) {
-    if (dryRun) return previewSteps(steps, { sourceFrameId });
+    if (dryRun) return previewSteps(steps, { sourceFrameId, sessionId });
+    const session = getSession(sessionId);
     const validatedSteps = validate(steps, { requireEffect: true });
-    const resolved = resolveControlSteps(validatedSteps, { sourceFrameId });
+    const resolved = resolveControlSteps(validatedSteps, {
+      sourceFrameId,
+      sessionId: session.id,
+    });
     if (Date.now() < getCooldownUntil()) {
       throw Error(
         "Paused · You just took control. Wait a moment and try again.",
@@ -223,7 +254,7 @@ function createMcpController(deps) {
       throw Error("Paused · Another action is pending.");
     let priorObservation = null;
     if (sourceFrameId != null) {
-      const ref = frameRing.get(sourceFrameId);
+      const ref = session.frameRing.get(sourceFrameId);
       if (!ref) {
         throw Error(
           "Paused · The referenced frame is no longer available. Observe the screen again.",
@@ -239,6 +270,16 @@ function createMcpController(deps) {
         at: ref.observedAt ?? 0,
       };
     } else if (
+      session.frameRing.latest() &&
+      Date.now() - session.frameRing.latest().capturedAt <= 15000
+    ) {
+      const latest = session.frameRing.latest();
+      priorObservation = {
+        frame: latest.frame,
+        at: latest.observedAt ?? 0,
+      };
+    } else if (
+      !sessionId &&
       guard.observation?.frame &&
       guard.now() - (guard.observation.at ?? 0) <= 15000
     ) {
@@ -334,6 +375,7 @@ function createMcpController(deps) {
       const result = await dispatch(resolved.steps);
       if (token !== getEpoch())
         return { ok: false, kind: "stopped", text: "Stopped" };
+      sessionManager?.invalidateOthers(session.id);
       let snapshotPayload = {};
       if (includeImage) {
         const postStarted = performance.now();
@@ -342,7 +384,7 @@ function createMcpController(deps) {
         if (token !== getEpoch())
           return { ok: false, kind: "stopped", text: "Stopped" };
         const display = compositor ? null : shared();
-        const entry = frameRing.push({
+        const entry = session.frameRing.push({
           frame: imageDataUrl,
           capturedAt: Date.now(),
           observedAt: guard.now(),
@@ -399,6 +441,7 @@ function createMcpController(deps) {
         text: notice
           ? [notice.title, notice.text].filter(Boolean).join(": ")
           : result || "Executed",
+        ...(sessionId ? { sessionId: session.id } : {}),
         ...(notice ? { notice } : {}),
         ...snapshotPayload,
       };
@@ -466,6 +509,7 @@ function createMcpController(deps) {
     return {
       ...base,
       ...(resourceGuard ? { resources: resourceGuard.stats() } : {}),
+      ...(sessionManager ? { sessions: sessionManager.stats() } : {}),
       ...(busStats ? { bus: busStats() } : {}),
     };
   }
@@ -478,7 +522,9 @@ function createMcpController(deps) {
     includeWindows = false,
     controlsMode = "interactive",
     controlRootId = null,
+    sessionId = null,
   } = {}) {
+    const session = getSession(sessionId);
     const observeStarted = performance.now();
     let parkMs = 0,
       captureMs = 0,
@@ -544,7 +590,7 @@ function createMcpController(deps) {
       const t0 = performance.now();
       let rootId = null;
       if (controlRootId != null) {
-        const resolved = controlLeases.resolve(controlRootId);
+        const resolved = session.controlLeases.resolve(controlRootId);
         if (!resolved.ok) {
           throw Object.assign(
             Error(
@@ -652,9 +698,9 @@ function createMcpController(deps) {
         includeOcrText ? runOcr(null, region) : Promise.resolve(null),
       ]);
       const lease = ctrl
-        ? controlLeases.save({
+        ? session.controlLeases.save({
             frameId: null,
-            lastImageFrameId: frameRing.latest()?.frameId ?? null,
+            lastImageFrameId: session.frameRing.latest()?.frameId ?? null,
             items: ctrl.items,
             truncated: ctrl.truncated,
             windowId: ctrl.windowId,
@@ -667,10 +713,12 @@ function createMcpController(deps) {
         : null;
       return {
         ...snapshot,
+        ...(region ? { region } : {}),
+        ...(sessionId ? { sessionId: session.id } : {}),
         capturedAt,
         displayId,
         scaleFactor,
-        latestFrameId: frameRing.latest()?.frameId ?? null,
+        latestFrameId: session.frameRing.latest()?.frameId ?? null,
         controlsFrameId: lease?.frameId ?? null,
         timings: buildTimings(),
         ...(windowsList ? { windows: windowsList } : {}),
@@ -690,9 +738,9 @@ function createMcpController(deps) {
         ]);
         const ocr = includeOcrText ? await runOcr(shot, region) : null;
         const lease = ctrl
-          ? controlLeases.save({
+          ? session.controlLeases.save({
               frameId: null,
-              lastImageFrameId: frameRing.latest()?.frameId ?? null,
+              lastImageFrameId: session.frameRing.latest()?.frameId ?? null,
               items: ctrl.items,
               truncated: ctrl.truncated,
               windowId: ctrl.windowId,
@@ -706,11 +754,12 @@ function createMcpController(deps) {
         return {
           ...snapshot,
           region,
+          ...(sessionId ? { sessionId: session.id } : {}),
           imageDataUrl: shot.dataUrl,
           capturedAt,
           displayId,
           scaleFactor,
-          latestFrameId: frameRing.latest()?.frameId ?? null,
+          latestFrameId: session.frameRing.latest()?.frameId ?? null,
           controlsFrameId: lease?.frameId ?? null,
           timings: buildTimings(),
           ...(windowsList ? { windows: windowsList } : {}),
@@ -731,7 +780,7 @@ function createMcpController(deps) {
       if (!isBusy() && !reviewing()) {
         await guard.observe(imageDataUrl, false).catch(() => {});
       }
-      const entry = frameRing.push({
+      const entry = session.frameRing.push({
         frame: imageDataUrl,
         capturedAt,
         observedAt: guard.now(),
@@ -746,7 +795,7 @@ function createMcpController(deps) {
         includeOcrText ? runOcr(shot, null) : Promise.resolve(null),
       ]);
       const lease = ctrl
-        ? controlLeases.save({
+        ? session.controlLeases.save({
             frameId: entry.frameId,
             items: ctrl.items,
             truncated: ctrl.truncated,
@@ -761,6 +810,7 @@ function createMcpController(deps) {
       if (!isBusy() && !isVoice() && !compositor) releaseScreen();
       return {
         ...snapshot,
+        ...(sessionId ? { sessionId: session.id } : {}),
         imageDataUrl,
         frameId: entry.frameId,
         capturedAt: entry.capturedAt,

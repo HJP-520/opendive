@@ -324,3 +324,158 @@ test("mcp-controller observe with includeImage=false and includeOcrText=true par
   assert.equal(res.timings.parkMs >= 0, true);
   assert.deepEqual(res.notes, ["Use scientific mode"]);
 });
+
+test("mcp-controller isolates sessions and invalidates others on mutating act", async (t) => {
+  const origPlatform = process.platform;
+  Object.defineProperty(process, "platform", { value: "win32" });
+  t.after(() =>
+    Object.defineProperty(process, "platform", { value: origPlatform }),
+  );
+  const { createSessionManager } = require("../app/runtime/session-manager");
+  const {
+    createFrameRing,
+    createControlLeaseStore,
+  } = require("../app/frame-ring");
+  const defaultFrameRing = createFrameRing({ capacity: 4 });
+  const defaultControlLeases = createControlLeaseStore({
+    capacity: 4,
+    ttlMs: 15000,
+  });
+  const sessionManager = createSessionManager({
+    defaultFrameRing,
+    defaultControlLeases,
+    createFrameRing,
+    createControlLeaseStore,
+    maxSessions: 8,
+  });
+  const captureCropOpts = [];
+  const controller = createMcpController({
+    app: { getVersion: () => "0.9.0" },
+    screen: {
+      dipToScreenPoint: (p) => p,
+      dipToScreenRect: (_w, b) => b,
+      getAllDisplays: () => [],
+      getPrimaryDisplay: () => null,
+    },
+    driver: {
+      isElevated: () => false,
+      active: () => "w1",
+      monitorPixels: (b) => b,
+    },
+    guard: {
+      access: {
+        can: (cap) => cap === "ocr",
+        ocr: async () => [],
+      },
+      asks: () => false,
+      bounds: () => ({ x: 0, y: 0, width: 1000, height: 1000 }),
+      now: () => 0,
+      observe: async () => {},
+      bind: (_frame, fn) => async (steps) => {
+        await fn(steps[0], async () => true);
+        return "Clicked";
+      },
+      unverified: false,
+      lastOutcome: { status: "confirmed" },
+    },
+    frameRing: defaultFrameRing,
+    controlLeases: defaultControlLeases,
+    sessionManager,
+    winCapture: {
+      available: () => true,
+      captureFrame: () => ({
+        dataUrl: "data:image/jpeg;base64,FULL",
+        image: null,
+        bitmap: Buffer.alloc(16),
+        width: 2,
+        height: 2,
+      }),
+      captureCrop: (_phys, region, opts) => {
+        captureCropOpts.push({ region, opts });
+        return {
+          dataUrl: null,
+          image: null,
+          bitmap: Buffer.alloc(16),
+          width: 2,
+          height: 2,
+        };
+      },
+    },
+    winHooks: { failed: () => false },
+    visibility: { park: () => false, restore: () => {} },
+    notes: null,
+    mac: false,
+    compositor: false,
+    waylandOnly: false,
+    config: { voice: true },
+    whisper: null,
+    tr: (s) => s,
+    shared: () => ({
+      id: 1,
+      bounds: { x: 0, y: 0, width: 1000, height: 1000 },
+      scaleFactor: 1,
+    }),
+    frontApp: () => ({ name: "Calc" }),
+    listWindows: () => [],
+    followActiveScreen: () => {},
+    desktopState: async () => ({
+      activeApp: "Calc",
+      bounds: { x: 0, y: 0, width: 1000, height: 1000 },
+    }),
+    captureStill: async () => "data:image/jpeg;base64,FULL",
+    releaseScreen: () => {},
+    cacheDecodedImage: () => {},
+    permissionState: () => ({}),
+    reviewMode: () => "matters",
+    reviewing: () => false,
+    formatOcrLines: () => ({ items: [], truncated: false }),
+    roundMs: (v) => Math.round(v * 10) / 10,
+    delay: async () => {},
+    getState: () => ({ ok: true }),
+    runTask: async () => ({ ok: true }),
+    stopTask: () => {},
+    cancelTask: () => {},
+    watchEscape: () => {},
+    clearIdleTimer: () => {},
+    beginDirect: () => ({ visible: () => false, bounds: () => null }),
+    endDirect: () => true,
+    getEpoch: () => 1,
+    releaseKeys: async () => {},
+    executeDirect: async () => "ok",
+    finishDirect: () => {},
+    getLastScrollAt: () => 0,
+    getCooldownUntil: () => 0,
+    isBusy: () => false,
+    isVoice: () => false,
+    isExecuting: () => null,
+    userDataDir: ".",
+  });
+
+  const obsA = await controller.observe({ sessionId: "client-a" });
+  const obsB = await controller.observe({ sessionId: "client-b" });
+  assert.equal(obsA.sessionId, "client-a");
+  assert.equal(obsB.sessionId, "client-b");
+  assert.equal(controller.diagnostics().sessions.activeSessions, 2);
+
+  // ROI OCR with includeImage=false calls captureCrop with encode:false
+  const roi = await controller.observe({
+    includeImage: false,
+    includeOcrText: true,
+    region: { x: 10, y: 20, w: 300, h: 200 },
+    sessionId: "client-b",
+  });
+  assert.deepEqual(roi.region, { x: 10, y: 20, w: 300, h: 200 });
+  assert.deepEqual(captureCropOpts[0], {
+    region: { x: 10, y: 20, w: 300, h: 200 },
+    opts: { encode: false },
+  });
+
+  // Mutating act on client-a invalidates client-b's frameRing
+  const actRes = await controller.act(
+    [{ action: "click", x: 100, y: 100, effect: "none" }],
+    { sessionId: "client-a", sourceFrameId: obsA.frameId },
+  );
+  assert.equal(actRes.ok, true);
+  assert.equal(sessionManager.get("client-a").frameRing.size, 1);
+  assert.equal(sessionManager.get("client-b").frameRing.size, 0);
+});

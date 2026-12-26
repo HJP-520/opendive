@@ -1250,5 +1250,100 @@ test("trouble.unsure tailors scroll/type/click messages and main.js passes contr
     rootControlId: null,
     includeContainers: true,
   });
-  assert.ok(saved.leaseId);
+  assert.equal(saved.leaseId >= 1, true);
+});
+
+test("MCP bridge isolates sessionId headers and allows region OCR with image=false", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "opensky-mcp-sess-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const observeCalls = [];
+  const actCalls = [];
+  const bridge = createMcpBridge({
+    userDataDir: dir,
+    state: () => ({ busy: false, version: "0.9.0" }),
+    submit: async () => {},
+    act: async (steps, opts) => {
+      actCalls.push({ steps, opts });
+      return {
+        ok: true,
+        kind: "done",
+        outcome: "confirmed",
+        text: "ok",
+        sessionId: opts.sessionId,
+      };
+    },
+    halt: async () => {},
+    observe: async (opts) => {
+      observeCalls.push(opts);
+      return {
+        activeApp: "Calc",
+        region: opts.region || undefined,
+        sessionId: opts.sessionId,
+      };
+    },
+    notes: null,
+  });
+  t.after(() => bridge.close());
+  const addr = await bridge.start();
+  const info = JSON.parse(fs.readFileSync(bridge.filePath, "utf8"));
+  const auth = { Authorization: "Bearer " + info.token };
+
+  // region with image=false & ocr=true is allowed
+  const ocrRoi = await fetch(
+    `http://127.0.0.1:${addr.port}/observe?image=false&ocr=true&x=10&y=20&w=200&h=100`,
+    { headers: { ...auth, "X-Opensky-Session": "client-a" } },
+  );
+  assert.equal(ocrRoi.status, 200);
+  const ocrJson = await ocrRoi.json();
+  assert.equal(ocrJson.sessionId, "client-a");
+  assert.deepEqual(observeCalls[0], {
+    includeImage: false,
+    region: { x: 10, y: 20, w: 200, h: 100 },
+    includeOcrText: true,
+    sessionId: "client-a",
+  });
+
+  // region with image=false & no ocr is still rejected with 400
+  const rejected = await fetch(
+    `http://127.0.0.1:${addr.port}/observe?image=false&x=10&y=20&w=200&h=100`,
+    { headers: { ...auth, "X-Opensky-Session": "client-b" } },
+  );
+  assert.equal(rejected.status, 400);
+
+  // invalid sessionId is rejected with 400
+  const badSession = await fetch(
+    `http://127.0.0.1:${addr.port}/observe?image=false`,
+    { headers: { ...auth, "X-Opensky-Session": "bad session!" } },
+  );
+  assert.equal(badSession.status, 400);
+
+  // POST /act passes X-Opensky-Session cleanly
+  const actRes = await fetch(`http://127.0.0.1:${addr.port}/act`, {
+    method: "POST",
+    headers: {
+      ...auth,
+      "Content-Type": "application/json",
+      "X-Opensky-Session": "client-b",
+    },
+    body: JSON.stringify({
+      steps: [{ action: "click", x: 100, y: 100, effect: "none" }],
+    }),
+  });
+  assert.equal(actRes.status, 200);
+  const actJson = await actRes.json();
+  assert.equal(actJson.sessionId, "client-b");
+  assert.equal(actCalls[0].opts.sessionId, "client-b");
+
+  // MCP server handlers forward sessionId option and allow ROI OCR with includeImage=false
+  const srv = createMcpServer({
+    bridgeFile: bridge.filePath,
+    sessionId: "mcp-default",
+  });
+  const obsRes = await srv.handlers.opensky_observe({
+    includeImage: false,
+    includeOcrText: true,
+    region: { x: 0, y: 0, w: 300, h: 200 },
+  });
+  assert.equal(obsRes.ok, true);
+  assert.equal(obsRes.sessionId, "mcp-default");
 });

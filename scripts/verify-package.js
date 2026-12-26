@@ -78,6 +78,7 @@ module.exports = async ({
     "/app/runtime/provider-registry.js",
     "/app/runtime/session-bus.js",
     "/app/runtime/resource-guard.js",
+    "/app/runtime/session-manager.js",
     "/app/runtime/mcp-controller.js",
   ]) {
     if (!entries.includes(file))

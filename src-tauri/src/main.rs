@@ -1,6 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod bridge_client;
+mod capture_native;
+mod daemon;
+mod input_native;
 mod pill_d2d;
 mod uia_native;
 
@@ -132,9 +135,84 @@ fn run_benchmark() {
     thread::sleep(Duration::from_millis(80));
 }
 
+fn run_benchmark_c2() {
+    let raw_started = input_native::start_raw_input_monitor();
+    let snap = uia_native::capture_snapshot(96);
+    let t_cap = std::time::Instant::now();
+    let full = capture_native::capture_screen(None, 1440);
+    let (cap_ok, cap_w, cap_h, cap_ms, dhash) = match &full {
+        Ok(f) => (
+            true,
+            f.width,
+            f.height,
+            f.capture_ms,
+            capture_native::compute_dhash(&f.bgra, f.width, f.height),
+        ),
+        Err(_) => (false, 0, 0, 0.0, 0),
+    };
+    let cap_wall_ms = (t_cap.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0;
+    let roi = capture_native::capture_screen(
+        Some(capture_native::NormRegion {
+            x: 100.0,
+            y: 100.0,
+            w: 250.0,
+            h: 200.0,
+        }),
+        0,
+    );
+    let (roi_ok, roi_w, roi_h, roi_ms) = match &roi {
+        Ok(f) => (true, f.width, f.height, f.capture_ms),
+        Err(_) => (false, 0, 0, 0.0),
+    };
+    let diff_ms = if let Ok(f) = &full {
+        let t = std::time::Instant::now();
+        let _ = capture_native::analyze_diff_u32(&f.bgra, &f.bgra, f.width, f.height, 16);
+        (t.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0
+    } else {
+        0.0
+    };
+    let out = json!({
+        "backend": "rust-c2",
+        "workingSetMb": snap.working_set_mb,
+        "rawInputActive": raw_started || input_native::raw_input_active(),
+        "eventTagNonZero": input_native::event_tag() != 0,
+        "epochSeq": input_native::epoch_seq(),
+        "activeApp": snap.active_app,
+        "windowsCount": snap.windows.len(),
+        "windowsMs": snap.windows_ms,
+        "controlsCount": snap.controls.len(),
+        "controlsMs": snap.controls_ms,
+        "controlsTruncated": snap.truncated,
+        "captureOk": cap_ok,
+        "captureWidth": cap_w,
+        "captureHeight": cap_h,
+        "captureMs": cap_ms,
+        "captureWallMs": cap_wall_ms,
+        "dhashHex": format!("{:016x}", dhash),
+        "diffSameMs": diff_ms,
+        "roiOk": roi_ok,
+        "roiWidth": roi_w,
+        "roiHeight": roi_h,
+        "roiMs": roi_ms,
+    });
+    println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+}
+
 fn main() {
-    if std::env::args().any(|a| a == "--benchmark") {
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--benchmark") {
         run_benchmark();
+        return;
+    }
+    if args.iter().any(|a| a == "--benchmark-c2") {
+        run_benchmark_c2();
+        return;
+    }
+    if args.iter().any(|a| a == "--daemon") {
+        if let Err(e) = daemon::run_daemon() {
+            eprintln!("opensky-native daemon error: {}", e);
+            std::process::exit(1);
+        }
         return;
     }
 

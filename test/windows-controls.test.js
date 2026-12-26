@@ -874,6 +874,8 @@ test("windows-helper.cs guards elevated PIDs, invalid rects, non-maximized DWM b
   );
   assert.match(csharp, /LargeObjectHeapCompactionMode\.CompactOnce/);
   assert.match(csharp, /static byte\[\] CropBgra\(/);
+  assert.match(csharp, /static byte\[\] UpscaleBgra2x\(/);
+  assert.match(csharp, /InterpolationMode\.HighQualityBicubic/);
   assert.match(csharp, /static void MergeTileWords\(/);
   assert.match(csharp, /static SHA256 sharedSha;/);
   assert.match(csharp, /static string ToHexLower\(/);

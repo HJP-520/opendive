@@ -7,6 +7,7 @@ const { createInterface } = require("node:readline");
 const { setTimeout: delay } = require("node:timers/promises");
 const { version } = require("../../package.json");
 const { tool } = require("../commands");
+const { normalizeSessionId } = require("../runtime/session-manager");
 
 const PROTOCOL_VERSION = "2024-11-05";
 const ENV_FLAGS = [
@@ -109,7 +110,14 @@ function readBridgeInfo(bridgeFile) {
   }
 }
 
-function requestBridge(info, method, route, body = null, timeoutMs = 10000) {
+function requestBridge(
+  info,
+  method,
+  route,
+  body = null,
+  timeoutMs = 10000,
+  sessionId = null,
+) {
   return new Promise((resolve, reject) => {
     const payload = body !== null ? JSON.stringify(body) : null;
     const req = http.request(
@@ -120,6 +128,7 @@ function requestBridge(info, method, route, body = null, timeoutMs = 10000) {
         method,
         headers: {
           Authorization: "Bearer " + info.token,
+          ...(sessionId ? { "X-Opensky-Session": sessionId } : {}),
           ...(payload !== null
             ? {
                 "Content-Type": "application/json",
@@ -361,6 +370,11 @@ const TOOLS = [
           description:
             "Optional frameId returned by an earlier opensky_observe or opensky_act call. If the frame was evicted, cancelled, or expired (>15s), execution pauses instead of acting on stale visuals.",
         },
+        sessionId: {
+          type: "string",
+          description:
+            "Optional client session identifier (1-64 chars: letters, digits, '.', '_', '-') to isolate frame rings and control leases across concurrent MCP clients.",
+        },
       },
       required: ["steps"],
       additionalProperties: false,
@@ -512,7 +526,7 @@ const TOOLS = [
         region: {
           type: "object",
           description:
-            "Optional normalized crop region (0-1000) to capture a PNG zoom without replacing the full-screen guard baseline. Requires includeImage=true.",
+            "Optional normalized crop region (0-1000) to capture a PNG zoom or run 1:1 physical ROI OCR without replacing the full-screen guard baseline. Requires includeImage=true or includeOcrText=true.",
           required: ["x", "y", "w", "h"],
           properties: {
             x: { type: "number", minimum: 0, maximum: 1000 },
@@ -521,6 +535,11 @@ const TOOLS = [
             h: { type: "number", minimum: 0, maximum: 1000 },
           },
           additionalProperties: false,
+        },
+        sessionId: {
+          type: "string",
+          description:
+            "Optional client session identifier (1-64 chars: letters, digits, '.', '_', '-') to isolate frame rings and control leases across concurrent MCP clients.",
         },
       },
       additionalProperties: false,
@@ -579,7 +598,9 @@ function createHandlers({
     return child;
   },
   runCli = runCliProcess,
+  sessionId: defaultSessionId = null,
 } = {}) {
+  const normalizedDefaultSession = normalizeSessionId(defaultSessionId);
   async function launchAndWait(waitMs = 15000) {
     const existing = await liveBridge(bridgeFile);
     if (existing) return { launched: false, ...existing };
@@ -699,6 +720,7 @@ function createHandlers({
       includeImage = false,
       dryRun = false,
       sourceFrameId = null,
+      sessionId = null,
     } = {}) {
       if (!Array.isArray(steps) || !steps.length) {
         throw Error("steps must be a non-empty array.");
@@ -709,6 +731,8 @@ function createHandlers({
       ) {
         throw Error("sourceFrameId must be a positive integer.");
       }
+      const activeSession =
+        normalizeSessionId(sessionId) ?? normalizedDefaultSession;
       const { bridge, launched } = await ensureBridge(autoLaunch);
       const timeout =
         typeof waitMs === "number" && Number.isFinite(waitMs)
@@ -727,6 +751,7 @@ function createHandlers({
           ...(sourceFrameId != null ? { sourceFrameId } : {}),
         },
         timeout + 5000,
+        activeSession,
       );
       return extractImageResult(
         { launched, httpStatus: res.status, ...res.data },
@@ -821,10 +846,13 @@ function createHandlers({
       controlsMode = "interactive",
       controlRootId = null,
       region = null,
+      sessionId = null,
     } = {}) {
       if (region != null) {
-        if (!includeImage) {
-          throw Error("region requires includeImage=true.");
+        if (!includeImage && !includeOcrText) {
+          throw Error(
+            "region requires includeImage=true or includeOcrText=true.",
+          );
         }
         if (
           typeof region !== "object" ||
@@ -856,6 +884,8 @@ function createHandlers({
           throw Error("Invalid controlRootId.");
         }
       }
+      const activeSession =
+        normalizeSessionId(sessionId) ?? normalizedDefaultSession;
       const query = new URLSearchParams();
       if (!includeImage) query.set("image", "false");
       if (includeControls) query.set("controls", "true");
@@ -872,7 +902,14 @@ function createHandlers({
       }
       const route = query.size ? `/observe?${query.toString()}` : "/observe";
       const { bridge, launched } = await ensureBridge(autoLaunch);
-      const res = await requestBridge(bridge.info, "GET", route, null, 15000);
+      const res = await requestBridge(
+        bridge.info,
+        "GET",
+        route,
+        null,
+        15000,
+        activeSession,
+      );
       const data = res.data || {};
       if (res.status !== 200 || data.ok === false) {
         return { ok: false, launched, httpStatus: res.status, ...data };

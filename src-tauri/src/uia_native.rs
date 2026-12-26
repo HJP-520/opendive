@@ -2,9 +2,10 @@ use serde::Serialize;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
-use std::time::Instant;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use windows::core::{BSTR, PWSTR};
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
+use windows::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
 };
@@ -19,19 +20,25 @@ use windows::Win32::System::Threading::{
     PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement,
+    CUIAutomation, ExpandCollapseState_Collapsed, IUIAutomation, IUIAutomationCacheRequest,
+    IUIAutomationElement, IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern,
+    IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, IUIAutomationValuePattern,
     UIA_BoundingRectanglePropertyId, UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId,
     UIA_ClassNamePropertyId, UIA_ComboBoxControlTypeId, UIA_ControlTypePropertyId,
-    UIA_EditControlTypeId, UIA_HyperlinkControlTypeId, UIA_IsEnabledPropertyId,
-    UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_ListItemControlTypeId,
-    UIA_MenuItemControlTypeId, UIA_NamePropertyId, UIA_ProcessIdPropertyId,
-    UIA_RadioButtonControlTypeId, UIA_TabItemControlTypeId, UIA_TreeItemControlTypeId,
-    UIA_WindowControlTypeId,
+    UIA_EditControlTypeId, UIA_ExpandCollapsePatternId, UIA_GroupControlTypeId,
+    UIA_HyperlinkControlTypeId, UIA_ImageControlTypeId, UIA_InvokePatternId,
+    UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId,
+    UIA_ListItemControlTypeId, UIA_MenuItemControlTypeId, UIA_NamePropertyId,
+    UIA_ProcessIdPropertyId, UIA_RadioButtonControlTypeId, UIA_SelectionItemPatternId,
+    UIA_TabItemControlTypeId, UIA_TextControlTypeId, UIA_TogglePatternId,
+    UIA_TreeItemControlTypeId, UIA_ValuePatternId, UIA_WindowControlTypeId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowExW, GetClassNameW, GetForegroundWindow, GetWindowTextLengthW,
-    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    EnumWindows, FindWindowExW, GetAncestor, GetClassNameW, GetForegroundWindow,
+    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
+    IsWindowVisible, GA_ROOT,
 };
+use crate::input_native::primary_monitor_bounds;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -56,12 +63,146 @@ pub struct VisibleWindow {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NativeControl {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub control_id: Option<String>,
     pub role: String,
     pub name: String,
     pub x: i32,
     pub y: i32,
     pub width: i32,
     pub height: i32,
+    pub nx: f64,
+    pub ny: f64,
+    pub left: f64,
+    pub top: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone)]
+pub struct LeasedControl {
+    pub control_id: String,
+    pub role: String,
+    pub name: String,
+    pub control_type: i32,
+    pub rect: RECT,
+    pub nx: f64,
+    pub ny: f64,
+    pub left: f64,
+    pub top: f64,
+    pub w: f64,
+    pub h: f64,
+    pub hwnd: isize,
+    pub epoch: u64,
+    pub captured_at: Instant,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HeadlessOutcome {
+    Invoked(&'static str),
+    PointerFallback,
+    Stale,
+}
+
+const MAX_LEASE_SESSIONS: usize = 16;
+const LEASE_TTL: Duration = Duration::from_secs(15);
+
+struct SessionLease {
+    epoch: u64,
+    last_used: Instant,
+    controls: HashMap<String, LeasedControl>,
+}
+
+static SESSION_LEASES: OnceLock<Mutex<HashMap<String, SessionLease>>> = OnceLock::new();
+
+fn lease_store() -> &'static Mutex<HashMap<String, SessionLease>> {
+    SESSION_LEASES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn round1(v: f64) -> f64 {
+    (v * 10.0).round() / 10.0
+}
+
+fn normalize_rect(rect: RECT, monitor: (i32, i32, i32, i32)) -> (f64, f64, f64, f64, f64, f64) {
+    let (mx, my, mw, mh) = monitor;
+    let fw = mw.max(1) as f64;
+    let fh = mh.max(1) as f64;
+    let left = (((rect.left - mx) as f64) / fw * 1000.0).clamp(0.0, 1000.0);
+    let top = (((rect.top - my) as f64) / fh * 1000.0).clamp(0.0, 1000.0);
+    let w = (((rect.right - rect.left) as f64) / fw * 1000.0).clamp(0.0, 1000.0 - left);
+    let h = (((rect.bottom - rect.top) as f64) / fh * 1000.0).clamp(0.0, 1000.0 - top);
+    let nx = (left + w / 2.0).clamp(0.0, 1000.0);
+    let ny = (top + h / 2.0).clamp(0.0, 1000.0);
+    (round1(nx), round1(ny), round1(left), round1(top), round1(w), round1(h))
+}
+
+pub fn invalidate_session_leases(keep_session: &str) {
+    if let Ok(mut map) = lease_store().lock() {
+        for (id, lease) in map.iter_mut() {
+            if id != keep_session {
+                lease.controls.clear();
+            }
+        }
+    }
+}
+
+pub fn clear_all_leases() {
+    if let Ok(mut map) = lease_store().lock() {
+        map.clear();
+    }
+}
+
+pub fn active_lease_session_count() -> usize {
+    lease_store()
+        .lock()
+        .map(|m| m.values().filter(|l| !l.controls.is_empty()).count())
+        .unwrap_or(0)
+}
+
+pub fn resolve_lease(
+    session_id: &str,
+    control_id: &str,
+    expected_epoch: u64,
+) -> Option<LeasedControl> {
+    let map = lease_store().lock().ok()?;
+    let lease = map.get(session_id)?;
+    if lease.epoch != expected_epoch {
+        return None;
+    }
+    let item = lease.controls.get(control_id)?;
+    if item.epoch != expected_epoch || item.captured_at.elapsed() > LEASE_TTL {
+        return None;
+    }
+    Some(item.clone())
+}
+
+fn save_session_lease(
+    session_id: &str,
+    epoch: u64,
+    controls: HashMap<String, LeasedControl>,
+) {
+    if let Ok(mut map) = lease_store().lock() {
+        map.insert(
+            session_id.to_string(),
+            SessionLease {
+                epoch,
+                last_used: Instant::now(),
+                controls,
+            },
+        );
+        while map.len() > MAX_LEASE_SESSIONS {
+            let oldest = map
+                .iter()
+                .min_by_key(|(_, v)| v.last_used)
+                .map(|(k, _)| k.clone());
+            if let Some(k) = oldest {
+                map.remove(&k);
+            } else {
+                break;
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -391,11 +532,15 @@ unsafe fn walk_controls(
     cache: &IUIAutomationCacheRequest,
     node: &IUIAutomationElement,
     self_pid: i32,
+    fg_hwnd: isize,
+    monitor: (i32, i32, i32, i32),
+    epoch: u64,
     depth: usize,
     limit: usize,
     budget_nodes: &mut usize,
     start: Instant,
     out: &mut Vec<NativeControl>,
+    leased: &mut Option<HashMap<String, LeasedControl>>,
     truncated: &mut bool,
 ) {
     if out.len() >= limit || *budget_nodes == 0 || depth >= 24 || start.elapsed().as_millis() >= 250 {
@@ -438,13 +583,46 @@ unsafe fn walk_controls(
                             &el.CachedName().unwrap_or_else(|_| BSTR::new()).to_string(),
                         );
                         if !name.is_empty() {
+                            let (nx, ny, left, top, nw, nh) = normalize_rect(rect, monitor);
+                            let control_id = if let Some(ref mut map) = leased {
+                                let id = format!("c{}", out.len() + 1);
+                                map.insert(
+                                    id.clone(),
+                                    LeasedControl {
+                                        control_id: id.clone(),
+                                        role: role.to_string(),
+                                        name: name.clone(),
+                                        control_type: ctype,
+                                        rect,
+                                        nx,
+                                        ny,
+                                        left,
+                                        top,
+                                        w: nw,
+                                        h: nh,
+                                        hwnd: fg_hwnd,
+                                        epoch,
+                                        captured_at: Instant::now(),
+                                    },
+                                );
+                                Some(id)
+                            } else {
+                                None
+                            };
                             out.push(NativeControl {
+                                control_id,
                                 role: role.to_string(),
                                 name,
                                 x: rect.left,
                                 y: rect.top,
                                 width: w,
                                 height: h,
+                                nx,
+                                ny,
+                                left,
+                                top,
+                                w: nw,
+                                h: nh,
                             });
                         }
                     }
@@ -456,11 +634,15 @@ unsafe fn walk_controls(
                     cache,
                     &el,
                     self_pid,
+                    fg_hwnd,
+                    monitor,
+                    epoch,
                     depth + 1,
                     limit,
                     budget_nodes,
                     start,
                     out,
+                    leased,
                     truncated,
                 );
             }
@@ -470,10 +652,28 @@ unsafe fn walk_controls(
     }
 }
 
+pub fn snapshot_controls_for_session(
+    session_id: &str,
+    limit: usize,
+    epoch: u64,
+) -> (Vec<NativeControl>, f64, bool) {
+    snapshot_controls_inner(Some(session_id), limit, epoch)
+}
+
 pub fn snapshot_controls(limit: usize) -> (Vec<NativeControl>, f64, bool) {
+    snapshot_controls_inner(None, limit, 0)
+}
+
+fn snapshot_controls_inner(
+    session_id: Option<&str>,
+    limit: usize,
+    epoch: u64,
+) -> (Vec<NativeControl>, f64, bool) {
     let start = Instant::now();
     let mut out = Vec::new();
     let mut truncated = false;
+    let mut leased = session_id.map(|_| HashMap::new());
+    let monitor = primary_monitor_bounds();
     unsafe {
         let fg = GetForegroundWindow();
         if fg.0.is_null() {
@@ -492,16 +692,143 @@ pub fn snapshot_controls(limit: usize) -> (Vec<NativeControl>, f64, bool) {
             &cache,
             &root,
             self_pid,
+            fg.0 as isize,
+            monitor,
+            epoch,
             0,
             limit,
             &mut budget_nodes,
             start,
             &mut out,
+            &mut leased,
             &mut truncated,
         );
     }
+    if let (Some(sid), Some(map)) = (session_id, leased) {
+        save_session_lease(sid, epoch, map);
+    }
     let ms = (start.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0;
     (out, ms, truncated)
+}
+
+unsafe fn match_element_at_lease(target: &LeasedControl) -> Option<IUIAutomationElement> {
+    let hwnd = HWND(target.hwnd as *mut c_void);
+    if hwnd.0.is_null() || !IsWindow(hwnd).as_bool() {
+        return None;
+    }
+    let (uia, walker, cache) = get_uia_session()?;
+    let cx = (target.rect.left + target.rect.right) / 2;
+    let cy = (target.rect.top + target.rect.bottom) / 2;
+    let mut el = uia
+        .ElementFromPointBuildCache(POINT { x: cx, y: cy }, &cache)
+        .ok()?;
+    for _ in 0..4 {
+        let root_hwnd = GetAncestor(hwnd, GA_ROOT);
+        if root_hwnd.0.is_null() {
+            return None;
+        }
+        let ctype = el.CachedControlType().map(|c| c.0).unwrap_or(0);
+        if ctype == target.control_type {
+            if let Ok(r) = el.CachedBoundingRectangle() {
+                let close = (r.left - target.rect.left).abs() <= 4
+                    && (r.top - target.rect.top).abs() <= 4
+                    && (r.right - target.rect.right).abs() <= 4
+                    && (r.bottom - target.rect.bottom).abs() <= 4;
+                if close {
+                    let is_pw = el.CachedIsPassword().map(|b| b.as_bool()).unwrap_or(true);
+                    if is_pw {
+                        return None;
+                    }
+                    return Some(el);
+                }
+            }
+        }
+        if ctype != UIA_TextControlTypeId.0
+            && ctype != UIA_ImageControlTypeId.0
+            && ctype != UIA_GroupControlTypeId.0
+        {
+            break;
+        }
+        match walker.GetParentElementBuildCache(&el, &cache) {
+            Ok(p) => el = p,
+            Err(_) => break,
+        }
+    }
+    None
+}
+
+pub fn headless_click(
+    session_id: &str,
+    control_id: &str,
+    expected_epoch: u64,
+) -> HeadlessOutcome {
+    let Some(target) = resolve_lease(session_id, control_id, expected_epoch) else {
+        return HeadlessOutcome::Stale;
+    };
+    unsafe {
+        let Some(el) = match_element_at_lease(&target) else {
+            return HeadlessOutcome::PointerFallback;
+        };
+        if let Ok(pat) = el.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) {
+            if pat.Invoke().is_ok() {
+                return HeadlessOutcome::Invoked("invoke");
+            }
+        }
+        if let Ok(pat) = el.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId) {
+            if pat.Toggle().is_ok() {
+                return HeadlessOutcome::Invoked("toggle");
+            }
+        }
+        if let Ok(pat) =
+            el.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)
+        {
+            if pat.Select().is_ok() {
+                return HeadlessOutcome::Invoked("select");
+            }
+        }
+        if let Ok(pat) =
+            el.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId)
+        {
+            if let Ok(state) = pat.CurrentExpandCollapseState() {
+                let res = if state == ExpandCollapseState_Collapsed {
+                    pat.Expand()
+                } else {
+                    pat.Collapse()
+                };
+                if res.is_ok() {
+                    return HeadlessOutcome::Invoked("expand_collapse");
+                }
+            }
+        }
+        HeadlessOutcome::PointerFallback
+    }
+}
+
+pub fn headless_set_value(
+    session_id: &str,
+    control_id: &str,
+    text: &str,
+    expected_epoch: u64,
+) -> HeadlessOutcome {
+    let Some(target) = resolve_lease(session_id, control_id, expected_epoch) else {
+        return HeadlessOutcome::Stale;
+    };
+    unsafe {
+        let Some(el) = match_element_at_lease(&target) else {
+            return HeadlessOutcome::PointerFallback;
+        };
+        let Ok(pat) = el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) else {
+            return HeadlessOutcome::PointerFallback;
+        };
+        if pat.CurrentIsReadOnly().map(|b| b.as_bool()).unwrap_or(true) {
+            return HeadlessOutcome::PointerFallback;
+        }
+        if pat.SetValue(&BSTR::from(text)).is_ok() {
+            HeadlessOutcome::Invoked("value_set")
+        } else {
+            HeadlessOutcome::PointerFallback
+        }
+    }
 }
 
 pub fn capture_snapshot(limit: usize) -> NativeSnapshot {

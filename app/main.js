@@ -172,6 +172,7 @@ const { createActionRegistry } = require("./runtime/action-registry");
 const { createProviderRegistry } = require("./runtime/provider-registry");
 const { createSessionBus } = require("./runtime/session-bus");
 const { createResourceGuard } = require("./runtime/resource-guard");
+const { createSessionManager } = require("./runtime/session-manager");
 const { createMcpController } = require("./runtime/mcp-controller");
 const actionRegistry = createActionRegistry();
 const providerRegistry = createProviderRegistry();
@@ -350,6 +351,16 @@ const trace = (text, values) => {
 const PREEMPT_COOLDOWN_MS = 350;
 const frameRing = createFrameRing({ capacity: 8 });
 const controlLeases = createControlLeaseStore({ capacity: 8, ttlMs: 15000 });
+const sessionManager = createSessionManager({
+  defaultFrameRing: frameRing,
+  defaultControlLeases: controlLeases,
+  createFrameRing,
+  createControlLeaseStore,
+  maxSessions: 16,
+  frameCapacity: 8,
+  leaseCapacity: 8,
+  leaseTtlMs: 15000,
+});
 let request = "",
   requestExternal = false,
   cooldownUntil = 0,
@@ -985,7 +996,7 @@ function followActiveScreen() {
       sharing.end();
       guard.observation = null;
       guard.cached = null;
-      frameRing.clear();
+      sessionManager.clearAll();
     }
   } catch {}
 }
@@ -1299,9 +1310,8 @@ function stop(message = "", { cancelNote = false, preempted = false } = {}) {
   ) {
     cooldownUntil = Date.now() + PREEMPT_COOLDOWN_MS;
   }
-  frameRing.clear();
+  sessionManager.clearAll();
   clearFrameCache?.();
-  controlLeases.clear();
   forgetLesson();
   const wasActive =
     busy || voice || pausedTask || reviewing() || numbers.active;
@@ -3210,8 +3220,7 @@ function windowFor(file, options) {
 }
 function cleanup() {
   numbers.clear();
-  frameRing.clear();
-  controlLeases.clear();
+  sessionManager.clearAll();
   forgetLesson();
   guard.reset(false, { keepWarm: false });
   epoch++;
@@ -3376,6 +3385,7 @@ else
         guard,
         frameRing,
         controlLeases,
+        sessionManager,
         winCapture,
         winHooks,
         visibility,
@@ -3499,8 +3509,7 @@ else
     function displayChanged(_, display, metrics) {
       if (bar.isDestroyed()) return;
       if (onlyRoom(metrics)) return position();
-      frameRing.clear();
-      controlLeases.clear();
+      sessionManager.clearAll();
       if (
         busy ||
         voice ||

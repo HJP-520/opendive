@@ -1261,6 +1261,40 @@ public static class WinRtOcr {
     }
   }
 
+  static byte[] UpscaleBgra2x(byte[] src, int width, int height) {
+    int upW = width * 2;
+    int upH = height * 2;
+    using (var srcBmp = new System.Drawing.Bitmap(width, height, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+    using (var dstBmp = new System.Drawing.Bitmap(upW, upH, System.Drawing.Imaging.PixelFormat.Format32bppArgb)) {
+      var fullSrc = new System.Drawing.Rectangle(0, 0, width, height);
+      var srcData = srcBmp.LockBits(fullSrc, System.Drawing.Imaging.ImageLockMode.WriteOnly, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+      try {
+        Marshal.Copy(src, 0, srcData.Scan0, width * height * 4);
+      } finally {
+        srcBmp.UnlockBits(srcData);
+      }
+      using (var g = System.Drawing.Graphics.FromImage(dstBmp)) {
+        g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+        g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.HighQuality;
+        g.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
+        using (var wrap = new System.Drawing.Imaging.ImageAttributes()) {
+          wrap.SetWrapMode(System.Drawing.Drawing2D.WrapMode.TileFlipXY);
+          g.DrawImage(srcBmp, new System.Drawing.Rectangle(0, 0, upW, upH), 0, 0, width, height, System.Drawing.GraphicsUnit.Pixel, wrap);
+        }
+      }
+      var fullDst = new System.Drawing.Rectangle(0, 0, upW, upH);
+      var dstData = dstBmp.LockBits(fullDst, System.Drawing.Imaging.ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+      try {
+        var outBytes = new byte[upW * upH * 4];
+        Marshal.Copy(dstData.Scan0, outBytes, 0, outBytes.Length);
+        return outBytes;
+      } finally {
+        dstBmp.UnlockBits(dstData);
+      }
+    }
+  }
+
   public static List<OcrWord> Recognize(int width, int height, string bgraBase64) {
     var words = new List<OcrWord>();
     if (width <= 0 || height <= 0 || String.IsNullOrEmpty(bgraBase64)) return words;
@@ -1293,6 +1327,27 @@ public static class WinRtOcr {
         var tileWords = RecognizeBuffer(engine, tileBytes, tw, th, tx, ty);
         MergeTileWords(words, tileWords);
       }
+    }
+    if (words.Count == 0 && width >= 16 && height >= 16 && width <= 1200 && height <= 1200) {
+      try {
+        byte[] upBytes = UpscaleBgra2x(bytes, width, height);
+        var upWords = RecognizeBuffer(engine, upBytes, width * 2, height * 2, 0, 0);
+        for (int i = 0; i < upWords.Count; i++) {
+          var w = upWords[i];
+          if (w == null || w.rect == null) continue;
+          int left = Math.Max(0, w.rect.left / 2);
+          int top = Math.Max(0, w.rect.top / 2);
+          int right = Math.Min(width, (w.rect.right + 1) / 2);
+          int bottom = Math.Min(height, (w.rect.bottom + 1) / 2);
+          if (right <= left) right = Math.Min(width, left + 1);
+          if (bottom <= top) bottom = Math.Min(height, top + 1);
+          w.rect.left = left;
+          w.rect.top = top;
+          w.rect.right = right;
+          w.rect.bottom = bottom;
+          words.Add(w);
+        }
+      } catch {}
     }
     return words;
   }
