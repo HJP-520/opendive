@@ -40,7 +40,7 @@ fn toggle_sheet(app: &AppHandle) {
         return;
     }
     let _ = WebviewWindowBuilder::new(app, "sheet", WebviewUrl::App("index.html".into()))
-        .title("Opensky Native")
+        .title("OpenDive Native")
         .inner_size(360.0, 440.0)
         .decorations(false)
         .transparent(true)
@@ -58,9 +58,9 @@ fn get_shell_status(state: State<'_, ShellState>) -> ShellStatus {
         if bridge.busy {
             "Working…"
         } else if bridge.reachable {
-            "Ask Opensky…"
+            "Ask OpenDive…"
         } else {
-            "Opensky Native"
+            "OpenDive Native"
         },
         if bridge.busy {
             1
@@ -235,16 +235,16 @@ fn main() {
 
             app.manage(ShellState { pill: pill.clone() });
 
-            let open_item = MenuItem::with_id(app, "open", "Ask Opensky", true, None::<&str>)?;
+            let open_item = MenuItem::with_id(app, "open", "Ask OpenDive", true, None::<&str>)?;
             let pill_item = MenuItem::with_id(app, "pill", "Toggle Pill", true, None::<&str>)?;
             let stop_item = MenuItem::with_id(app, "stop", "Stop Task", true, None::<&str>)?;
-            let quit_item = MenuItem::with_id(app, "quit", "Quit Opensky Native", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "quit", "Quit OpenDive Native", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open_item, &pill_item, &stop_item, &quit_item])?;
 
             let tray_icon = app.default_window_icon().cloned();
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
-                .tooltip("Opensky Native")
+                .tooltip("OpenDive Native")
                 .on_menu_event(move |app, event| match event.id.as_ref() {
                     "open" => toggle_sheet(app),
                     "pill" => {
@@ -296,5 +296,5 @@ fn main() {
             close_sheet
         ])
         .run(tauri::generate_context!())
-        .expect("error while running Opensky Native");
+        .expect("error while running OpenDive Native");
 }

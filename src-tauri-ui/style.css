@@ -1,24 +1,33 @@
 :root {
-  --text: #ffffff;
-  --text-2: rgba(211, 227, 250, 0.85);
-  --text-3: rgba(201, 220, 248, 0.72);
-  --surface-top: rgba(34, 54, 95, 0.97);
-  --surface-bottom: rgba(16, 28, 58, 0.98);
-  --surface-solid: #1a2a4d;
-  --well: rgba(4, 16, 44, 0.65);
-  --line: rgba(255, 255, 255, 0.14);
-  --fill: rgba(255, 255, 255, 0.11);
-  --fill-hover: rgba(255, 255, 255, 0.2);
-  --accent: #1763e6;
-  --sky: #268bff;
-  --ice: #66d7ff;
-  --ok: #4fe0b0;
-  --warn: #ffc861;
-  --stop: #ff8d85;
-  --on-light: #0a2350;
-  --radius-sheet: 12px;
-  --radius-card: 8px;
+  --text: #f4faf8;
+  --text-2: rgba(198, 226, 220, 0.85);
+  --text-3: rgba(182, 216, 209, 0.76);
+  --surface-top: rgba(18, 36, 42, 0.97);
+  --surface-bottom: rgba(8, 19, 23, 0.98);
+  --surface-solid: #0e1e23;
+  --well: rgba(4, 12, 15, 0.66);
+  --line: rgba(158, 242, 222, 0.14);
+  --fill: rgba(181, 245, 229, 0.1);
+  --fill-hover: rgba(181, 245, 229, 0.18);
+  --accent: #0c7c6f;
+  --sky: #19b39e;
+  --ice: #3ef0c7;
+  --ok: #3ce0a0;
+  --warn: #f7c252;
+  --stop: #ff877d;
+  --on-light: #072025;
+  --radius-sheet: 10px;
+  --radius-card: 10px;
   --radius-control: 6px;
+}
+
+@media (forced-colors: active) {
+  .sheet {
+    border: 1px solid CanvasText;
+  }
+  :focus-visible {
+    outline: 2px solid Highlight;
+  }
 }
 
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
@@ -37,7 +46,11 @@ html,
 body {
   background: transparent;
   color: var(--text);
-  font: 14px/1.4 "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  font:
+    14px/1.4 "Segoe UI Variable Display",
+    "Segoe UI",
+    system-ui,
+    sans-serif;
   height: 100%;
   overflow: hidden;
   user-select: none;
@@ -46,6 +59,7 @@ body {
 .sheet {
   background: linear-gradient(var(--surface-top), var(--surface-bottom));
   border: 1px solid var(--line);
+  border-left: 3px solid var(--sky);
   border-radius: var(--radius-sheet);
   display: flex;
   flex-direction: column;
@@ -163,12 +177,12 @@ body {
 }
 
 .btn.pri {
-  background: #ffffff;
+  background: #e9fbf6;
   color: var(--on-light);
 }
 
 .btn.pri:hover {
-  background: #d7e7fa;
+  background: #cdebe3;
 }
 
 .btn.sec {
@@ -225,7 +239,11 @@ body {
   border-radius: var(--radius-card);
   color: var(--text-2);
   flex: 1;
-  font: 13px/1.45 ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font:
+    13px/1.45 ui-monospace,
+    "Cascadia Mono",
+    Consolas,
+    monospace;
   min-height: 0;
   overflow: auto;
   padding: 10px;

@@ -1,16 +1,16 @@
 const korean = {
-  "Opensky did the first part, but can’t tell if it’s finished. Check the screen, then ask for the next step.":
-    "Opensky가 첫 부분을 했지만 끝났는지 알 수 없습니다. 화면을 확인한 뒤 다음 단계를 요청하세요.",
+  "OpenDive did the first part, but can’t tell if it’s finished. Check the screen, then ask for the next step.":
+    "OpenDive가 첫 부분을 했지만 끝났는지 알 수 없습니다. 화면을 확인한 뒤 다음 단계를 요청하세요.",
   "Your voice and screen go to {service} until you stop. This can cost money.":
     "중지할 때까지 음성과 화면이 {service}(으)로 전송됩니다. 요금이 발생할 수 있습니다.",
   "Encrypted on {computer}. Only ever sent to Google. On its free plan, Google may use what you send to improve its products.":
     "{computer}에 암호화되어 저장됩니다. Google로만 전송됩니다. 무료 요금제에서는 Google이 전송된 내용을 제품 개선에 사용할 수 있습니다.",
   "Checking for updates…": "업데이트 확인 중…",
-  "Opensky is up to date": "Opensky가 최신 버전입니다",
+  "OpenDive is up to date": "OpenDive가 최신 버전입니다",
   "You’re running {version}. No newer compatible download is available.":
     "현재 버전은 {version}입니다. 호환되는 새 버전이 없습니다.",
-  "Opensky {version} is available":
-    "Opensky {version}을(를) 사용할 수 있습니다",
+  "OpenDive {version} is available":
+    "OpenDive {version}을(를) 사용할 수 있습니다",
   "Review the update or install it later from the tray.":
     "업데이트를 확인하거나 나중에 트레이에서 설치하세요.",
   "Current version {version}. Download the update now? You’ll choose when to restart.":
@@ -18,9 +18,9 @@ const korean = {
   "Current version {version}. Open the release page to update this installation manually.":
     "현재 버전은 {version}입니다. 릴리스 페이지를 열어 직접 업데이트하세요.",
   "Update downloaded": "업데이트 다운로드 완료",
-  "Stop what Opensky is doing, then check for updates again to restart.":
-    "Opensky의 작업을 중지한 뒤 업데이트를 다시 확인하여 재시작하세요.",
-  "Opensky {version} is ready": "Opensky {version}이(가) 준비되었습니다",
+  "Stop what OpenDive is doing, then check for updates again to restart.":
+    "OpenDive의 작업을 중지한 뒤 업데이트를 다시 확인하여 재시작하세요.",
+  "OpenDive {version} is ready": "OpenDive {version}이(가) 준비되었습니다",
   "A session is active": "작업이 진행 중입니다",
   "Stop the session before restarting.":
     "다시 시작하기 전에 작업을 중지하세요.",
@@ -42,13 +42,14 @@ const korean = {
   "Needs to see the screen and answer quickly":
     "화면을 보고 빠르게 답할 수 있어야 합니다",
   "Connecting ChatGPT": "ChatGPT 연결 중",
-  "Opensky handles each of these for you.": "Opensky가 모두 알아서 처리합니다.",
+  "OpenDive handles each of these for you.":
+    "OpenDive가 모두 알아서 처리합니다.",
   "{done} of {total} MB": "{done} / {total}MB",
   "{done} of {total} GB": "{done} / {total}GB",
   Added: "추가됨",
   "ChatGPT is connected": "ChatGPT가 연결되었습니다",
-  "Opensky picked {model}. You can change it in Settings.":
-    "Opensky가 {model}을(를) 선택했습니다. 설정에서 바꿀 수 있습니다.",
+  "OpenDive picked {model}. You can change it in Settings.":
+    "OpenDive가 {model}을(를) 선택했습니다. 설정에서 바꿀 수 있습니다.",
   "Enough memory": "메모리 충분",
   "Enough storage": "저장 공간 충분",
   "Good at questions and simple steps. ChatGPT does better at longer tasks.":
@@ -67,26 +68,26 @@ const korean = {
     "다운로드가 중단되었습니다. 받은 내용은 보관됩니다. 인터넷 연결을 확인한 뒤 계속하세요.",
   "Check again": "다시 확인",
   Resume: "이어받기",
-  "This needs the Opensky app for macOS or Windows. Connect Ollama or another server instead.":
-    "macOS 또는 Windows용 Opensky 앱이 필요합니다. 대신 Ollama나 다른 서버를 연결하세요.",
+  "This needs the OpenDive app for macOS or Windows. Connect Ollama or another server instead.":
+    "macOS 또는 Windows용 OpenDive 앱이 필요합니다. 대신 Ollama나 다른 서버를 연결하세요.",
   "This model needs more memory than {computer} has. ChatGPT or an API key works well here.":
     "이 모델에는 {computer}보다 많은 메모리가 필요합니다. ChatGPT나 API 키를 사용하면 잘 작동합니다.",
   "Paste a key": "키 붙여넣기",
   "Checking…": "확인 중…",
   "Not accepted": "승인되지 않음",
-  "Encrypted on {computer}. Only ever sent to {service}, never to Opensky.":
-    "{computer}에 암호화되어 저장됩니다. {service}(으)로만 전송되며 Opensky로는 전송되지 않습니다.",
+  "Encrypted on {computer}. Only ever sent to {service}, never to OpenDive.":
+    "{computer}에 암호화되어 저장됩니다. {service}(으)로만 전송되며 OpenDive로는 전송되지 않습니다.",
   "Encrypted on {computer}. Only ever sent to the service it belongs to.":
     "{computer}에 암호화되어 저장됩니다. 키를 발급한 서비스로만 전송됩니다.",
   "A few services use keys like this. Which one is yours from?":
     "이런 형식의 키를 쓰는 서비스가 여러 곳 있습니다. 어디에서 발급받으셨나요?",
-  "Opensky doesn’t recognize this key. It works with keys from":
-    "Opensky에서 인식할 수 없는 키입니다. 다음 서비스의 키를 지원합니다",
+  "OpenDive doesn’t recognize this key. It works with keys from":
+    "OpenDive에서 인식할 수 없는 키입니다. 다음 서비스의 키를 지원합니다",
   "Works with keys from these. Choose one to get a key.":
     "다음 서비스의 키를 지원합니다. 선택하면 키를 발급받을 수 있습니다.",
   "Paste your API key": "API 키를 붙여넣으세요",
-  "Opensky works out who it’s from and suggests a model. You’ll find more in Settings.":
-    "Opensky가 발급처를 확인하고 모델을 추천합니다. 설정에서 더 많은 모델을 볼 수 있습니다.",
+  "OpenDive works out who it’s from and suggests a model. You’ll find more in Settings.":
+    "OpenDive가 발급처를 확인하고 모델을 추천합니다. 설정에서 더 많은 모델을 볼 수 있습니다.",
   "Server address": "서버 주소",
   "Key, only if your server needs one": "키(서버에서 요구하는 경우에만)",
   Connect: "연결",
@@ -108,10 +109,10 @@ const korean = {
     "응답이 없습니다. 서버가 켜져 있고 다른 컴퓨터의 연결을 허용하며 같은 네트워크에 있는지 확인하세요.",
   "Anything that speaks the OpenAI API works, like Ollama, LM Studio or vLLM.":
     "Ollama, LM Studio, vLLM처럼 OpenAI API를 지원하는 서버라면 모두 사용할 수 있습니다.",
-  "Off. Opensky can explain and point, but can’t click.":
-    "꺼짐. Opensky가 설명하고 가리킬 수는 있지만 클릭할 수는 없습니다.",
-  "Off. Opensky can’t find things on your screen.":
-    "꺼짐. Opensky가 화면에서 항목을 찾을 수 없습니다.",
+  "Off. OpenDive can explain and point, but can’t click.":
+    "꺼짐. OpenDive가 설명하고 가리킬 수는 있지만 클릭할 수는 없습니다.",
+  "Off. OpenDive can’t find things on your screen.":
+    "꺼짐. OpenDive가 화면에서 항목을 찾을 수 없습니다.",
   "Continue for now": "일단 계속",
   "Open System Settings": "시스템 설정 열기",
   "Choose a screen": "화면 선택",
@@ -128,13 +129,13 @@ const korean = {
   "No AI yet.": "아직 AI가 없습니다.",
   "Screen access": "화면 접근",
   "Screen access is off.": "화면 접근이 꺼져 있습니다.",
-  "Opensky is ready": "Opensky가 준비되었습니다",
+  "OpenDive is ready": "OpenDive가 준비되었습니다",
   "Press {keys} whenever you need it. It’s also in your menu bar and Dock.":
     "필요할 때 {keys}를 누르세요. 메뉴 막대와 Dock에도 있습니다.",
   "Press {keys} whenever you need it. It’s also in your tray and taskbar.":
     "필요할 때 {keys}를 누르세요. 트레이와 작업 표시줄에도 있습니다.",
   "Open it from the tray whenever you need it.": "필요할 때 트레이에서 여세요.",
-  "Start using Opensky": "Opensky 시작하기",
+  "Start using OpenDive": "OpenDive 시작하기",
   "Voice couldn’t start. You can skip this and type, then try again later.":
     "음성을 시작할 수 없습니다. 건너뛰고 입력한 뒤 나중에 다시 시도할 수 있습니다.",
   "Heard {words}. Now try {phrase}.":
@@ -145,23 +146,23 @@ const korean = {
   "There it is": "바로 이것입니다",
   "Same keys to hide it. You can pick a different shortcut in Settings.":
     "같은 키를 누르면 숨겨집니다. 설정에서 다른 단축키를 선택할 수 있습니다.",
-  "No answer, so Opensky stopped": "응답이 없어 Opensky가 중지했습니다",
+  "No answer, so OpenDive stopped": "응답이 없어 OpenDive가 중지했습니다",
   Stopped: "중지됨",
-  "Opensky waits 24 seconds, then cancels to be safe.":
-    "Opensky는 24초 동안 기다린 뒤 안전을 위해 취소합니다.",
+  "OpenDive waits 24 seconds, then cancels to be safe.":
+    "OpenDive는 24초 동안 기다린 뒤 안전을 위해 취소합니다.",
   "Everything is still as it was, in case you cancelled by accident.":
     "모든 것이 그대로입니다. 실수로 취소했다면 다시 시도하세요.",
   Discard: "그만두기",
   "Ask me again": "다시 물어보기",
   "Did that work?": "제대로 되었나요?",
-  "Opensky clicked, but nothing on screen changed. It stopped so it doesn’t click twice.":
-    "Opensky가 클릭했지만 화면이 바뀌지 않았습니다. 두 번 클릭하지 않도록 멈췄습니다.",
-  "Opensky scrolled, but the page didn’t appear to move. Check the screen before trying again.":
-    "Opensky가 스크롤했지만 페이지가 움직이지 않은 것 같습니다. 다시 시도하기 전에 화면을 확인하세요.",
-  "Opensky typed, but the field didn’t appear to change. Check the screen before trying again.":
-    "Opensky가 입력했지만 입력란이 바뀌지 않은 것 같습니다. 다시 시도하기 전에 화면을 확인하세요.",
+  "OpenDive clicked, but nothing on screen changed. It stopped so it doesn’t click twice.":
+    "OpenDive가 클릭했지만 화면이 바뀌지 않았습니다. 두 번 클릭하지 않도록 멈췄습니다.",
+  "OpenDive scrolled, but the page didn’t appear to move. Check the screen before trying again.":
+    "OpenDive가 스크롤했지만 페이지가 움직이지 않은 것 같습니다. 다시 시도하기 전에 화면을 확인하세요.",
+  "OpenDive typed, but the field didn’t appear to change. Check the screen before trying again.":
+    "OpenDive가 입력했지만 입력란이 바뀌지 않은 것 같습니다. 다시 시도하기 전에 화면을 확인하세요.",
   "Look again": "다시 보기",
-  "Getting Opensky {version}": "Opensky {version} 받는 중",
+  "Getting OpenDive {version}": "OpenDive {version} 받는 중",
   "It restarts in a few seconds and keeps your settings.":
     "몇 초 안에 다시 시작되며 설정은 유지됩니다.",
   Restart: "다시 시작",
@@ -179,7 +180,7 @@ const korean = {
   "Connecting to ChatGPT": "ChatGPT에 연결 중",
   "There isn’t enough free space for the ChatGPT connector.":
     "ChatGPT 연결 프로그램을 설치할 공간이 부족합니다.",
-  "The ChatGPT connector didn’t arrive intact, so Opensky threw it away. Try again.":
+  "The ChatGPT connector didn’t arrive intact, so OpenDive threw it away. Try again.":
     "ChatGPT 연결 프로그램이 온전하게 다운로드되지 않아 삭제했습니다. 다시 시도하세요.",
   "The ChatGPT connector couldn’t be downloaded. Check your internet connection.":
     "ChatGPT 연결 프로그램을 다운로드할 수 없습니다. 인터넷 연결을 확인하세요.",
@@ -189,8 +190,8 @@ const korean = {
   "Sign-in cancelled.": "로그인이 취소되었습니다.",
   "Turn on Voice first.": "먼저 음성을 켜세요.",
   "That setting couldn’t be changed.": "이 설정을 변경할 수 없습니다.",
-  "Opensky couldn’t see the screen.": "Opensky가 화면을 볼 수 없습니다.",
-  "Opensky can’t turn this language into text on this computer yet. Type instead, or choose another language.":
+  "OpenDive couldn’t see the screen.": "OpenDive가 화면을 볼 수 없습니다.",
+  "OpenDive can’t turn this language into text on this computer yet. Type instead, or choose another language.":
     "아직 이 컴퓨터에서 이 언어를 텍스트로 변환할 수 없습니다. 대신 입력하거나 다른 언어를 선택하세요.",
   "Your plan has no model that can see the screen yet.":
     "현재 요금제에는 화면을 볼 수 있는 모델이 없습니다.",
@@ -237,15 +238,15 @@ const korean = {
   "Your server": "내 서버",
   "On-device AI": "기기 내 AI",
   "Use another AI": "다른 AI 사용",
-  "Opensky can’t hear you": "Opensky가 들을 수 없습니다",
-  "Check that the microphone is on and that Opensky may use it. You can still type.":
-    "마이크가 켜져 있고 Opensky가 사용할 수 있는지 확인하세요. 계속 입력할 수 있습니다.",
-  "Opensky isn’t allowed to click": "Opensky에 클릭 권한이 없습니다",
-  "Turn on “Click and type” and Opensky will finish this for you.":
-    "“클릭 및 입력”을 켜면 Opensky가 마무리합니다.",
+  "OpenDive can’t hear you": "OpenDive가 들을 수 없습니다",
+  "Check that the microphone is on and that OpenDive may use it. You can still type.":
+    "마이크가 켜져 있고 OpenDive가 사용할 수 있는지 확인하세요. 계속 입력할 수 있습니다.",
+  "OpenDive isn’t allowed to click": "OpenDive에 클릭 권한이 없습니다",
+  "Turn on “Click and type” and OpenDive will finish this for you.":
+    "“클릭 및 입력”을 켜면 OpenDive가 마무리합니다.",
   "Windows protects this window": "Windows에서 이 창을 보호합니다",
-  "It’s running as administrator, so Opensky can’t click here. You can do this step, then carry on.":
-    "관리자 권한으로 실행 중이라 Opensky가 클릭할 수 없습니다. 이 단계만 직접 하신 뒤 계속하세요.",
+  "It’s running as administrator, so OpenDive can’t click here. You can do this step, then carry on.":
+    "관리자 권한으로 실행 중이라 OpenDive가 클릭할 수 없습니다. 이 단계만 직접 하신 뒤 계속하세요.",
   "ChatGPT needs you to sign in": "ChatGPT에 로그인해야 합니다",
   "Sign in to carry on. Your settings are still here.":
     "계속하려면 로그인하세요. 설정은 그대로 있습니다.",
@@ -259,11 +260,11 @@ const korean = {
     "키가 삭제되거나 교체되었을 수 있습니다. 계속하려면 새 키를 붙여넣으세요.",
   "Paste a new key": "새 키 붙여넣기",
   "Can’t reach {service}": "{service}에 연결할 수 없습니다",
-  "The AI sent something Opensky can’t use. Try again, or use another AI.":
-    "AI가 보낸 내용을 Opensky가 사용할 수 없습니다. 다시 시도하거나 다른 AI를 사용하세요.",
-  "Opensky can’t do one of these steps. Say it another way, or use another AI.":
-    "Opensky가 이 단계 중 하나를 할 수 없습니다. 다르게 말하거나 다른 AI를 사용하세요.",
-  "Opensky couldn’t see the screen.": "Opensky가 화면을 볼 수 없습니다.",
+  "The AI sent something OpenDive can’t use. Try again, or use another AI.":
+    "AI가 보낸 내용을 OpenDive가 사용할 수 없습니다. 다시 시도하거나 다른 AI를 사용하세요.",
+  "OpenDive can’t do one of these steps. Say it another way, or use another AI.":
+    "OpenDive가 이 단계 중 하나를 할 수 없습니다. 다르게 말하거나 다른 AI를 사용하세요.",
+  "OpenDive couldn’t see the screen.": "OpenDive가 화면을 볼 수 없습니다.",
   "Check your internet connection. Quick commands like “Scroll down” still work.":
     "인터넷 연결을 확인하세요. “아래로 스크롤” 같은 빠른 명령은 계속 작동합니다.",
   "Your server isn’t answering": "서버가 응답하지 않습니다",
@@ -308,14 +309,14 @@ const korean = {
   "Tells you in plain words, and what to do next.":
     "쉬운 말로 설명하고 다음에 할 일을 알려 줍니다.",
   "You’re in control": "언제나 직접 제어합니다",
-  "Say or press Stop at any time to end what Opensky is doing.":
-    "언제든지 ‘중지’라고 말하거나 눌러 Opensky의 작업을 끝낼 수 있습니다.",
+  "Say or press Stop at any time to end what OpenDive is doing.":
+    "언제든지 ‘중지’라고 말하거나 눌러 OpenDive의 작업을 끝낼 수 있습니다.",
   "Some access is still off": "일부 권한이 아직 꺼져 있습니다",
   "You can turn it on now, or carry on and do it later.":
     "지금 켜거나 일단 계속하고 나중에 켤 수 있습니다.",
-  "Let Opensky help on screen": "Opensky가 화면에서 도울 수 있게 해 주세요",
-  "macOS asks you to allow two things. Drag Opensky into each list and you’re done.":
-    "macOS에서 두 가지를 허용해야 합니다. 각 목록에 Opensky를 끌어다 놓으면 끝입니다.",
+  "Let OpenDive help on screen": "OpenDive가 화면에서 도울 수 있게 해 주세요",
+  "macOS asks you to allow two things. Drag OpenDive into each list and you’re done.":
+    "macOS에서 두 가지를 허용해야 합니다. 각 목록에 OpenDive를 끌어다 놓으면 끝입니다.",
   "Your desktop asks once. Pick a screen, turn on remote interaction, then press Share.":
     "데스크톱에서 한 번 묻습니다. 화면을 선택하고 원격 상호작용을 켠 뒤 공유를 누르세요.",
   "This one happens on your real computer, and it’s easy to undo.":
@@ -325,13 +326,13 @@ const korean = {
   "How do I make text bigger?": "글자를 크게 하려면 어떻게 해?",
   "Ask how, and it shows you where to click.":
     "방법을 물으면 클릭할 곳을 보여 줍니다.",
-  "Click it yourself, or ask Opensky to do it.":
-    "직접 클릭하거나 Opensky에게 부탁하세요.",
+  "Click it yourself, or ask OpenDive to do it.":
+    "직접 클릭하거나 OpenDive에게 부탁하세요.",
   "Before it moves, sends or buys anything, it checks with you.":
     "무언가를 옮기거나 보내거나 구매하기 전에 먼저 확인합니다.",
   "That’s all it takes": "이게 전부입니다",
-  "Opensky always asks before a step like that.":
-    "Opensky는 이런 단계 전에 항상 확인합니다.",
+  "OpenDive always asks before a step like that.":
+    "OpenDive는 이런 단계 전에 항상 확인합니다.",
   "Menu bar": "메뉴 막대",
   Dock: "Dock",
   Tray: "트레이",
@@ -343,8 +344,8 @@ const korean = {
   "Then “Click 6”": "그런 다음 “Click 6”",
   "To the clipboard": "클립보드로",
   "Seconds of video": "초 길이의 영상",
-  "The local model isn’t part of this version of Opensky.":
-    "이 버전의 Opensky에는 로컬 모델이 포함되어 있지 않습니다.",
+  "The local model isn’t part of this version of OpenDive.":
+    "이 버전의 OpenDive에는 로컬 모델이 포함되어 있지 않습니다.",
   "I couldn’t locate that control.": "해당 항목을 찾을 수 없습니다.",
   "Ask a follow-up…": "이어서 질문하기…",
   Send: "보내기",
@@ -352,15 +353,15 @@ const korean = {
   OK: "확인",
   "Recording, {now} of {total}": "녹화 중, {now} / {total}",
   Answering: "답변 중",
-  "Press + below the list, then choose Opensky. Finder shows where it is.":
-    "목록 아래의 +를 누르고 Opensky를 선택하세요. Finder에서 위치를 보여 줍니다.",
-  "Drag Opensky into the list": "Opensky를 목록으로 끌어다 놓으세요",
+  "Press + below the list, then choose OpenDive. Finder shows where it is.":
+    "목록 아래의 +를 누르고 OpenDive를 선택하세요. Finder에서 위치를 보여 줍니다.",
+  "Drag OpenDive into the list": "OpenDive를 목록으로 끌어다 놓으세요",
   "This turns on “Click and type”. Your Mac may ask for Touch ID.":
     "“클릭 및 입력”이 켜집니다. Mac에서 Touch ID를 요청할 수 있습니다.",
   "This turns on “See your screen”. If your Mac offers “Quit & Reopen”, choose it.":
     "“화면 보기”가 켜집니다. Mac에 “종료 후 다시 열기”가 나오면 선택하세요.",
   "Not now": "나중에",
-  "Add Opensky to the list": "Opensky를 목록에 추가",
+  "Add OpenDive to the list": "OpenDive를 목록에 추가",
   "Paused. You took over.": "일시 정지됨. 직접 조작하셨습니다.",
   Paused: "일시 정지됨",
   "Carry on": "계속하기",
@@ -382,7 +383,7 @@ const korean = {
   "Workflow draft discarded.": "워크플로 초안이 삭제되었습니다.",
   Later: "나중에",
   "You can keep working.": "계속 작업하셔도 됩니다.",
-  "Opensky asks again": "Opensky가 다시 확인을 요청합니다",
+  "OpenDive asks again": "OpenDive가 다시 확인을 요청합니다",
   "You switched AI, so it checks with you before anything that matters.":
     "AI를 바꾸셨으므로 중요한 작업 전에 먼저 확인합니다.",
   Change: "변경",
@@ -405,7 +406,7 @@ const korean = {
   "Try again": "다시 시도",
   "Looking at your screen": "화면을 보는 중",
   "Couldn’t find that on your screen.": "화면에서 찾을 수 없습니다.",
-  "Ask Opensky": "Opensky에게 요청",
+  "Ask OpenDive": "OpenDive에게 요청",
   "Stop listening": "듣기 중지",
   "Settings…": "설정…",
   "Check for updates": "업데이트 확인",
@@ -441,7 +442,7 @@ const korean = {
   "Everything is on": "모두 켜져 있습니다",
   Shortcut: "단축키",
   "Not set": "설정되지 않음",
-  "Show Opensky in": "Opensky 표시 위치",
+  "Show OpenDive in": "OpenDive 표시 위치",
   Both: "둘 다",
   "Open at login": "로그인할 때 열기",
   More: "더 보기",
@@ -478,7 +479,7 @@ const korean = {
     "새 AI가 작동할 때까지 현재 AI가 유지됩니다.",
   "Say it instead of typing": "입력하는 대신 말하세요",
   "You can still type": "계속 입력할 수 있습니다",
-  "Start listening when Opensky opens": "Opensky를 열 때 듣기 시작",
+  "Start listening when OpenDive opens": "OpenDive를 열 때 듣기 시작",
   "{service} hears you directly while you talk.":
     "말하는 동안 {service}에서 음성을 직접 듣습니다.",
   "Turn speech into text on {computer}": "{computer}에서 음성을 텍스트로 변환",
@@ -501,7 +502,8 @@ const korean = {
   Never: "안 함",
   "Never asks": "확인하지 않음",
   "Clicks and typing": "클릭과 입력",
-  "Opensky acts without checking with you.": "Opensky가 확인 없이 작업합니다.",
+  "OpenDive acts without checking with you.":
+    "OpenDive가 확인 없이 작업합니다.",
   "A wrong click could send, buy or delete something. Stop still works at any time.":
     "잘못 클릭하면 전송, 구매 또는 삭제될 수 있습니다. 언제든지 중지할 수 있습니다.",
   "You can always say or press Stop.":
@@ -510,14 +512,14 @@ const korean = {
   "Test everything": "모두 테스트",
   "Testing…": "테스트 중…",
   "Tested just now. Everything works.": "방금 테스트했습니다. 모두 정상입니다.",
-  "Your desktop doesn’t let apps set this. Add a shortcut in its keyboard settings that opens Opensky.":
-    "이 데스크톱에서는 앱이 단축키를 설정할 수 없습니다. 키보드 설정에서 Opensky를 여는 단축키를 추가하세요.",
-  "Opens and hides Opensky from any app.":
-    "어떤 앱에서든 Opensky를 열고 숨깁니다.",
+  "Your desktop doesn’t let apps set this. Add a shortcut in its keyboard settings that opens OpenDive.":
+    "이 데스크톱에서는 앱이 단축키를 설정할 수 없습니다. 키보드 설정에서 OpenDive를 여는 단축키를 추가하세요.",
+  "Opens and hides OpenDive from any app.":
+    "어떤 앱에서든 OpenDive를 열고 숨깁니다.",
   "What you can say": "말할 수 있는 명령",
   "Quick commands that skip your AI": "AI를 거치지 않는 빠른 명령",
   Instructions: "지침",
-  "How Opensky should work with you": "Opensky가 작업하는 방식",
+  "How OpenDive should work with you": "OpenDive가 작업하는 방식",
   "Pause when I move the mouse": "마우스를 움직이면 일시 정지",
   Easily: "민감하게",
   Less: "둔감하게",
@@ -535,7 +537,7 @@ const korean = {
     "요청과 함께 {service}(으)로 전송됩니다. 비밀번호는 입력하지 마세요.",
   Save: "저장",
   "Check every day": "매일 확인",
-  "Opensky checks for updates": "Opensky가 업데이트를 확인합니다",
+  "OpenDive checks for updates": "OpenDive가 업데이트를 확인합니다",
   "Once a day, it asks GitHub if there’s a new version. GitHub sees your internet address, but nothing you say or do.":
     "하루에 한 번 GitHub에 새 버전이 있는지 확인합니다. GitHub에는 인터넷 주소만 보이고, 말하거나 하는 일은 전달되지 않습니다.",
   "Keep on": "계속 켜 두기",
@@ -557,9 +559,9 @@ const korean = {
   Back: "뒤로",
   "Step {now} of {total}": "{total}단계 중 {now}단계",
   "Your computer, by voice": "목소리로 쓰는 컴퓨터",
-  "Say what you want, or type it. Opensky sees your screen and does the clicking.":
-    "원하는 것을 말하거나 입력하세요. Opensky가 화면을 보고 대신 클릭합니다.",
-  "Set up Opensky": "Opensky 설정하기",
+  "Say what you want, or type it. OpenDive sees your screen and does the clicking.":
+    "원하는 것을 말하거나 입력하세요. OpenDive가 화면을 보고 대신 클릭합니다.",
+  "Set up OpenDive": "OpenDive 설정하기",
   "Voice needs one more step": "음성을 쓰려면 한 단계가 더 필요합니다",
   "The built-in voice isn’t in the Linux app yet. You can add it with a short guide, or type for now.":
     "Linux 앱에는 아직 내장 음성 기능이 없습니다. 짧은 안내를 따라 추가하거나 지금은 입력하세요.",
@@ -567,11 +569,11 @@ const korean = {
   "Type for now": "지금은 입력하기",
   "The microphone is off": "마이크가 꺼져 있습니다",
   "Microphone is off": "마이크 꺼짐",
-  "Wrong button? Easy to fix. macOS only asks once, so the switch is now in System Settings. Opensky takes you straight to it.":
-    "잘못 누르셨나요? 쉽게 고칠 수 있습니다. macOS는 한 번만 묻기 때문에 이제 시스템 설정에서 켜야 합니다. Opensky가 바로 열어 드립니다.",
-  "Windows keeps the switch in Settings. Opensky takes you straight to it.":
-    "Windows에서는 설정에서 켤 수 있습니다. Opensky가 바로 열어 드립니다.",
-  "Let Opensky hear you": "Opensky가 들을 수 있게 해 주세요",
+  "Wrong button? Easy to fix. macOS only asks once, so the switch is now in System Settings. OpenDive takes you straight to it.":
+    "잘못 누르셨나요? 쉽게 고칠 수 있습니다. macOS는 한 번만 묻기 때문에 이제 시스템 설정에서 켜야 합니다. OpenDive가 바로 열어 드립니다.",
+  "Windows keeps the switch in Settings. OpenDive takes you straight to it.":
+    "Windows에서는 설정에서 켤 수 있습니다. OpenDive가 바로 열어 드립니다.",
+  "Let OpenDive hear you": "OpenDive가 들을 수 있게 해 주세요",
   "Press the button, then choose Allow when your Mac asks. Your speech turns into text right on this Mac.":
     "버튼을 누르고 Mac에서 물으면 ‘허용’을 선택하세요. 음성은 이 Mac에서 바로 텍스트로 변환됩니다.",
   "Press the button and start talking. Your speech turns into text right on this computer.":
@@ -607,14 +609,14 @@ const korean = {
   "Drag across the screen?": "화면을 드래그할까요?",
   "Hold {target}?": "{target}을(를) 누르고 있을까요?",
   "Release {target}?": "{target}을(를) 놓을까요?",
-  "Opensky will press {keys} in {app}.":
-    "Opensky가 {app}에서 {keys} 키를 누릅니다.",
-  "Opensky will press {keys}.": "Opensky가 {keys} 키를 누릅니다.",
-  "Opensky will click “{name}” in {app}.":
-    "Opensky가 {app}에서 “{name}”을(를) 클릭합니다.",
-  "Opensky will click “{name}”.": "Opensky가 “{name}”을(를) 클릭합니다.",
-  "Opensky can’t read what this button does. Check the picture first.":
-    "Opensky가 이 버튼의 기능을 읽을 수 없습니다. 먼저 그림을 확인하세요.",
+  "OpenDive will press {keys} in {app}.":
+    "OpenDive가 {app}에서 {keys} 키를 누릅니다.",
+  "OpenDive will press {keys}.": "OpenDive가 {keys} 키를 누릅니다.",
+  "OpenDive will click “{name}” in {app}.":
+    "OpenDive가 {app}에서 “{name}”을(를) 클릭합니다.",
+  "OpenDive will click “{name}”.": "OpenDive가 “{name}”을(를) 클릭합니다.",
+  "OpenDive can’t read what this button does. Check the picture first.":
+    "OpenDive가 이 버튼의 기능을 읽을 수 없습니다. 먼저 그림을 확인하세요.",
   "Pay for this?": "결제할까요?",
   "Don’t pay": "결제 안 함",
   "Delete this?": "삭제할까요?",
@@ -652,10 +654,10 @@ const korean = {
   "Starting voice…": "음성 인식 시작 중…",
   "Trying backup model…": "예비 모델로 전환 중…",
 
-  "Part of Opensky’s voice is missing. Install Opensky again to use it. You can still type.":
-    "Opensky의 음성 인식 구성 요소가 일부 없습니다. 사용하려면 Opensky를 다시 설치하세요. 텍스트 입력은 계속 사용할 수 있습니다.",
-  "Voice couldn’t start. Try again, or reopen Opensky. You can still type.":
-    "음성 인식을 시작하지 못했습니다. 다시 시도하거나 Opensky를 다시 여세요. 텍스트 입력은 계속 사용할 수 있습니다.",
+  "Part of OpenDive’s voice is missing. Install OpenDive again to use it. You can still type.":
+    "OpenDive의 음성 인식 구성 요소가 일부 없습니다. 사용하려면 OpenDive를 다시 설치하세요. 텍스트 입력은 계속 사용할 수 있습니다.",
+  "Voice couldn’t start. Try again, or reopen OpenDive. You can still type.":
+    "음성 인식을 시작하지 못했습니다. 다시 시도하거나 OpenDive를 다시 여세요. 텍스트 입력은 계속 사용할 수 있습니다.",
   "Voice stopped unexpectedly. Try again.":
     "음성 인식이 예기치 않게 중단되었습니다. 다시 시도하세요.",
   "Choose TrustedRouter for this key.":
@@ -682,8 +684,8 @@ const korean = {
   "Paused · Input monitor stopped. Ask again.":
     "일시 중지 · 입력 모니터가 중지되었습니다. 다시 요청하세요.",
 
-  "Focus a window before opening Opensky.":
-    "Opensky를 열기 전에 대상 창을 선택하세요.",
+  "Focus a window before opening OpenDive.":
+    "OpenDive를 열기 전에 대상 창을 선택하세요.",
 
   "Use one active display on niri or Sway.":
     "niri 또는 Sway에서는 디스플레이 하나만 활성화하세요.",
@@ -725,8 +727,8 @@ const korean = {
   "X11 input via xdotool.": "xdotool을 통해 X11 입력을 제어합니다.",
   "Install grim to capture your display.":
     "화면을 캡처하려면 grim을 설치하세요.",
-  "Drag to move Opensky": "드래그하여 Opensky 이동",
-  "Ask Opensky…": "Opensky에 요청하세요…",
+  "Drag to move OpenDive": "드래그하여 OpenDive 이동",
+  "Ask OpenDive…": "OpenDive에 요청하세요…",
   Command: "명령",
   Settings: "설정",
   Stop: "중지",
@@ -753,10 +755,11 @@ const korean = {
   Listening: "듣는 중",
   Working: "작업 중",
 
-  "Quit Opensky": "Opensky 종료",
-  "Opensky · Sharing screen and microphone": "Opensky · 화면 및 마이크 공유 중",
-  "Opensky · Listening": "Opensky · 듣는 중",
-  "Opensky · Working": "Opensky · 작업 중",
+  "Quit OpenDive": "OpenDive 종료",
+  "OpenDive · Sharing screen and microphone":
+    "OpenDive · 화면 및 마이크 공유 중",
+  "OpenDive · Listening": "OpenDive · 듣는 중",
+  "OpenDive · Working": "OpenDive · 작업 중",
   "Listening…": "듣는 중…",
 
   "Whisper didn’t recognize a command. Try again or type it.":
@@ -819,14 +822,14 @@ const korean = {
 };
 
 const simplifiedChinese = {
-  "Opensky did the first part, but can’t tell if it’s finished. Check the screen, then ask for the next step.":
-    "Opensky 已完成第一部分，但无法确定是否已全部完成。请查看屏幕，然后提出下一步。",
+  "OpenDive did the first part, but can’t tell if it’s finished. Check the screen, then ask for the next step.":
+    "OpenDive 已完成第一部分，但无法确定是否已全部完成。请查看屏幕，然后提出下一步。",
   "Your voice and screen go to {service} until you stop. This can cost money.":
     "在你停止之前，声音和屏幕会持续发送给 {service}。可能会产生费用。",
   "Encrypted on {computer}. Only ever sent to Google. On its free plan, Google may use what you send to improve its products.":
     "在{computer}上加密保存。只会发送给 Google。使用免费版时，Google 可能会用你发送的内容改进其产品。",
-  "Stop what Opensky is doing, then check for updates again to restart.":
-    "请先停止 Opensky 的操作，然后再次检查更新以重新启动。",
+  "Stop what OpenDive is doing, then check for updates again to restart.":
+    "请先停止 OpenDive 的操作，然后再次检查更新以重新启动。",
   "ChatGPT isn’t connected yet": "ChatGPT 尚未连接",
   "Nothing has changed. You can try again or choose another way.":
     "没有任何更改。你可以重试或选择其他方式。",
@@ -838,13 +841,13 @@ const simplifiedChinese = {
   "Pick the best model on your plan": "选择你套餐中最合适的模型",
   "Needs to see the screen and answer quickly": "需要能看屏幕并快速回答",
   "Connecting ChatGPT": "正在连接 ChatGPT",
-  "Opensky handles each of these for you.": "Opensky 会替你完成每一步。",
+  "OpenDive handles each of these for you.": "OpenDive 会替你完成每一步。",
   "{done} of {total} MB": "{done} / {total} MB",
   "{done} of {total} GB": "{done} / {total} GB",
   Added: "已添加",
   "ChatGPT is connected": "ChatGPT 已连接",
-  "Opensky picked {model}. You can change it in Settings.":
-    "Opensky 选择了 {model}。你可以在设置中更改。",
+  "OpenDive picked {model}. You can change it in Settings.":
+    "OpenDive 选择了 {model}。你可以在设置中更改。",
   "Enough memory": "内存充足",
   "Enough storage": "存储空间充足",
   "Good at questions and simple steps. ChatGPT does better at longer tasks.":
@@ -863,26 +866,26 @@ const simplifiedChinese = {
     "下载已停止。已下载的部分会保留。请检查网络连接，然后继续。",
   "Check again": "重新检查",
   Resume: "继续下载",
-  "This needs the Opensky app for macOS or Windows. Connect Ollama or another server instead.":
-    "这需要 macOS 或 Windows 版 Opensky 应用。你可以改为连接 Ollama 或其他服务器。",
+  "This needs the OpenDive app for macOS or Windows. Connect Ollama or another server instead.":
+    "这需要 macOS 或 Windows 版 OpenDive 应用。你可以改为连接 Ollama 或其他服务器。",
   "This model needs more memory than {computer} has. ChatGPT or an API key works well here.":
     "这个模型需要的内存超过了{computer}。使用 ChatGPT 或 API 密钥效果会很好。",
   "Paste a key": "粘贴密钥",
   "Checking…": "正在检查…",
   "Not accepted": "未被接受",
-  "Encrypted on {computer}. Only ever sent to {service}, never to Opensky.":
-    "在{computer}上加密保存。只会发送给 {service}，绝不会发送给 Opensky。",
+  "Encrypted on {computer}. Only ever sent to {service}, never to OpenDive.":
+    "在{computer}上加密保存。只会发送给 {service}，绝不会发送给 OpenDive。",
   "Encrypted on {computer}. Only ever sent to the service it belongs to.":
     "在{computer}上加密保存。只会发送给它所属的服务。",
   "A few services use keys like this. Which one is yours from?":
     "有几个服务使用这种密钥。你的来自哪一个？",
-  "Opensky doesn’t recognize this key. It works with keys from":
-    "Opensky 无法识别这个密钥。它支持以下服务的密钥",
+  "OpenDive doesn’t recognize this key. It works with keys from":
+    "OpenDive 无法识别这个密钥。它支持以下服务的密钥",
   "Works with keys from these. Choose one to get a key.":
     "支持以下服务的密钥。选择一个即可获取密钥。",
   "Paste your API key": "粘贴你的 API 密钥",
-  "Opensky works out who it’s from and suggests a model. You’ll find more in Settings.":
-    "Opensky 会识别它的来源并推荐模型。设置中还有更多选择。",
+  "OpenDive works out who it’s from and suggests a model. You’ll find more in Settings.":
+    "OpenDive 会识别它的来源并推荐模型。设置中还有更多选择。",
   "Server address": "服务器地址",
   "Key, only if your server needs one": "密钥（仅当服务器需要时）",
   Connect: "连接",
@@ -904,10 +907,10 @@ const simplifiedChinese = {
     "那里没有响应。请检查服务器是否已开启、是否允许其他电脑连接，以及是否在同一网络中。",
   "Anything that speaks the OpenAI API works, like Ollama, LM Studio or vLLM.":
     "任何支持 OpenAI API 的服务器都可以，例如 Ollama、LM Studio 或 vLLM。",
-  "Off. Opensky can explain and point, but can’t click.":
-    "已关闭。Opensky 可以讲解和指示，但无法点按。",
-  "Off. Opensky can’t find things on your screen.":
-    "已关闭。Opensky 无法在屏幕上查找内容。",
+  "Off. OpenDive can explain and point, but can’t click.":
+    "已关闭。OpenDive 可以讲解和指示，但无法点按。",
+  "Off. OpenDive can’t find things on your screen.":
+    "已关闭。OpenDive 无法在屏幕上查找内容。",
   "Continue for now": "暂时继续",
   "Open System Settings": "打开系统设置",
   "Choose a screen": "选择屏幕",
@@ -924,13 +927,13 @@ const simplifiedChinese = {
   "No AI yet.": "尚未选择 AI。",
   "Screen access": "屏幕权限",
   "Screen access is off.": "屏幕权限已关闭。",
-  "Opensky is ready": "Opensky 已准备就绪",
+  "OpenDive is ready": "OpenDive 已准备就绪",
   "Press {keys} whenever you need it. It’s also in your menu bar and Dock.":
     "需要时按 {keys}。它也在菜单栏和程序坞中。",
   "Press {keys} whenever you need it. It’s also in your tray and taskbar.":
     "需要时按 {keys}。它也在托盘和任务栏中。",
   "Open it from the tray whenever you need it.": "需要时从托盘打开。",
-  "Start using Opensky": "开始使用 Opensky",
+  "Start using OpenDive": "开始使用 OpenDive",
   "Voice couldn’t start. You can skip this and type, then try again later.":
     "无法启动语音。你可以跳过并打字，稍后再试。",
   "Heard {words}. Now try {phrase}.": "听到了{words}。现在试试{phrase}。",
@@ -940,23 +943,23 @@ const simplifiedChinese = {
   "There it is": "就是它",
   "Same keys to hide it. You can pick a different shortcut in Settings.":
     "按相同的键即可隐藏。你可以在设置中更换快捷键。",
-  "No answer, so Opensky stopped": "没有回应，Opensky 已停止",
+  "No answer, so OpenDive stopped": "没有回应，OpenDive 已停止",
   Stopped: "已停止",
-  "Opensky waits 24 seconds, then cancels to be safe.":
-    "Opensky 会等待 24 秒，然后为安全起见取消。",
+  "OpenDive waits 24 seconds, then cancels to be safe.":
+    "OpenDive 会等待 24 秒，然后为安全起见取消。",
   "Everything is still as it was, in case you cancelled by accident.":
     "一切保持原样，如果你是误取消，可以重试。",
   Discard: "放弃",
   "Ask me again": "再问我一次",
   "Did that work?": "成功了吗？",
-  "Opensky clicked, but nothing on screen changed. It stopped so it doesn’t click twice.":
-    "Opensky 已点按，但屏幕没有变化。为避免重复点按，它已停止。",
-  "Opensky scrolled, but the page didn’t appear to move. Check the screen before trying again.":
-    "Opensky 已滚动，但页面似乎没有移动。重试前请先查看屏幕。",
-  "Opensky typed, but the field didn’t appear to change. Check the screen before trying again.":
-    "Opensky 已输入，但输入框似乎没有变化。重试前请先查看屏幕。",
+  "OpenDive clicked, but nothing on screen changed. It stopped so it doesn’t click twice.":
+    "OpenDive 已点按，但屏幕没有变化。为避免重复点按，它已停止。",
+  "OpenDive scrolled, but the page didn’t appear to move. Check the screen before trying again.":
+    "OpenDive 已滚动，但页面似乎没有移动。重试前请先查看屏幕。",
+  "OpenDive typed, but the field didn’t appear to change. Check the screen before trying again.":
+    "OpenDive 已输入，但输入框似乎没有变化。重试前请先查看屏幕。",
   "Look again": "再看一次",
-  "Getting Opensky {version}": "正在下载 Opensky {version}",
+  "Getting OpenDive {version}": "正在下载 OpenDive {version}",
   "It restarts in a few seconds and keeps your settings.":
     "几秒内会重新启动，并保留你的设置。",
   Restart: "重新启动",
@@ -974,15 +977,15 @@ const simplifiedChinese = {
   "Connecting to ChatGPT": "正在连接到 ChatGPT",
   "There isn’t enough free space for the ChatGPT connector.":
     "可用空间不足，无法安装 ChatGPT 连接器。",
-  "The ChatGPT connector didn’t arrive intact, so Opensky threw it away. Try again.":
-    "ChatGPT 连接器下载不完整，Opensky 已将其删除。请重试。",
+  "The ChatGPT connector didn’t arrive intact, so OpenDive threw it away. Try again.":
+    "ChatGPT 连接器下载不完整，OpenDive 已将其删除。请重试。",
   "The ChatGPT connector couldn’t be downloaded. Check your internet connection.":
     "无法下载 ChatGPT 连接器。请检查网络连接。",
   "Turn on Voice first.": "请先打开语音。",
   "That setting couldn’t be changed.": "无法更改此设置。",
-  "Opensky couldn’t see the screen.": "Opensky 无法看到屏幕。",
-  "Opensky can’t turn this language into text on this computer yet. Type instead, or choose another language.":
-    "Opensky 目前无法在这台电脑上将此语言转成文字。请改用打字，或选择其他语言。",
+  "OpenDive couldn’t see the screen.": "OpenDive 无法看到屏幕。",
+  "OpenDive can’t turn this language into text on this computer yet. Type instead, or choose another language.":
+    "OpenDive 目前无法在这台电脑上将此语言转成文字。请改用打字，或选择其他语言。",
   "Your plan has no model that can see the screen yet.":
     "你的套餐中还没有能查看屏幕的模型。",
   "None of its models can see pictures. Load one that can, or type its name.":
@@ -1025,15 +1028,15 @@ const simplifiedChinese = {
   "Your server": "你的服务器",
   "On-device AI": "本机 AI",
   "Use another AI": "使用其他 AI",
-  "Opensky can’t hear you": "Opensky 听不到你",
-  "Check that the microphone is on and that Opensky may use it. You can still type.":
-    "请检查麦克风是否已打开，以及 Opensky 是否可以使用它。你仍可以打字。",
-  "Opensky isn’t allowed to click": "Opensky 没有点按权限",
-  "Turn on “Click and type” and Opensky will finish this for you.":
-    "打开“点按和输入”，Opensky 就会替你完成。",
+  "OpenDive can’t hear you": "OpenDive 听不到你",
+  "Check that the microphone is on and that OpenDive may use it. You can still type.":
+    "请检查麦克风是否已打开，以及 OpenDive 是否可以使用它。你仍可以打字。",
+  "OpenDive isn’t allowed to click": "OpenDive 没有点按权限",
+  "Turn on “Click and type” and OpenDive will finish this for you.":
+    "打开“点按和输入”，OpenDive 就会替你完成。",
   "Windows protects this window": "Windows 保护了此窗口",
-  "It’s running as administrator, so Opensky can’t click here. You can do this step, then carry on.":
-    "它以管理员身份运行，因此 Opensky 无法在此点按。你可以自己完成这一步，然后继续。",
+  "It’s running as administrator, so OpenDive can’t click here. You can do this step, then carry on.":
+    "它以管理员身份运行，因此 OpenDive 无法在此点按。你可以自己完成这一步，然后继续。",
   "ChatGPT needs you to sign in": "ChatGPT 需要你登录",
   "Sign in to carry on. Your settings are still here.":
     "登录后即可继续。你的设置仍在。",
@@ -1047,11 +1050,11 @@ const simplifiedChinese = {
     "它可能已被删除或替换。请粘贴新密钥以继续。",
   "Paste a new key": "粘贴新密钥",
   "Can’t reach {service}": "无法连接 {service}",
-  "The AI sent something Opensky can’t use. Try again, or use another AI.":
-    "Opensky 无法使用 AI 发来的内容。请重试，或使用其他 AI。",
-  "Opensky can’t do one of these steps. Say it another way, or use another AI.":
-    "Opensky 无法完成其中一个步骤。请换一种说法，或使用其他 AI。",
-  "Opensky couldn’t see the screen.": "Opensky 无法看到屏幕。",
+  "The AI sent something OpenDive can’t use. Try again, or use another AI.":
+    "OpenDive 无法使用 AI 发来的内容。请重试，或使用其他 AI。",
+  "OpenDive can’t do one of these steps. Say it another way, or use another AI.":
+    "OpenDive 无法完成其中一个步骤。请换一种说法，或使用其他 AI。",
+  "OpenDive couldn’t see the screen.": "OpenDive 无法看到屏幕。",
   "Check your internet connection. Quick commands like “Scroll down” still work.":
     "请检查网络连接。“向下滚动”等快捷指令仍然可用。",
   "Your server isn’t answering": "你的服务器没有响应",
@@ -1095,14 +1098,14 @@ const simplifiedChinese = {
   "Tells you in plain words, and what to do next.":
     "用简单的话解释，并告诉你下一步。",
   "You’re in control": "一切由你掌控",
-  "Say or press Stop at any time to end what Opensky is doing.":
-    "随时说“停止”或按停止，即可结束 Opensky 的操作。",
+  "Say or press Stop at any time to end what OpenDive is doing.":
+    "随时说“停止”或按停止，即可结束 OpenDive 的操作。",
   "Some access is still off": "部分权限仍未打开",
   "You can turn it on now, or carry on and do it later.":
     "你可以现在打开，也可以继续，稍后再设置。",
-  "Let Opensky help on screen": "让 Opensky 在屏幕上协助你",
-  "macOS asks you to allow two things. Drag Opensky into each list and you’re done.":
-    "macOS 需要你允许两项权限。将 Opensky 拖入每个列表即可。",
+  "Let OpenDive help on screen": "让 OpenDive 在屏幕上协助你",
+  "macOS asks you to allow two things. Drag OpenDive into each list and you’re done.":
+    "macOS 需要你允许两项权限。将 OpenDive 拖入每个列表即可。",
   "Your desktop asks once. Pick a screen, turn on remote interaction, then press Share.":
     "桌面只会询问一次。选择屏幕，打开远程交互，然后按“共享”。",
   "This one happens on your real computer, and it’s easy to undo.":
@@ -1110,13 +1113,13 @@ const simplifiedChinese = {
   "Ask to switch it back whenever you like.": "随时可以让它切换回来。",
   "How do I make text bigger?": "怎么把文字放大？",
   "Ask how, and it shows you where to click.": "问它怎么做，它会告诉你点哪里。",
-  "Click it yourself, or ask Opensky to do it.":
-    "你可以自己点按，或让 Opensky 来做。",
+  "Click it yourself, or ask OpenDive to do it.":
+    "你可以自己点按，或让 OpenDive 来做。",
   "Before it moves, sends or buys anything, it checks with you.":
     "在移动、发送或购买任何内容之前，它会先询问你。",
   "That’s all it takes": "就这么简单",
-  "Opensky always asks before a step like that.":
-    "执行这类步骤前，Opensky 总会先询问。",
+  "OpenDive always asks before a step like that.":
+    "执行这类步骤前，OpenDive 总会先询问。",
   "Menu bar": "菜单栏",
   Dock: "程序坞",
   Tray: "托盘",
@@ -1128,23 +1131,23 @@ const simplifiedChinese = {
   "Then “Click 6”": "然后说“Click 6”",
   "To the clipboard": "复制到剪贴板",
   "Seconds of video": "秒视频",
-  "The local model isn’t part of this version of Opensky.":
-    "此版本的 Opensky 不包含本地模型。",
+  "The local model isn’t part of this version of OpenDive.":
+    "此版本的 OpenDive 不包含本地模型。",
   "I couldn’t locate that control.": "找不到该控件。",
   "Ask a follow-up…": "继续提问…",
   Send: "发送",
   "That didn’t work": "没有成功",
   "Recording, {now} of {total}": "正在录制，{now} / {total}",
   Answering: "正在回答",
-  "Press + below the list, then choose Opensky. Finder shows where it is.":
-    "点按列表下方的 +，然后选择 Opensky。访达会显示它的位置。",
-  "Drag Opensky into the list": "将 Opensky 拖到列表中",
+  "Press + below the list, then choose OpenDive. Finder shows where it is.":
+    "点按列表下方的 +，然后选择 OpenDive。访达会显示它的位置。",
+  "Drag OpenDive into the list": "将 OpenDive 拖到列表中",
   "This turns on “Click and type”. Your Mac may ask for Touch ID.":
     "这会打开“点按和输入”。Mac 可能会要求使用触控 ID。",
   "This turns on “See your screen”. If your Mac offers “Quit & Reopen”, choose it.":
     "这会打开“查看屏幕”。如果 Mac 显示“退出并重新打开”，请选择它。",
   "Not now": "暂时不要",
-  "Add Opensky to the list": "将 Opensky 添加到列表",
+  "Add OpenDive to the list": "将 OpenDive 添加到列表",
   "Paused. You took over.": "已暂停。你接管了操作。",
   Paused: "已暂停",
   "Carry on": "继续",
@@ -1165,7 +1168,7 @@ const simplifiedChinese = {
     "请先执行如 “scroll down” 之类的命令。",
   "Workflow draft discarded.": "已丢弃工作流草稿。",
   "You can keep working.": "你可以继续工作。",
-  "Opensky asks again": "Opensky 会重新询问",
+  "OpenDive asks again": "OpenDive 会重新询问",
   "You switched AI, so it checks with you before anything that matters.":
     "你更换了 AI，因此在执行重要操作前会先询问你。",
   Change: "更改",
@@ -1184,7 +1187,7 @@ const simplifiedChinese = {
   "Try again": "重试",
   "Looking at your screen": "正在查看你的屏幕",
   "Couldn’t find that on your screen.": "在屏幕上找不到它。",
-  "Ask Opensky": "询问 Opensky",
+  "Ask OpenDive": "询问 OpenDive",
   "Stop listening": "停止聆听",
   "Settings…": "设置…",
   "Check for updates": "检查更新",
@@ -1219,7 +1222,7 @@ const simplifiedChinese = {
   "Everything is on": "全部已打开",
   Shortcut: "快捷键",
   "Not set": "未设置",
-  "Show Opensky in": "Opensky 显示在",
+  "Show OpenDive in": "OpenDive 显示在",
   Both: "两者",
   "Open at login": "登录时打开",
   More: "更多",
@@ -1253,7 +1256,7 @@ const simplifiedChinese = {
     "新 AI 可用之前，当前的 AI 会保持连接。",
   "Say it instead of typing": "用说话代替打字",
   "You can still type": "你仍可以打字",
-  "Start listening when Opensky opens": "打开 Opensky 时开始聆听",
+  "Start listening when OpenDive opens": "打开 OpenDive 时开始聆听",
   "{service} hears you directly while you talk.":
     "说话时，{service} 会直接听到你的声音。",
   "Turn speech into text on {computer}": "在{computer}上把语音转成文字",
@@ -1276,7 +1279,7 @@ const simplifiedChinese = {
   Never: "从不",
   "Never asks": "从不询问",
   "Clicks and typing": "点按和输入操作",
-  "Opensky acts without checking with you.": "Opensky 会直接操作，不再询问。",
+  "OpenDive acts without checking with you.": "OpenDive 会直接操作，不再询问。",
   "A wrong click could send, buy or delete something. Stop still works at any time.":
     "误点可能会发送、购买或删除内容。你仍可随时停止。",
   "You can always say or press Stop.": "你随时可以说“停止”或按停止。",
@@ -1284,13 +1287,13 @@ const simplifiedChinese = {
   "Test everything": "全部测试",
   "Testing…": "正在测试…",
   "Tested just now. Everything works.": "刚刚测试过。一切正常。",
-  "Your desktop doesn’t let apps set this. Add a shortcut in its keyboard settings that opens Opensky.":
-    "你的桌面不允许应用设置快捷键。请在键盘设置中添加打开 Opensky 的快捷键。",
-  "Opens and hides Opensky from any app.": "在任何应用中打开或隐藏 Opensky。",
+  "Your desktop doesn’t let apps set this. Add a shortcut in its keyboard settings that opens OpenDive.":
+    "你的桌面不允许应用设置快捷键。请在键盘设置中添加打开 OpenDive 的快捷键。",
+  "Opens and hides OpenDive from any app.": "在任何应用中打开或隐藏 OpenDive。",
   "What you can say": "你可以说什么",
   "Quick commands that skip your AI": "无需 AI 的快捷指令",
   Instructions: "指令",
-  "How Opensky should work with you": "Opensky 应如何配合你",
+  "How OpenDive should work with you": "OpenDive 应如何配合你",
   "Pause when I move the mouse": "移动鼠标时暂停",
   Easily: "灵敏",
   Less: "迟缓",
@@ -1308,7 +1311,7 @@ const simplifiedChinese = {
     "会随你的请求发送给 {service}。请勿填写密码。",
   Save: "保存",
   "Check every day": "每天检查",
-  "Opensky checks for updates": "Opensky 会检查更新",
+  "OpenDive checks for updates": "OpenDive 会检查更新",
   "Once a day, it asks GitHub if there’s a new version. GitHub sees your internet address, but nothing you say or do.":
     "每天向 GitHub 询问一次是否有新版本。GitHub 能看到你的网络地址，但看不到你说了什么或做了什么。",
   "Keep on": "保持开启",
@@ -1329,9 +1332,9 @@ const simplifiedChinese = {
   Back: "返回",
   "Step {now} of {total}": "第 {now} 步，共 {total} 步",
   "Your computer, by voice": "用声音操作电脑",
-  "Say what you want, or type it. Opensky sees your screen and does the clicking.":
-    "说出或输入你的需求。Opensky 会查看屏幕并替你点按。",
-  "Set up Opensky": "设置 Opensky",
+  "Say what you want, or type it. OpenDive sees your screen and does the clicking.":
+    "说出或输入你的需求。OpenDive 会查看屏幕并替你点按。",
+  "Set up OpenDive": "设置 OpenDive",
   "Voice needs one more step": "语音还需要一步",
   "The built-in voice isn’t in the Linux app yet. You can add it with a short guide, or type for now.":
     "Linux 应用尚未内置语音。你可以按简短指南添加，或者先用打字。",
@@ -1339,11 +1342,11 @@ const simplifiedChinese = {
   "Type for now": "先用打字",
   "The microphone is off": "麦克风已关闭",
   "Microphone is off": "麦克风已关闭",
-  "Wrong button? Easy to fix. macOS only asks once, so the switch is now in System Settings. Opensky takes you straight to it.":
-    "按错了？很容易解决。macOS 只询问一次，开关现在在“系统设置”中。Opensky 会直接带你过去。",
-  "Windows keeps the switch in Settings. Opensky takes you straight to it.":
-    "Windows 的开关在“设置”中。Opensky 会直接带你过去。",
-  "Let Opensky hear you": "让 Opensky 听到你",
+  "Wrong button? Easy to fix. macOS only asks once, so the switch is now in System Settings. OpenDive takes you straight to it.":
+    "按错了？很容易解决。macOS 只询问一次，开关现在在“系统设置”中。OpenDive 会直接带你过去。",
+  "Windows keeps the switch in Settings. OpenDive takes you straight to it.":
+    "Windows 的开关在“设置”中。OpenDive 会直接带你过去。",
+  "Let OpenDive hear you": "让 OpenDive 听到你",
   "Press the button, then choose Allow when your Mac asks. Your speech turns into text right on this Mac.":
     "按下按钮，当 Mac 询问时选择“允许”。你的语音会直接在这台 Mac 上转成文字。",
   "Press the button and start talking. Your speech turns into text right on this computer.":
@@ -1379,13 +1382,13 @@ const simplifiedChinese = {
   "Drag across the screen?": "在屏幕上拖动？",
   "Hold {target}?": "按住 {target}？",
   "Release {target}?": "松开 {target}？",
-  "Opensky will press {keys} in {app}.": "Opensky 将在 {app} 中按下 {keys}。",
-  "Opensky will press {keys}.": "Opensky 将按下 {keys}。",
-  "Opensky will click “{name}” in {app}.":
-    "Opensky 将在 {app} 中点按“{name}”。",
-  "Opensky will click “{name}”.": "Opensky 将点按“{name}”。",
-  "Opensky can’t read what this button does. Check the picture first.":
-    "Opensky 无法识别这个按钮的作用。请先查看图片。",
+  "OpenDive will press {keys} in {app}.": "OpenDive 将在 {app} 中按下 {keys}。",
+  "OpenDive will press {keys}.": "OpenDive 将按下 {keys}。",
+  "OpenDive will click “{name}” in {app}.":
+    "OpenDive 将在 {app} 中点按“{name}”。",
+  "OpenDive will click “{name}”.": "OpenDive 将点按“{name}”。",
+  "OpenDive can’t read what this button does. Check the picture first.":
+    "OpenDive 无法识别这个按钮的作用。请先查看图片。",
   "Pay for this?": "要付款吗？",
   "Don’t pay": "不付款",
   "Delete this?": "要删除吗？",
@@ -1420,10 +1423,10 @@ const simplifiedChinese = {
   "Starting voice…": "正在启动语音识别…",
   "Trying backup model…": "正在切换备用模型…",
 
-  "Part of Opensky’s voice is missing. Install Opensky again to use it. You can still type.":
-    "Opensky 的语音识别组件不完整。要使用语音，请重新安装 Opensky。仍可输入文字。",
-  "Voice couldn’t start. Try again, or reopen Opensky. You can still type.":
-    "无法启动语音识别。请重试或重新打开 Opensky。仍可输入文字。",
+  "Part of OpenDive’s voice is missing. Install OpenDive again to use it. You can still type.":
+    "OpenDive 的语音识别组件不完整。要使用语音，请重新安装 OpenDive。仍可输入文字。",
+  "Voice couldn’t start. Try again, or reopen OpenDive. You can still type.":
+    "无法启动语音识别。请重试或重新打开 OpenDive。仍可输入文字。",
   "Voice stopped unexpectedly. Try again.": "语音识别意外停止。请重试。",
   "Choose TrustedRouter for this key.": "要使用此密钥，请选择 TrustedRouter。",
   "Choose OpenCode Go for this key.": "要使用此密钥，请选择 OpenCode Go。",
@@ -1444,8 +1447,8 @@ const simplifiedChinese = {
   "Paused · Input monitor stopped. Ask again.":
     "已暂停 · 输入监视器已停止，请重新发出指令。",
 
-  "Focus a window before opening Opensky.":
-    "打开 Opensky 前，请先选中目标窗口。",
+  "Focus a window before opening OpenDive.":
+    "打开 OpenDive 前，请先选中目标窗口。",
 
   "Use one active display on niri or Sway.":
     "在 niri 或 Sway 中，请只启用一台显示器。",
@@ -1479,8 +1482,8 @@ const simplifiedChinese = {
     "已找到 Hyprland 工具。请仅使用一台显示器。",
   "X11 input via xdotool.": "通过 xdotool 在 X11 中输入。",
   "Install grim to capture your display.": "请安装 grim 以截取屏幕画面。",
-  "Drag to move Opensky": "拖动以移动 Opensky",
-  "Ask Opensky…": "问问 Opensky…",
+  "Drag to move OpenDive": "拖动以移动 OpenDive",
+  "Ask OpenDive…": "问问 OpenDive…",
   Command: "指令",
   Settings: "设置",
   Stop: "停止",
@@ -1507,10 +1510,10 @@ const simplifiedChinese = {
   Listening: "正在聆听",
   Working: "正在处理",
 
-  "Quit Opensky": "退出 Opensky",
-  "Opensky · Sharing screen and microphone": "Opensky · 正在共享屏幕和麦克风",
-  "Opensky · Listening": "Opensky · 正在聆听",
-  "Opensky · Working": "Opensky · 正在处理",
+  "Quit OpenDive": "退出 OpenDive",
+  "OpenDive · Sharing screen and microphone": "OpenDive · 正在共享屏幕和麦克风",
+  "OpenDive · Listening": "OpenDive · 正在聆听",
+  "OpenDive · Working": "OpenDive · 正在处理",
   "Listening…": "正在聆听…",
 
   "Whisper didn’t recognize a command. Try again or type it.":
@@ -1576,10 +1579,10 @@ const simplifiedChinese = {
   Later: "稍后",
   OK: "确定",
   "Checking for updates…": "正在检查更新…",
-  "Opensky is up to date": "Opensky 已是最新版本",
+  "OpenDive is up to date": "OpenDive 已是最新版本",
   "You’re running {version}. No newer compatible download is available.":
     "当前版本为 {version}，没有可用的兼容更新。",
-  "Opensky {version} is available": "Opensky {version} 已发布",
+  "OpenDive {version} is available": "OpenDive {version} 已发布",
   "Review the update or install it later from the tray.":
     "查看此次更新，或稍后从系统托盘安装。",
   "Current version {version}. Download the update now? You’ll choose when to restart.":
@@ -1590,7 +1593,7 @@ const simplifiedChinese = {
   "View release": "查看版本",
   "Update downloaded": "更新已下载",
 
-  "Opensky {version} is ready": "Opensky {version} 已准备就绪",
+  "OpenDive {version} is ready": "OpenDive {version} 已准备就绪",
 
   "A session is active": "会话正在进行中",
   "Stop the session before restarting.": "请先停止会话，再重启。",
@@ -1620,8 +1623,8 @@ const simplifiedChinese = {
   "Sign-in cancelled.": "登录已取消。",
   "Microphone access is restricted by this Mac’s policy.":
     "这台 Mac 的策略限制了麦克风访问。",
-  "Turn on Opensky in System Settings → Privacy & Security → Microphone. Then quit and reopen Opensky.":
-    "请在“系统设置 → 隐私与安全性 → 麦克风”中启用 Opensky，然后退出并重新打开 Opensky。",
+  "Turn on OpenDive in System Settings → Privacy & Security → Microphone. Then quit and reopen OpenDive.":
+    "请在“系统设置 → 隐私与安全性 → 麦克风”中启用 OpenDive，然后退出并重新打开 OpenDive。",
 
   "Choose a connection in Settings and save before sharing your screen.":
     "请先在设置中选择连接方式并保存，再共享屏幕。",
@@ -1638,14 +1641,14 @@ const simplifiedChinese = {
 };
 
 const traditionalChinese = {
-  "Opensky did the first part, but can’t tell if it’s finished. Check the screen, then ask for the next step.":
-    "Opensky 已完成第一部分，但無法確定是否已全部完成。請查看螢幕，然後提出下一步。",
+  "OpenDive did the first part, but can’t tell if it’s finished. Check the screen, then ask for the next step.":
+    "OpenDive 已完成第一部分，但無法確定是否已全部完成。請查看螢幕，然後提出下一步。",
   "Your voice and screen go to {service} until you stop. This can cost money.":
     "在你停止之前，聲音和螢幕會持續傳送給 {service}。可能會產生費用。",
   "Encrypted on {computer}. Only ever sent to Google. On its free plan, Google may use what you send to improve its products.":
     "在{computer}上加密儲存。只會傳送給 Google。使用免費版時，Google 可能會用你傳送的內容改進其產品。",
-  "Stop what Opensky is doing, then check for updates again to restart.":
-    "請先停止 Opensky 的操作，然後再次檢查更新以重新啟動。",
+  "Stop what OpenDive is doing, then check for updates again to restart.":
+    "請先停止 OpenDive 的操作，然後再次檢查更新以重新啟動。",
   "ChatGPT isn’t connected yet": "ChatGPT 尚未連接",
   "Nothing has changed. You can try again or choose another way.":
     "沒有任何變更。你可以重試或選擇其他方式。",
@@ -1657,13 +1660,13 @@ const traditionalChinese = {
   "Pick the best model on your plan": "選擇你方案中最合適的模型",
   "Needs to see the screen and answer quickly": "需要能看螢幕並快速回答",
   "Connecting ChatGPT": "正在連接 ChatGPT",
-  "Opensky handles each of these for you.": "Opensky 會替你完成每一步。",
+  "OpenDive handles each of these for you.": "OpenDive 會替你完成每一步。",
   "{done} of {total} MB": "{done} / {total} MB",
   "{done} of {total} GB": "{done} / {total} GB",
   Added: "已加入",
   "ChatGPT is connected": "ChatGPT 已連接",
-  "Opensky picked {model}. You can change it in Settings.":
-    "Opensky 選擇了 {model}。你可以在設定中更改。",
+  "OpenDive picked {model}. You can change it in Settings.":
+    "OpenDive 選擇了 {model}。你可以在設定中更改。",
   "Enough memory": "記憶體充足",
   "Enough storage": "儲存空間充足",
   "Good at questions and simple steps. ChatGPT does better at longer tasks.":
@@ -1682,26 +1685,26 @@ const traditionalChinese = {
     "下載已停止。已下載的部分會保留。請檢查網路連線，然後繼續。",
   "Check again": "重新檢查",
   Resume: "繼續下載",
-  "This needs the Opensky app for macOS or Windows. Connect Ollama or another server instead.":
-    "這需要 macOS 或 Windows 版 Opensky 應用程式。你可以改為連接 Ollama 或其他伺服器。",
+  "This needs the OpenDive app for macOS or Windows. Connect Ollama or another server instead.":
+    "這需要 macOS 或 Windows 版 OpenDive 應用程式。你可以改為連接 Ollama 或其他伺服器。",
   "This model needs more memory than {computer} has. ChatGPT or an API key works well here.":
     "這個模型需要的記憶體超過了{computer}。使用 ChatGPT 或 API 金鑰效果會很好。",
   "Paste a key": "貼上金鑰",
   "Checking…": "正在檢查…",
   "Not accepted": "未被接受",
-  "Encrypted on {computer}. Only ever sent to {service}, never to Opensky.":
-    "在{computer}上加密儲存。只會傳送給 {service}，絕不會傳送給 Opensky。",
+  "Encrypted on {computer}. Only ever sent to {service}, never to OpenDive.":
+    "在{computer}上加密儲存。只會傳送給 {service}，絕不會傳送給 OpenDive。",
   "Encrypted on {computer}. Only ever sent to the service it belongs to.":
     "在{computer}上加密儲存。只會傳送給它所屬的服務。",
   "A few services use keys like this. Which one is yours from?":
     "有幾個服務使用這種金鑰。你的來自哪一個？",
-  "Opensky doesn’t recognize this key. It works with keys from":
-    "Opensky 無法辨識這個金鑰。它支援以下服務的金鑰",
+  "OpenDive doesn’t recognize this key. It works with keys from":
+    "OpenDive 無法辨識這個金鑰。它支援以下服務的金鑰",
   "Works with keys from these. Choose one to get a key.":
     "支援以下服務的金鑰。選擇一個即可取得金鑰。",
   "Paste your API key": "貼上你的 API 金鑰",
-  "Opensky works out who it’s from and suggests a model. You’ll find more in Settings.":
-    "Opensky 會辨識它的來源並建議模型。設定中還有更多選擇。",
+  "OpenDive works out who it’s from and suggests a model. You’ll find more in Settings.":
+    "OpenDive 會辨識它的來源並建議模型。設定中還有更多選擇。",
   "Server address": "伺服器位址",
   "Key, only if your server needs one": "金鑰（僅當伺服器需要時）",
   Connect: "連接",
@@ -1723,10 +1726,10 @@ const traditionalChinese = {
     "那裡沒有回應。請檢查伺服器是否已開啟、是否允許其他電腦連線，以及是否在同一網路中。",
   "Anything that speaks the OpenAI API works, like Ollama, LM Studio or vLLM.":
     "任何支援 OpenAI API 的伺服器都可以，例如 Ollama、LM Studio 或 vLLM。",
-  "Off. Opensky can explain and point, but can’t click.":
-    "已關閉。Opensky 可以說明和指示，但無法點按。",
-  "Off. Opensky can’t find things on your screen.":
-    "已關閉。Opensky 無法在螢幕上尋找內容。",
+  "Off. OpenDive can explain and point, but can’t click.":
+    "已關閉。OpenDive 可以說明和指示，但無法點按。",
+  "Off. OpenDive can’t find things on your screen.":
+    "已關閉。OpenDive 無法在螢幕上尋找內容。",
   "Continue for now": "暫時繼續",
   "Open System Settings": "開啟系統設定",
   "Choose a screen": "選擇螢幕",
@@ -1743,13 +1746,13 @@ const traditionalChinese = {
   "No AI yet.": "尚未選擇 AI。",
   "Screen access": "螢幕權限",
   "Screen access is off.": "螢幕權限已關閉。",
-  "Opensky is ready": "Opensky 已準備就緒",
+  "OpenDive is ready": "OpenDive 已準備就緒",
   "Press {keys} whenever you need it. It’s also in your menu bar and Dock.":
     "需要時按 {keys}。它也在選單列和 Dock 中。",
   "Press {keys} whenever you need it. It’s also in your tray and taskbar.":
     "需要時按 {keys}。它也在系統匣和工作列中。",
   "Open it from the tray whenever you need it.": "需要時從系統匣開啟。",
-  "Start using Opensky": "開始使用 Opensky",
+  "Start using OpenDive": "開始使用 OpenDive",
   "Voice couldn’t start. You can skip this and type, then try again later.":
     "無法啟動語音。你可以略過並打字，稍後再試。",
   "Heard {words}. Now try {phrase}.": "聽到了{words}。現在試試{phrase}。",
@@ -1759,23 +1762,23 @@ const traditionalChinese = {
   "There it is": "就是它",
   "Same keys to hide it. You can pick a different shortcut in Settings.":
     "按相同的鍵即可隱藏。你可以在設定中更換快速鍵。",
-  "No answer, so Opensky stopped": "沒有回應，Opensky 已停止",
+  "No answer, so OpenDive stopped": "沒有回應，OpenDive 已停止",
   Stopped: "已停止",
-  "Opensky waits 24 seconds, then cancels to be safe.":
-    "Opensky 會等待 24 秒，然後為安全起見取消。",
+  "OpenDive waits 24 seconds, then cancels to be safe.":
+    "OpenDive 會等待 24 秒，然後為安全起見取消。",
   "Everything is still as it was, in case you cancelled by accident.":
     "一切保持原樣，如果你是誤取消，可以重試。",
   Discard: "放棄",
   "Ask me again": "再問我一次",
   "Did that work?": "成功了嗎？",
-  "Opensky clicked, but nothing on screen changed. It stopped so it doesn’t click twice.":
-    "Opensky 已點按，但螢幕沒有變化。為避免重複點按，它已停止。",
-  "Opensky scrolled, but the page didn’t appear to move. Check the screen before trying again.":
-    "Opensky 已捲動，但頁面似乎沒有移動。重試前請先查看螢幕。",
-  "Opensky typed, but the field didn’t appear to change. Check the screen before trying again.":
-    "Opensky 已輸入，但輸入框似乎沒有變化。重試前請先查看螢幕。",
+  "OpenDive clicked, but nothing on screen changed. It stopped so it doesn’t click twice.":
+    "OpenDive 已點按，但螢幕沒有變化。為避免重複點按，它已停止。",
+  "OpenDive scrolled, but the page didn’t appear to move. Check the screen before trying again.":
+    "OpenDive 已捲動，但頁面似乎沒有移動。重試前請先查看螢幕。",
+  "OpenDive typed, but the field didn’t appear to change. Check the screen before trying again.":
+    "OpenDive 已輸入，但輸入框似乎沒有變化。重試前請先查看螢幕。",
   "Look again": "再看一次",
-  "Getting Opensky {version}": "正在下載 Opensky {version}",
+  "Getting OpenDive {version}": "正在下載 OpenDive {version}",
   "It restarts in a few seconds and keeps your settings.":
     "幾秒內會重新啟動，並保留你的設定。",
   Restart: "重新啟動",
@@ -1793,15 +1796,15 @@ const traditionalChinese = {
   "Connecting to ChatGPT": "正在連接到 ChatGPT",
   "There isn’t enough free space for the ChatGPT connector.":
     "可用空間不足，無法安裝 ChatGPT 連接器。",
-  "The ChatGPT connector didn’t arrive intact, so Opensky threw it away. Try again.":
-    "ChatGPT 連接器下載不完整，Opensky 已將其刪除。請重試。",
+  "The ChatGPT connector didn’t arrive intact, so OpenDive threw it away. Try again.":
+    "ChatGPT 連接器下載不完整，OpenDive 已將其刪除。請重試。",
   "The ChatGPT connector couldn’t be downloaded. Check your internet connection.":
     "無法下載 ChatGPT 連接器。請檢查網路連線。",
   "Turn on Voice first.": "請先開啟語音。",
   "That setting couldn’t be changed.": "無法更改此設定。",
-  "Opensky couldn’t see the screen.": "Opensky 無法看到螢幕。",
-  "Opensky can’t turn this language into text on this computer yet. Type instead, or choose another language.":
-    "Opensky 目前無法在這台電腦上將此語言轉成文字。請改用打字，或選擇其他語言。",
+  "OpenDive couldn’t see the screen.": "OpenDive 無法看到螢幕。",
+  "OpenDive can’t turn this language into text on this computer yet. Type instead, or choose another language.":
+    "OpenDive 目前無法在這台電腦上將此語言轉成文字。請改用打字，或選擇其他語言。",
   "Your plan has no model that can see the screen yet.":
     "你的方案中還沒有能查看螢幕的模型。",
   "None of its models can see pictures. Load one that can, or type its name.":
@@ -1844,15 +1847,15 @@ const traditionalChinese = {
   "Your server": "你的伺服器",
   "On-device AI": "裝置端 AI",
   "Use another AI": "使用其他 AI",
-  "Opensky can’t hear you": "Opensky 聽不到你",
-  "Check that the microphone is on and that Opensky may use it. You can still type.":
-    "請檢查麥克風是否已開啟，以及 Opensky 是否可以使用它。你仍可以打字。",
-  "Opensky isn’t allowed to click": "Opensky 沒有點按權限",
-  "Turn on “Click and type” and Opensky will finish this for you.":
-    "開啟「點按與輸入」，Opensky 就會替你完成。",
+  "OpenDive can’t hear you": "OpenDive 聽不到你",
+  "Check that the microphone is on and that OpenDive may use it. You can still type.":
+    "請檢查麥克風是否已開啟，以及 OpenDive 是否可以使用它。你仍可以打字。",
+  "OpenDive isn’t allowed to click": "OpenDive 沒有點按權限",
+  "Turn on “Click and type” and OpenDive will finish this for you.":
+    "開啟「點按與輸入」，OpenDive 就會替你完成。",
   "Windows protects this window": "Windows 保護了此視窗",
-  "It’s running as administrator, so Opensky can’t click here. You can do this step, then carry on.":
-    "它以系統管理員身分執行，因此 Opensky 無法在此點按。你可以自己完成這一步，然後繼續。",
+  "It’s running as administrator, so OpenDive can’t click here. You can do this step, then carry on.":
+    "它以系統管理員身分執行，因此 OpenDive 無法在此點按。你可以自己完成這一步，然後繼續。",
   "ChatGPT needs you to sign in": "ChatGPT 需要你登入",
   "Sign in to carry on. Your settings are still here.":
     "登入後即可繼續。你的設定仍在。",
@@ -1866,11 +1869,11 @@ const traditionalChinese = {
     "它可能已被刪除或替換。請貼上新金鑰以繼續。",
   "Paste a new key": "貼上新金鑰",
   "Can’t reach {service}": "無法連接 {service}",
-  "The AI sent something Opensky can’t use. Try again, or use another AI.":
-    "Opensky 無法使用 AI 傳來的內容。請再試一次，或使用其他 AI。",
-  "Opensky can’t do one of these steps. Say it another way, or use another AI.":
-    "Opensky 無法完成其中一個步驟。請換個說法，或使用其他 AI。",
-  "Opensky couldn’t see the screen.": "Opensky 無法看到螢幕。",
+  "The AI sent something OpenDive can’t use. Try again, or use another AI.":
+    "OpenDive 無法使用 AI 傳來的內容。請再試一次，或使用其他 AI。",
+  "OpenDive can’t do one of these steps. Say it another way, or use another AI.":
+    "OpenDive 無法完成其中一個步驟。請換個說法，或使用其他 AI。",
+  "OpenDive couldn’t see the screen.": "OpenDive 無法看到螢幕。",
   "Check your internet connection. Quick commands like “Scroll down” still work.":
     "請檢查網路連線。「向下捲動」等快速指令仍然可用。",
   "Your server isn’t answering": "你的伺服器沒有回應",
@@ -1914,14 +1917,14 @@ const traditionalChinese = {
   "Tells you in plain words, and what to do next.":
     "用簡單的話解釋，並告訴你下一步。",
   "You’re in control": "一切由你掌控",
-  "Say or press Stop at any time to end what Opensky is doing.":
-    "隨時說「停止」或按停止，即可結束 Opensky 的操作。",
+  "Say or press Stop at any time to end what OpenDive is doing.":
+    "隨時說「停止」或按停止，即可結束 OpenDive 的操作。",
   "Some access is still off": "部分權限仍未開啟",
   "You can turn it on now, or carry on and do it later.":
     "你可以現在開啟，也可以繼續，稍後再設定。",
-  "Let Opensky help on screen": "讓 Opensky 在螢幕上協助你",
-  "macOS asks you to allow two things. Drag Opensky into each list and you’re done.":
-    "macOS 需要你允許兩項權限。將 Opensky 拖入每個列表即可。",
+  "Let OpenDive help on screen": "讓 OpenDive 在螢幕上協助你",
+  "macOS asks you to allow two things. Drag OpenDive into each list and you’re done.":
+    "macOS 需要你允許兩項權限。將 OpenDive 拖入每個列表即可。",
   "Your desktop asks once. Pick a screen, turn on remote interaction, then press Share.":
     "桌面只會詢問一次。選擇螢幕，開啟遠端互動，然後按「分享」。",
   "This one happens on your real computer, and it’s easy to undo.":
@@ -1929,13 +1932,13 @@ const traditionalChinese = {
   "Ask to switch it back whenever you like.": "隨時可以讓它切換回來。",
   "How do I make text bigger?": "怎麼把文字放大？",
   "Ask how, and it shows you where to click.": "問它怎麼做，它會告訴你按哪裡。",
-  "Click it yourself, or ask Opensky to do it.":
-    "你可以自己點按，或讓 Opensky 來做。",
+  "Click it yourself, or ask OpenDive to do it.":
+    "你可以自己點按，或讓 OpenDive 來做。",
   "Before it moves, sends or buys anything, it checks with you.":
     "在移動、傳送或購買任何內容之前，它會先詢問你。",
   "That’s all it takes": "就這麼簡單",
-  "Opensky always asks before a step like that.":
-    "執行這類步驟前，Opensky 總會先詢問。",
+  "OpenDive always asks before a step like that.":
+    "執行這類步驟前，OpenDive 總會先詢問。",
   "Menu bar": "選單列",
   Dock: "Dock",
   Tray: "系統匣",
@@ -1947,23 +1950,23 @@ const traditionalChinese = {
   "Then “Click 6”": "然後說「Click 6」",
   "To the clipboard": "複製到剪貼簿",
   "Seconds of video": "秒影片",
-  "The local model isn’t part of this version of Opensky.":
-    "此版本的 Opensky 不包含本機模型。",
+  "The local model isn’t part of this version of OpenDive.":
+    "此版本的 OpenDive 不包含本機模型。",
   "I couldn’t locate that control.": "找不到該控制項。",
   "Ask a follow-up…": "繼續提問…",
   Send: "傳送",
   "That didn’t work": "沒有成功",
   "Recording, {now} of {total}": "正在錄製，{now} / {total}",
   Answering: "正在回答",
-  "Press + below the list, then choose Opensky. Finder shows where it is.":
-    "按一下列表下方的 +，然後選擇 Opensky。Finder 會顯示它的位置。",
-  "Drag Opensky into the list": "將 Opensky 拖到列表中",
+  "Press + below the list, then choose OpenDive. Finder shows where it is.":
+    "按一下列表下方的 +，然後選擇 OpenDive。Finder 會顯示它的位置。",
+  "Drag OpenDive into the list": "將 OpenDive 拖到列表中",
   "This turns on “Click and type”. Your Mac may ask for Touch ID.":
     "這會開啟「點按與輸入」。Mac 可能會要求使用 Touch ID。",
   "This turns on “See your screen”. If your Mac offers “Quit & Reopen”, choose it.":
     "這會開啟「查看螢幕」。如果 Mac 顯示「結束並重新打開」，請選擇它。",
   "Not now": "暫時不要",
-  "Add Opensky to the list": "將 Opensky 加入列表",
+  "Add OpenDive to the list": "將 OpenDive 加入列表",
   "Paused. You took over.": "已暫停。你接手了操作。",
   Paused: "已暫停",
   "Carry on": "繼續",
@@ -1984,7 +1987,7 @@ const traditionalChinese = {
     "請先執行如 “scroll down” 之類的命令。",
   "Workflow draft discarded.": "已捨棄工作流程草稿。",
   "You can keep working.": "你可以繼續工作。",
-  "Opensky asks again": "Opensky 會重新詢問",
+  "OpenDive asks again": "OpenDive 會重新詢問",
   "You switched AI, so it checks with you before anything that matters.":
     "你更換了 AI，因此在執行重要操作前會先詢問你。",
   Change: "更改",
@@ -2003,7 +2006,7 @@ const traditionalChinese = {
   "Try again": "重試",
   "Looking at your screen": "正在查看你的螢幕",
   "Couldn’t find that on your screen.": "在螢幕上找不到它。",
-  "Ask Opensky": "詢問 Opensky",
+  "Ask OpenDive": "詢問 OpenDive",
   "Stop listening": "停止聆聽",
   "Settings…": "設定…",
   "Check for updates": "檢查更新",
@@ -2038,7 +2041,7 @@ const traditionalChinese = {
   "Everything is on": "全部已開啟",
   Shortcut: "快速鍵",
   "Not set": "未設定",
-  "Show Opensky in": "Opensky 顯示在",
+  "Show OpenDive in": "OpenDive 顯示在",
   Both: "兩者",
   "Open at login": "登入時開啟",
   More: "更多",
@@ -2072,7 +2075,7 @@ const traditionalChinese = {
     "新 AI 可用之前，目前的 AI 會保持連接。",
   "Say it instead of typing": "用說話代替打字",
   "You can still type": "你仍可以打字",
-  "Start listening when Opensky opens": "開啟 Opensky 時開始聆聽",
+  "Start listening when OpenDive opens": "開啟 OpenDive 時開始聆聽",
   "{service} hears you directly while you talk.":
     "說話時，{service} 會直接聽到你的聲音。",
   "Turn speech into text on {computer}": "在{computer}上把語音轉成文字",
@@ -2095,7 +2098,7 @@ const traditionalChinese = {
   Never: "永不",
   "Never asks": "永不詢問",
   "Clicks and typing": "點按和輸入操作",
-  "Opensky acts without checking with you.": "Opensky 會直接操作，不再詢問。",
+  "OpenDive acts without checking with you.": "OpenDive 會直接操作，不再詢問。",
   "A wrong click could send, buy or delete something. Stop still works at any time.":
     "誤按可能會傳送、購買或刪除內容。你仍可隨時停止。",
   "You can always say or press Stop.": "你隨時可以說「停止」或按停止。",
@@ -2103,14 +2106,14 @@ const traditionalChinese = {
   "Test everything": "全部測試",
   "Testing…": "正在測試…",
   "Tested just now. Everything works.": "剛剛測試過。一切正常。",
-  "Your desktop doesn’t let apps set this. Add a shortcut in its keyboard settings that opens Opensky.":
-    "你的桌面不允許應用程式設定快速鍵。請在鍵盤設定中加入開啟 Opensky 的快速鍵。",
-  "Opens and hides Opensky from any app.":
-    "在任何應用程式中開啟或隱藏 Opensky。",
+  "Your desktop doesn’t let apps set this. Add a shortcut in its keyboard settings that opens OpenDive.":
+    "你的桌面不允許應用程式設定快速鍵。請在鍵盤設定中加入開啟 OpenDive 的快速鍵。",
+  "Opens and hides OpenDive from any app.":
+    "在任何應用程式中開啟或隱藏 OpenDive。",
   "What you can say": "你可以說什麼",
   "Quick commands that skip your AI": "不需 AI 的快速指令",
   Instructions: "指示",
-  "How Opensky should work with you": "Opensky 應如何配合你",
+  "How OpenDive should work with you": "OpenDive 應如何配合你",
   "Pause when I move the mouse": "移動滑鼠時暫停",
   Easily: "靈敏",
   Less: "遲緩",
@@ -2128,7 +2131,7 @@ const traditionalChinese = {
     "會隨你的請求傳送給 {service}。請勿填寫密碼。",
   Save: "儲存",
   "Check every day": "每天檢查",
-  "Opensky checks for updates": "Opensky 會檢查更新",
+  "OpenDive checks for updates": "OpenDive 會檢查更新",
   "Once a day, it asks GitHub if there’s a new version. GitHub sees your internet address, but nothing you say or do.":
     "每天向 GitHub 詢問一次是否有新版本。GitHub 能看到你的網路位址，但看不到你說了什麼或做了什麼。",
   "Keep on": "保持開啟",
@@ -2149,9 +2152,9 @@ const traditionalChinese = {
   Back: "返回",
   "Step {now} of {total}": "第 {now} 步，共 {total} 步",
   "Your computer, by voice": "用聲音操作電腦",
-  "Say what you want, or type it. Opensky sees your screen and does the clicking.":
-    "說出或輸入你的需求。Opensky 會查看螢幕並替你點按。",
-  "Set up Opensky": "設定 Opensky",
+  "Say what you want, or type it. OpenDive sees your screen and does the clicking.":
+    "說出或輸入你的需求。OpenDive 會查看螢幕並替你點按。",
+  "Set up OpenDive": "設定 OpenDive",
   "Voice needs one more step": "語音還需要一步",
   "The built-in voice isn’t in the Linux app yet. You can add it with a short guide, or type for now.":
     "Linux 應用程式尚未內建語音。你可以依簡短指南加入，或先用打字。",
@@ -2159,11 +2162,11 @@ const traditionalChinese = {
   "Type for now": "先用打字",
   "The microphone is off": "麥克風已關閉",
   "Microphone is off": "麥克風已關閉",
-  "Wrong button? Easy to fix. macOS only asks once, so the switch is now in System Settings. Opensky takes you straight to it.":
-    "按錯了？很容易解決。macOS 只詢問一次，開關現在在「系統設定」中。Opensky 會直接帶你過去。",
-  "Windows keeps the switch in Settings. Opensky takes you straight to it.":
-    "Windows 的開關在「設定」中。Opensky 會直接帶你過去。",
-  "Let Opensky hear you": "讓 Opensky 聽到你",
+  "Wrong button? Easy to fix. macOS only asks once, so the switch is now in System Settings. OpenDive takes you straight to it.":
+    "按錯了？很容易解決。macOS 只詢問一次，開關現在在「系統設定」中。OpenDive 會直接帶你過去。",
+  "Windows keeps the switch in Settings. OpenDive takes you straight to it.":
+    "Windows 的開關在「設定」中。OpenDive 會直接帶你過去。",
+  "Let OpenDive hear you": "讓 OpenDive 聽到你",
   "Press the button, then choose Allow when your Mac asks. Your speech turns into text right on this Mac.":
     "按下按鈕，當 Mac 詢問時選擇「允許」。你的語音會直接在這台 Mac 上轉成文字。",
   "Press the button and start talking. Your speech turns into text right on this computer.":
@@ -2199,13 +2202,13 @@ const traditionalChinese = {
   "Drag across the screen?": "要在螢幕上拖曳嗎？",
   "Hold {target}?": "要按住 {target} 嗎？",
   "Release {target}?": "要放開 {target} 嗎？",
-  "Opensky will press {keys} in {app}.": "Opensky 會在 {app} 中按下 {keys}。",
-  "Opensky will press {keys}.": "Opensky 會按下 {keys}。",
-  "Opensky will click “{name}” in {app}.":
-    "Opensky 會在 {app} 中按一下「{name}」。",
-  "Opensky will click “{name}”.": "Opensky 會按一下「{name}」。",
-  "Opensky can’t read what this button does. Check the picture first.":
-    "Opensky 無法辨識這個按鈕的作用。請先查看圖片。",
+  "OpenDive will press {keys} in {app}.": "OpenDive 會在 {app} 中按下 {keys}。",
+  "OpenDive will press {keys}.": "OpenDive 會按下 {keys}。",
+  "OpenDive will click “{name}” in {app}.":
+    "OpenDive 會在 {app} 中按一下「{name}」。",
+  "OpenDive will click “{name}”.": "OpenDive 會按一下「{name}」。",
+  "OpenDive can’t read what this button does. Check the picture first.":
+    "OpenDive 無法辨識這個按鈕的作用。請先查看圖片。",
   "Pay for this?": "要付款嗎？",
   "Don’t pay": "不付款",
   "Delete this?": "要刪除嗎？",
@@ -2240,10 +2243,10 @@ const traditionalChinese = {
   "Starting voice…": "正在啟動語音辨識…",
   "Trying backup model…": "正在切換備用模型…",
 
-  "Part of Opensky’s voice is missing. Install Opensky again to use it. You can still type.":
-    "Opensky 的語音辨識元件不完整。若要使用語音，請重新安裝 Opensky。仍可輸入文字。",
-  "Voice couldn’t start. Try again, or reopen Opensky. You can still type.":
-    "無法啟動語音辨識。請再試一次或重新開啟 Opensky。仍可輸入文字。",
+  "Part of OpenDive’s voice is missing. Install OpenDive again to use it. You can still type.":
+    "OpenDive 的語音辨識元件不完整。若要使用語音，請重新安裝 OpenDive。仍可輸入文字。",
+  "Voice couldn’t start. Try again, or reopen OpenDive. You can still type.":
+    "無法啟動語音辨識。請再試一次或重新開啟 OpenDive。仍可輸入文字。",
   "Voice stopped unexpectedly. Try again.": "語音辨識意外停止。請再試一次。",
   "Choose TrustedRouter for this key.": "要使用此金鑰，請選擇 TrustedRouter。",
   "Choose OpenCode Go for this key.": "要使用此金鑰，請選擇 OpenCode Go。",
@@ -2264,8 +2267,8 @@ const traditionalChinese = {
   "Paused · Input monitor stopped. Ask again.":
     "已暫停 · 輸入監視器已停止，請重新發出指令。",
 
-  "Focus a window before opening Opensky.":
-    "開啟 Opensky 前，請先選取目標視窗。",
+  "Focus a window before opening OpenDive.":
+    "開啟 OpenDive 前，請先選取目標視窗。",
 
   "Use one active display on niri or Sway.":
     "在 niri 或 Sway 中，請只啟用一台顯示器。",
@@ -2299,8 +2302,8 @@ const traditionalChinese = {
     "已找到 Hyprland 工具。請只使用一台顯示器。",
   "X11 input via xdotool.": "透過 xdotool 在 X11 中輸入。",
   "Install grim to capture your display.": "請安裝 grim 以擷取螢幕畫面。",
-  "Drag to move Opensky": "拖曳以移動 Opensky",
-  "Ask Opensky…": "問問 Opensky…",
+  "Drag to move OpenDive": "拖曳以移動 OpenDive",
+  "Ask OpenDive…": "問問 OpenDive…",
   Command: "指令",
   Settings: "設定",
   Stop: "停止",
@@ -2327,10 +2330,10 @@ const traditionalChinese = {
   Listening: "正在聆聽",
   Working: "正在處理",
 
-  "Quit Opensky": "結束 Opensky",
-  "Opensky · Sharing screen and microphone": "Opensky · 正在分享螢幕與麥克風",
-  "Opensky · Listening": "Opensky · 正在聆聽",
-  "Opensky · Working": "Opensky · 正在處理",
+  "Quit OpenDive": "結束 OpenDive",
+  "OpenDive · Sharing screen and microphone": "OpenDive · 正在分享螢幕與麥克風",
+  "OpenDive · Listening": "OpenDive · 正在聆聽",
+  "OpenDive · Working": "OpenDive · 正在處理",
   "Listening…": "正在聆聽…",
 
   "Whisper didn’t recognize a command. Try again or type it.":
@@ -2396,10 +2399,10 @@ const traditionalChinese = {
   Later: "稍後",
   OK: "確定",
   "Checking for updates…": "正在檢查更新…",
-  "Opensky is up to date": "Opensky 已是最新版本",
+  "OpenDive is up to date": "OpenDive 已是最新版本",
   "You’re running {version}. No newer compatible download is available.":
     "目前版本為 {version}，沒有可用的相容更新。",
-  "Opensky {version} is available": "Opensky {version} 已推出",
+  "OpenDive {version} is available": "OpenDive {version} 已推出",
   "Review the update or install it later from the tray.":
     "查看這次更新，或稍後從系統匣安裝。",
   "Current version {version}. Download the update now? You’ll choose when to restart.":
@@ -2410,7 +2413,7 @@ const traditionalChinese = {
   "View release": "檢視版本",
   "Update downloaded": "更新已下載",
 
-  "Opensky {version} is ready": "Opensky {version} 已準備就緒",
+  "OpenDive {version} is ready": "OpenDive {version} 已準備就緒",
 
   "A session is active": "工作階段正在進行中",
   "Stop the session before restarting.": "請先停止工作階段，再重新啟動。",
@@ -2440,8 +2443,8 @@ const traditionalChinese = {
   "Sign-in cancelled.": "已取消登入。",
   "Microphone access is restricted by this Mac’s policy.":
     "這部 Mac 的政策限制了麥克風存取權限。",
-  "Turn on Opensky in System Settings → Privacy & Security → Microphone. Then quit and reopen Opensky.":
-    "請在「系統設定 → 隱私權與安全性 → 麥克風」中開啟 Opensky，然後結束並重新開啟 Opensky。",
+  "Turn on OpenDive in System Settings → Privacy & Security → Microphone. Then quit and reopen OpenDive.":
+    "請在「系統設定 → 隱私權與安全性 → 麥克風」中開啟 OpenDive，然後結束並重新開啟 OpenDive。",
 
   "Choose a connection in Settings and save before sharing your screen.":
     "請先在設定中選擇連線方式並儲存，再分享螢幕。",

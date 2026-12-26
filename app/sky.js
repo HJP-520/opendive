@@ -1,5 +1,5 @@
-// The view in setup. One number, the height, decides everything: at 0 it is
-// night at the foot of the mountains, at 1 it is daylight above the clouds.
+// The depth field in OpenDive setup. One number (0 → 1) transitions from
+// the deep abyssal trench with sonar contours to sunlit turquoise surface water.
 const hex = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
 const mix = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
 const css = (c, a = 1) => `rgba(${c.map(Math.round)},${a})`;
@@ -7,53 +7,35 @@ const smooth = (from, to, x) => {
   const t = Math.max(0, Math.min(1, (x - from) / (to - from)));
   return t * t * (3 - 2 * t);
 };
-// Sky at the top, middle and horizon, and the color of the nearest peaks.
-const light = [
-  ["#050a1c", "#0e2554", "#3a72b4", "#040819"],
-  ["#08205a", "#1d5dc0", "#8fcbf6", "#051233"],
-  ["#0f5bd6", "#49a5f8", "#d9f2ff", "#123c86"],
+// Depth gradient stops: top, middle, horizon glow, and bathymetric contour ink.
+const palette = [
+  ["#030a0d", "#08242b", "#13585d", "#061418"],
+  ["#072d36", "#0f6e6e", "#47c4b4", "#08242b"],
+  ["#0c7c72", "#38c6b4", "#d6f5ee", "#104c52"],
 ].map((row) => row.map(hex));
-const rows = [
-  [292, 150, 0.011, 3],
-  [342, 140, 0.0125, 41],
-  [396, 128, 0.0105, 87],
-  [462, 112, 0.0095, 133],
-  [540, 96, 0.008, 211],
-].map(([y, tall, rate, seed]) => ({
-  y,
-  tall,
-  heights: Array.from({ length: 241 }, (_, i) => ridge(i * 3 * rate, seed)),
-}));
-function puff(seed, flat) {
-  const canvas = document.createElement("canvas");
-  canvas.width = 420;
-  canvas.height = 200;
-  const c = canvas.getContext("2d");
-  for (const [color, drop] of [
-    ["130,178,232", 14],
-    ["255,255,255", 0],
-  ])
-    for (let i = 0; i < 64; i++) {
-      const u = hash(seed + i) + hash(seed + i + 99) - 1;
-      const x = 210 + u * 165;
-      const r = (16 + hash(seed + i * 3) * 36) * (1 - Math.abs(u) * 0.5);
-      const y =
-        142 - hash(seed + i * 7) * (flat ? 20 : 74) * (1 - Math.abs(u)) + drop;
-      const g = c.createRadialGradient(x, y - r * 0.25, 0, x, y, r);
-      g.addColorStop(0, `rgba(${color},.5)`);
-      g.addColorStop(1, `rgba(${color},0)`);
-      c.fillStyle = g;
-      c.fillRect(x - r, y - r, 2 * r, 2 * r);
-    }
-  return canvas;
-}
+
+const contours = [
+  [270, 34, 0.014, 0.9, 1.0],
+  [325, 30, 0.011, 2.2, 0.85],
+  [382, 26, 0.013, 3.7, 0.72],
+  [444, 22, 0.009, 5.1, 0.62],
+  [512, 18, 0.012, 0.4, 0.52],
+].map(([y, amp, freq, phase, speed]) => ({ y, amp, freq, phase, speed }));
+
 class Sky {
   constructor(canvas) {
     this.canvas = canvas;
     this.height = this.target = 0;
     this.still = matchMedia("(prefers-reduced-motion: reduce)");
-    this.clouds = [puff(5), puff(23), puff(61), puff(90, true)];
     this.last = 0;
+    this.bubbles = Array.from({ length: 42 }, (_, i) => ({
+      x: hash(i * 11 + 3) * 720,
+      y: hash(i * 19 + 7) * 596,
+      r: 0.9 + hash(i * 23 + 13) * 2.4,
+      speed: 8 + hash(i * 29 + 5) * 18,
+      drift: hash(i * 31 + 17) * Math.PI * 2,
+      alpha: 0.14 + hash(i * 37 + 1) * 0.34,
+    }));
     document.addEventListener("visibilitychange", () => this.run());
   }
   climb(to) {
@@ -67,7 +49,6 @@ class Sky {
     const step = (time) => {
       this.frame = null;
       if (document.hidden) return;
-      // 30 frames a second is enough for mist and stars.
       if (time - this.last > 30) {
         this.last = time;
         const t = this.still.matches
@@ -94,83 +75,105 @@ class Sky {
     const c = canvas.getContext("2d");
     const half = up < 0.5 ? 0 : 1;
     const t = (up - half * 0.5) / 0.5;
-    const [top, middle, horizon, ink] = light[half].map((color, i) =>
-      mix(color, light[half + 1][i], t),
+    const [top, middle, horizon, ink] = palette[half].map((color, i) =>
+      mix(color, palette[half + 1][i], t),
     );
     c.setTransform(ratio, 0, 0, ratio, 0, 0);
-    let g = c.createLinearGradient(0, 0, 0, 470);
+
+    let g = c.createLinearGradient(0, 0, 0, 596);
     g.addColorStop(0, css(top));
     g.addColorStop(0.55, css(middle));
     g.addColorStop(1, css(horizon));
     c.fillStyle = g;
-    c.fillRect(0, 0, 720, 600);
-    const stars = 1 - smooth(0.1, 0.5, up);
-    if (stars > 0)
-      for (let i = 0; i < 120; i++) {
-        const y = hash(i + 9) * 340;
-        const twinkle = 0.75 + 0.25 * Math.sin(time / 900 + i);
-        const size = hash(i + 200) > 0.93 ? 1.9 : 1.05;
-        c.fillStyle = `rgba(225,240,255,${stars * (0.2 + 0.7 * hash(i + 50)) * (1 - y / 400) * twinkle})`;
-        c.fillRect(hash(i) * 720, y + up * 90, size, size);
-      }
-    const glow = 330 - up * 60;
-    g = c.createRadialGradient(540, glow, 0, 540, glow, 380);
-    g.addColorStop(0, css(mix(horizon, [255, 255, 255], 0.5), 0.5));
-    g.addColorStop(1, css(horizon, 0));
-    c.fillStyle = g;
-    c.fillRect(0, 0, 720, 600);
-    const fall = smooth(0.68, 1, up);
-    for (const [depth, row] of rows.entries()) {
-      const y = row.y + up * 26 * depth + fall * (120 + depth * 95);
-      const color = mix(
-        mix(horizon, middle, 0.35),
-        ink,
-        [0.2, 0.42, 0.63, 0.83, 0.97][depth],
-      );
+    c.fillRect(0, 0, 720, 596);
+
+    // Subtle sonar range arcs centered near the top-right telemetry anchor.
+    const arcX = 560;
+    const arcY = 230 - up * 50;
+    const pulse = (time / 1000) % 4;
+    c.save();
+    for (let ring = 0; ring < 4; ring++) {
+      const r = 90 + ring * 108 + pulse * 18;
+      const alpha = Math.max(0, 0.14 - ring * 0.025) * (1 - up * 0.35);
       c.beginPath();
-      c.moveTo(0, 600);
-      for (let i = 0; i <= 240; i++)
-        c.lineTo(i * 3, y - (row.heights[i] - 0.42) * row.tall * 1.5);
-      c.lineTo(720, 600);
-      c.closePath();
-      g = c.createLinearGradient(0, y - 80, 0, y + 130);
-      g.addColorStop(0, css(color));
-      g.addColorStop(
-        1,
-        css(mix(color, horizon, depth < 4 ? 0.42 - depth * 0.08 : 0)),
-      );
-      c.fillStyle = g;
-      c.fill();
-      c.strokeStyle = css(
-        mix(color, [255, 255, 255], 0.5),
-        0.34 - depth * 0.06,
-      );
+      c.arc(arcX, arcY, r, 0, Math.PI * 2);
+      c.strokeStyle = css(mix(horizon, [62, 240, 199], 0.55), alpha);
       c.lineWidth = 1;
       c.stroke();
-      if (depth < 4 && up < 0.9) {
-        const drift = ((time / 1000) * (0.4 + depth * 0.35)) % 360;
-        c.globalAlpha = 0.13 * (1 - fall);
-        c.drawImage(this.clouds[3], drift - 240, y - 70, 560, 150);
-        c.drawImage(this.clouds[3], drift + 150, y - 60, 560, 150);
-        c.globalAlpha = 1;
-      }
     }
-    const cover = smooth(0.66, 0.98, up);
-    if (cover <= 0) return;
-    c.globalAlpha = cover;
-    for (let r = 0; r < 5; r++)
-      for (let i = 0; i < 6; i++) {
-        const scale = (0.9 + r * 0.32) * 0.8;
-        const x =
-          ((i * 190 + r * 83 + (time / 1000) * (2 + r * 2.2)) % 1140) - 330;
-        const y = 292 + r * 62 + (1 - cover) * 260;
-        c.drawImage(this.clouds[(i + r) % 3], x, y, 420 * scale, 200 * scale);
-      }
-    c.globalAlpha = 1;
-    g = c.createLinearGradient(0, 400, 0, 560);
-    g.addColorStop(0, "rgba(236,247,255,0)");
-    g.addColorStop(1, `rgba(236,247,255,${0.96 * cover})`);
+    c.restore();
+
+    // Soft caustic/lightwell glow from the surface above.
+    const glowY = 120 - up * 60;
+    g = c.createRadialGradient(480, glowY, 0, 480, glowY, 440);
+    g.addColorStop(
+      0,
+      css(mix(horizon, [214, 245, 238], 0.55), 0.32 + up * 0.16),
+    );
+    g.addColorStop(1, css(horizon, 0));
     c.fillStyle = g;
-    c.fillRect(0, 400, 720, 200);
+    c.fillRect(0, 0, 720, 596);
+
+    // Faint bathymetric grid lines for instrument depth feel.
+    c.save();
+    c.strokeStyle = css([62, 240, 199], 0.045 * (1 - up * 0.4));
+    c.lineWidth = 1;
+    for (let y = 72; y < 560; y += 72) {
+      c.beginPath();
+      c.moveTo(0, y);
+      c.lineTo(720, y);
+      c.stroke();
+    }
+    c.restore();
+
+    // Smooth sonar contour layers (replaces jagged mountain ridges).
+    const sec = time / 1000;
+    const fall = smooth(0.7, 1, up);
+    for (const [depth, layer] of contours.entries()) {
+      const baseY = layer.y + up * 24 * depth + fall * (110 + depth * 68);
+      const fillCol = mix(
+        mix(middle, horizon, 0.22),
+        ink,
+        [0.24, 0.44, 0.62, 0.8, 0.94][depth],
+      );
+      c.beginPath();
+      c.moveTo(0, 596);
+      for (let x = 0; x <= 720; x += 6) {
+        const wave =
+          Math.sin(x * layer.freq + layer.phase + sec * 0.22 * layer.speed) *
+            layer.amp +
+          Math.cos(x * layer.freq * 0.45 - sec * 0.14 * layer.speed) *
+            (layer.amp * 0.45);
+        c.lineTo(x, baseY + wave);
+      }
+      c.lineTo(720, 596);
+      c.closePath();
+      c.fillStyle = css(fillCol, 0.72 + depth * 0.05);
+      c.fill();
+      c.strokeStyle = css(
+        mix(fillCol, [62, 240, 199], 0.45),
+        0.24 - depth * 0.03,
+      );
+      c.lineWidth = 1.1;
+      c.stroke();
+    }
+
+    // Drifting bioluminescent depth particles / micro-bubbles.
+    for (const b of this.bubbles) {
+      const y = (((b.y - sec * b.speed) % 596) + 596) % 596;
+      const x = b.x + Math.sin(sec * 0.7 + b.drift) * 9;
+      c.beginPath();
+      c.arc(x, y, b.r, 0, Math.PI * 2);
+      c.fillStyle = css([178, 247, 232], b.alpha * (1 - up * 0.3));
+      c.fill();
+    }
+
+    const cover = smooth(0.68, 0.98, up);
+    if (cover <= 0) return;
+    g = c.createLinearGradient(0, 380, 0, 596);
+    g.addColorStop(0, "rgba(228,247,242,0)");
+    g.addColorStop(1, `rgba(228,247,242,${0.94 * cover})`);
+    c.fillStyle = g;
+    c.fillRect(0, 380, 720, 216);
   }
 }

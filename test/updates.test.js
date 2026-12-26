@@ -136,7 +136,7 @@ test("Chinese update prompts preserve version numbers and the choice to defer", 
     });
     await client.check();
     assert.equal(prompt.action, download);
-    assert.match(prompt.title, /Opensky 0\.10\.1/);
+    assert.match(prompt.title, /OpenDive 0\.10\.1/);
     assert.match(prompt.text, /0\.6\.2/);
     assert.deepEqual(events, []);
   }
@@ -299,7 +299,7 @@ test("download progress ignores non-finite percentages and clamps valid ones", a
   });
   await client.check();
   // Once when the download starts, then for every valid number.
-  const text = "Getting Opensky 0.10.1";
+  const text = "Getting OpenDive 0.10.1";
   assert.deepEqual(progress, [
     [text, 0],
     [text, 0],

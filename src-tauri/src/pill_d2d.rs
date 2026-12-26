@@ -78,7 +78,7 @@ impl PillHandle {
                 let height = (42.0 * scale).round() as i32;
 
                 let hinstance: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
-                let class_name: Vec<u16> = "OpenskyNativePill\0".encode_utf16().collect();
+                let class_name: Vec<u16> = "OpenDiveNativePill\0".encode_utf16().collect();
                 let wc = WNDCLASSW {
                     lpfnWndProc: Some(wnd_proc),
                     hInstance: hinstance,
@@ -145,7 +145,7 @@ impl PillHandle {
                 let dwrite = DWriteCreateFactory::<IDWriteFactory>(DWRITE_FACTORY_TYPE_SHARED).ok();
 
                 let state = Arc::new(Mutex::new(PillState {
-                    label: "Ask Opensky…".to_string(),
+                    label: "Ask OpenDive…".to_string(),
                     kind: 0,
                     dragging: false,
                     moved: false,
@@ -291,7 +291,7 @@ unsafe fn render_pill(hwnd: HWND, state_arc: &Arc<Mutex<PillState>>) {
                 a: 0.0,
             }));
 
-            let radius = 12.0 * scale;
+            let radius = 10.0 * scale;
             let pill_rect = D2D_RECT_F {
                 left: 0.5,
                 top: 0.5,
@@ -308,18 +308,18 @@ unsafe fn render_pill(hwnd: HWND, state_arc: &Arc<Mutex<PillState>>) {
                 D2D1_GRADIENT_STOP {
                     position: 0.0,
                     color: D2D1_COLOR_F {
-                        r: 34.0 / 255.0,
-                        g: 54.0 / 255.0,
-                        b: 95.0 / 255.0,
-                        a: 0.96,
+                        r: 18.0 / 255.0,
+                        g: 36.0 / 255.0,
+                        b: 42.0 / 255.0,
+                        a: 0.97,
                     },
                 },
                 D2D1_GRADIENT_STOP {
                     position: 1.0,
                     color: D2D1_COLOR_F {
-                        r: 16.0 / 255.0,
-                        g: 28.0 / 255.0,
-                        b: 58.0 / 255.0,
+                        r: 8.0 / 255.0,
+                        g: 19.0 / 255.0,
+                        b: 23.0 / 255.0,
                         a: 0.98,
                     },
                 },
@@ -337,27 +337,50 @@ unsafe fn render_pill(hwnd: HWND, state_arc: &Arc<Mutex<PillState>>) {
                 }
             }
 
+            // Left 3px sonar teal telemetry accent rail.
+            if let Ok(rail_brush) = rt.CreateSolidColorBrush(
+                &D2D1_COLOR_F {
+                    r: 25.0 / 255.0,
+                    g: 179.0 / 255.0,
+                    b: 158.0 / 255.0,
+                    a: 0.95,
+                },
+                None,
+            ) {
+                let rail_rect = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: 1.5,
+                        top: 8.0 * scale,
+                        right: 4.5 * scale,
+                        bottom: h as f32 - 8.0 * scale,
+                    },
+                    radiusX: 1.5 * scale,
+                    radiusY: 1.5 * scale,
+                };
+                rt.FillRoundedRectangle(&rail_rect, &rail_brush);
+            }
+
             if let Ok(border_brush) = rt.CreateSolidColorBrush(
                 &D2D1_COLOR_F {
-                    r: 1.0,
-                    g: 1.0,
-                    b: 1.0,
-                    a: 0.16,
+                    r: 158.0 / 255.0,
+                    g: 242.0 / 255.0,
+                    b: 222.0 / 255.0,
+                    a: 0.22,
                 },
                 None,
             ) {
                 rt.DrawRoundedRectangle(&rounded, &border_brush, 1.0, None);
             }
 
-            // Left sky-blue emblem circle.
-            let icon_cx = 21.0 * scale;
+            // Left sonar-teal diving emblem circle with downward chevron.
+            let icon_cx = 22.0 * scale;
             let icon_cy = (h as f32) / 2.0;
             let icon_r = 11.0 * scale;
             if let Ok(icon_brush) = rt.CreateSolidColorBrush(
                 &D2D1_COLOR_F {
-                    r: 38.0 / 255.0,
-                    g: 139.0 / 255.0,
-                    b: 255.0 / 255.0,
+                    r: 25.0 / 255.0,
+                    g: 179.0 / 255.0,
+                    b: 158.0 / 255.0,
                     a: 1.0,
                 },
                 None,
@@ -371,42 +394,52 @@ unsafe fn render_pill(hwnd: HWND, state_arc: &Arc<Mutex<PillState>>) {
                     &icon_brush,
                 );
             }
-            if let Ok(white_brush) = rt.CreateSolidColorBrush(
+            if let Ok(glyph_brush) = rt.CreateSolidColorBrush(
                 &D2D1_COLOR_F {
-                    r: 1.0,
-                    g: 1.0,
-                    b: 1.0,
-                    a: 0.96,
+                    r: 7.0 / 255.0,
+                    g: 32.0 / 255.0,
+                    b: 37.0 / 255.0,
+                    a: 1.0,
                 },
                 None,
             ) {
                 rt.DrawLine(
                     D2D_POINT_2F {
                         x: icon_cx - 4.5 * scale,
-                        y: icon_cy + 2.5 * scale,
+                        y: icon_cy - 2.0 * scale,
                     },
                     D2D_POINT_2F {
                         x: icon_cx,
-                        y: icon_cy - 3.5 * scale,
+                        y: icon_cy + 3.5 * scale,
                     },
-                    &white_brush,
-                    1.8 * scale,
+                    &glyph_brush,
+                    2.0 * scale,
                     None,
                 );
                 rt.DrawLine(
                     D2D_POINT_2F {
                         x: icon_cx,
-                        y: icon_cy - 3.5 * scale,
+                        y: icon_cy + 3.5 * scale,
                     },
                     D2D_POINT_2F {
                         x: icon_cx + 4.5 * scale,
-                        y: icon_cy + 2.5 * scale,
+                        y: icon_cy - 2.0 * scale,
                     },
-                    &white_brush,
-                    1.8 * scale,
+                    &glyph_brush,
+                    2.0 * scale,
                     None,
                 );
+            }
 
+            if let Ok(text_brush) = rt.CreateSolidColorBrush(
+                &D2D1_COLOR_F {
+                    r: 244.0 / 255.0,
+                    g: 250.0 / 255.0,
+                    b: 248.0 / 255.0,
+                    a: 0.98,
+                },
+                None,
+            ) {
                 // Label text via DirectWrite.
                 if let Some(ref dw) = state.dwrite {
                     let family: Vec<u16> = "Segoe UI Variable Display\0".encode_utf16().collect();
@@ -425,7 +458,7 @@ unsafe fn render_pill(hwnd: HWND, state_arc: &Arc<Mutex<PillState>>) {
                         let _ = fmt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
                         let wide: Vec<u16> = label.encode_utf16().collect();
                         let text_rect = D2D_RECT_F {
-                            left: 40.0 * scale,
+                            left: 41.0 * scale,
                             top: 0.0,
                             right: w as f32 - 30.0 * scale,
                             bottom: h as f32,
@@ -434,7 +467,7 @@ unsafe fn render_pill(hwnd: HWND, state_arc: &Arc<Mutex<PillState>>) {
                             &wide,
                             &fmt,
                             &text_rect,
-                            &white_brush,
+                            &text_brush,
                             windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS_CLIP,
                             windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL,
                         );
@@ -445,21 +478,21 @@ unsafe fn render_pill(hwnd: HWND, state_arc: &Arc<Mutex<PillState>>) {
             // Right status dot.
             let dot_color = match kind {
                 1 => D2D1_COLOR_F {
-                    r: 102.0 / 255.0,
-                    g: 215.0 / 255.0,
-                    b: 255.0 / 255.0,
+                    r: 62.0 / 255.0,
+                    g: 240.0 / 255.0,
+                    b: 199.0 / 255.0,
                     a: 1.0,
                 },
                 2 => D2D1_COLOR_F {
-                    r: 255.0 / 255.0,
-                    g: 200.0 / 255.0,
-                    b: 97.0 / 255.0,
+                    r: 247.0 / 255.0,
+                    g: 194.0 / 255.0,
+                    b: 82.0 / 255.0,
                     a: 1.0,
                 },
                 _ => D2D1_COLOR_F {
-                    r: 79.0 / 255.0,
+                    r: 60.0 / 255.0,
                     g: 224.0 / 255.0,
-                    b: 176.0 / 255.0,
+                    b: 160.0 / 255.0,
                     a: 1.0,
                 },
             };

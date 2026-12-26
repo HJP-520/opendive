@@ -21,7 +21,7 @@ const movesOn = ([step, key, ...more]) =>
   /^(?:tab|down|right)$/.test(key.text) &&
   !more.length;
 const loopUnsure =
-  "Opensky did the first part, but can’t tell if it’s finished. Check the screen, then ask for the next step.";
+  "OpenDive did the first part, but can’t tell if it’s finished. Check the screen, then ask for the next step.";
 const leavesTraces = ({ action }) => /click|^type$/.test(action);
 
 // This check only adds a hint to the displayed answer. Some gateways leave
@@ -287,7 +287,7 @@ class ChatCompletions {
         if (turn.signal.aborted) return;
         if (!message) throw Error("No response from " + label + ".");
         // Thinking models expect earlier reasoning_content to be replayed while
-        // tools are offered, including answers Opensky wrote itself.
+        // tools are offered, including answers OpenDive wrote itself.
         if (message.reasoning_content) this.thinks = true;
         if (!message.tool_calls?.length) {
           if (typeof message.content !== "string" || !message.content.trim())
@@ -330,7 +330,7 @@ class ChatCompletions {
               role: "tool",
               tool_call_id: call.id,
               content:
-                "Opensky rejected that close-up before running it: " +
+                "OpenDive rejected that close-up before running it: " +
                 e.message +
                 ". " +
                 e.hint +
@@ -349,7 +349,7 @@ class ChatCompletions {
               role: "tool",
               tool_call_id: call.id,
               content:
-                "Opensky rejected that close-up before running it: Invalid region. There are no close-ups left for this request. Nothing changed on screen. Decide again from the full screen.",
+                "OpenDive rejected that close-up before running it: Invalid region. There are no close-ups left for this request. Nothing changed on screen. Decide again from the full screen.",
             });
             continue;
           }

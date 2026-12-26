@@ -135,7 +135,7 @@ function refresh() {
   input.placeholder =
     !$("sheet").hidden && $("sheet").dataset.kind === "reply"
       ? tr("Ask a follow-up…")
-      : hint || tr("Ask Opensky…");
+      : hint || tr("Ask OpenDive…");
   $("words").hidden = idle || (mode === "listening" && !said);
   $("words").textContent = said;
   $("rec").hidden = !recording;
@@ -650,7 +650,7 @@ function typeInstead(e) {
 }
 const screenCancelled = Error("Cancelled");
 const refused =
-  "Opensky couldn’t see the screen. Check screen capture in Windows Settings.";
+  "OpenDive couldn’t see the screen. Check screen capture in Windows Settings.";
 function capture() {
   clearTimeout(displayIdleTimer);
   displayIdleTimer = null;
@@ -664,7 +664,7 @@ function capture() {
         throw Error(
           prefs?.platform === "win32" && cause?.name === "NotReadableError"
             ? refused
-            : "Opensky couldn’t see the screen.",
+            : "OpenDive couldn’t see the screen.",
           { cause },
         );
       });

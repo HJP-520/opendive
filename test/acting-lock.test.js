@@ -13,7 +13,7 @@ test("acquireActingLock enforces mutual exclusion and recovers after release", (
   const first = acquireActingLock(lockPath);
   t.after(() => first.release());
 
-  assert.throws(() => acquireActingLock(lockPath), /Another Opensky instance/);
+  assert.throws(() => acquireActingLock(lockPath), /Another OpenDive instance/);
 
   first.release();
   first.release();

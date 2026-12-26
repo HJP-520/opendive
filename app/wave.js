@@ -1,4 +1,4 @@
-// The voice shape: a mountain ridge that rises with the real microphone level.
+// The voice shape: a symmetrical sonar pulse envelope driven by live mic level.
 const hash = (n) => {
   const s = Math.sin(n * 127.1) * 43758.5453;
   return s - Math.floor(s);
@@ -22,8 +22,8 @@ function ridge(x, seed) {
   return value;
 }
 const WAVE_LAYERS = [
-  ["--color-ice", 0.35, 1.7, 1.12],
-  ["--color-text", 0.95, 1, 0.85],
+  ["--color-ice", 0.38, 1.55, 1.0],
+  ["--color-text", 0.95, 1.0, 0.62],
 ];
 function drawWave(canvas, level, time, cache) {
   const ratio = Math.min(2, devicePixelRatio) || 1;
@@ -45,7 +45,8 @@ function drawWave(canvas, level, time, cache) {
     const count = Math.floor(width / 2) + 1;
     const edge = new Float32Array(count);
     for (let i = 0; i < count; i++) {
-      edge[i] = Math.sin((Math.PI * (i * 2)) / width);
+      const u = Math.sin((Math.PI * (i * 2)) / width);
+      edge[i] = u * u;
     }
     cache.edge = edge;
     cache.edgeWidth = width;
@@ -54,17 +55,43 @@ function drawWave(canvas, level, time, cache) {
   const colors = cache.colors;
   context.setTransform(ratio, 0, 0, ratio, 0, 0);
   context.clearRect(0, 0, width, height);
-  const base = height - 1.5;
-  const amp = (4 + level * 19) * (height / 26);
+
+  const mid = height / 2;
+  const halfAmp = (2.5 + level * 11) * (height / 26);
+
+  // Subtle sonar center baseline.
+  context.globalAlpha = 0.25;
+  context.strokeStyle = colors[0];
+  context.lineWidth = 1;
+  context.beginPath();
+  context.moveTo(0, mid);
+  context.lineTo(width, mid);
+  context.stroke();
+
+  // Symmetrical dual-envelope sonar pulse.
   for (let l = 0; l < WAVE_LAYERS.length; l++) {
     const [, alpha, pace, stretch] = WAVE_LAYERS[l];
-    context.beginPath();
-    context.moveTo(0, base);
+    const pts = [];
     for (let i = 0, x = 0; x <= width; i++, x += 2) {
-      const peak = ridge((x / width) * 4.5 + time / (900 * pace), 5 + pace * 9);
-      context.lineTo(x, base - edgeArr[i] * (2 + peak * amp) * stretch);
+      const n =
+        0.55 +
+        0.45 *
+          Math.sin(
+            (x / width) * 14 + (time / (260 * pace)) * (l === 0 ? 1 : -1.2),
+          );
+      const r = ridge((x / width) * 4.2 + time / (850 * pace), 5 + pace * 9);
+      const offset = Math.max(
+        0.8,
+        edgeArr[i] * (1.2 + r * halfAmp * 1.4) * n * stretch,
+      );
+      pts.push([x, offset]);
     }
-    context.lineTo(width, base);
+    context.beginPath();
+    context.moveTo(pts[0][0], mid - pts[0][1]);
+    for (let i = 1; i < pts.length; i++)
+      context.lineTo(pts[i][0], mid - pts[i][1]);
+    for (let i = pts.length - 1; i >= 0; i--)
+      context.lineTo(pts[i][0], mid + pts[i][1]);
     context.closePath();
     context.globalAlpha = alpha;
     context.fillStyle = colors[l];
@@ -118,7 +145,7 @@ class Wave {
     this.drawn = false;
   }
 }
-// Speech sits between about -50 and -15 dB. Map that range to the ridge.
+// Speech sits between about -50 and -15 dB. Map that range to the pulse.
 function loudness(bytes) {
   const samples = new Int16Array(bytes.buffer ?? bytes);
   let power = 0;

@@ -243,7 +243,7 @@ if (app?.commandLine?.appendSwitch) {
   app.commandLine.appendSwitch("disable-background-networking");
 }
 // Electron selects Wayland or X11 before running this file. Let the GNOME
-// relaunch pass the original environment to Opensky itself, once.
+// relaunch pass the original environment to OpenDive itself, once.
 const relaunch =
   driver.gnome &&
   !process.argv.includes("--stop") &&
@@ -600,7 +600,7 @@ function tellAboutUpdates() {
   if (waylandOnly || !config.onboarded || setup?.active) return;
   if (!updates.shouldTell(config.automaticUpdates)) return;
   ui("offer", {
-    title: tr("Opensky checks for updates"),
+    title: tr("OpenDive checks for updates"),
     text: tr(
       "Once a day, it asks GitHub if there’s a new version. GitHub sees your internet address, but nothing you say or do.",
     ),
@@ -711,7 +711,7 @@ function refreshSettings() {
   ui("prefs", data);
   setup?.send("prefs", data);
 }
-// Handlers answer only Opensky's own bar and setup window, never a frame
+// Handlers answer only OpenDive's own bar and setup window, never a frame
 // inside them.
 const ours = (event) =>
   setup?.owns(event) ||
@@ -737,11 +737,11 @@ handle("startAtLogin", (enabled) => {
 handle("openLink", (address) => {
   const url = URL.parse(address);
   if (url?.protocol !== "https:" || url.username || url.password)
-    throw Error("Opensky only opens secure web addresses.");
+    throw Error("OpenDive only opens secure web addresses.");
   return shell.openExternal(url.href);
 });
 handle("openSetup", (step) => setup.open(step));
-// Setup reports where it is. Once somebody reaches the practice, Opensky is
+// Setup reports where it is. Once somebody reaches the practice, OpenDive is
 // ready to use, so closing the window there doesn't start it over next time.
 const onboard = (next) => ({
   ...next,
@@ -798,7 +798,7 @@ handle("connector", async () => {
         {
           space: "There isn’t enough free space for the ChatGPT connector.",
           changed:
-            "The ChatGPT connector didn’t arrive intact, so Opensky threw it away. Try again.",
+            "The ChatGPT connector didn’t arrive intact, so OpenDive threw it away. Try again.",
         }[error.kind] ||
           "The ChatGPT connector couldn’t be downloaded. Check your internet connection.",
       );
@@ -849,7 +849,7 @@ handle("connect", async (choice) => {
     await checkKey(connection, model, secret).catch((error) => {
       throw error.text ? Error(tr(error.text, error.values)) : error;
     });
-  // Speech stays here whenever Opensky brings its own speech server.
+  // Speech stays here whenever OpenDive brings its own speech server.
   next.routerAudio =
     connection === "openrouter" &&
     !whisper &&
@@ -863,7 +863,7 @@ handle("connect", async (choice) => {
   // “Never ask” was a choice for the AI they had. Say that it ended.
   if (next.reviewMode !== before)
     end("notice", {
-      title: tr("Opensky asks again"),
+      title: tr("OpenDive asks again"),
       text: tr(
         "You switched AI, so it checks with you before anything that matters.",
       ),
@@ -969,7 +969,7 @@ handle("testAccess", async () => {
   if (driver.gnome) await testSharing();
   const frame = await media("frame");
   const image = nativeImage.createFromDataURL(frame);
-  if (image.isEmpty()) throw Error("Opensky couldn’t see the screen.");
+  if (image.isEmpty()) throw Error("OpenDive couldn’t see the screen.");
   if (!busy && !voice) ui("release");
   const state = permissionState();
   if (config.voice !== false && !hearsDirectly() && !linux)
@@ -1333,7 +1333,7 @@ function stop(message = "", { cancelNote = false, preempted = false } = {}) {
   closeLabelWorker();
   voice = busy = false;
   visibility?.restore();
-  presence?.setToolTip("Opensky");
+  presence?.setToolTip("OpenDive");
   globalShortcut.unregister("Escape");
   if (!voice) winHooks.stop();
   ui("reset");
@@ -1350,8 +1350,8 @@ function stop(message = "", { cancelNote = false, preempted = false } = {}) {
 }
 function listeningTip() {
   return liveModels[provider()] || provider() === "minicpm"
-    ? tr("Opensky · Sharing screen and microphone")
-    : tr("Opensky · Listening");
+    ? tr("OpenDive · Sharing screen and microphone")
+    : tr("OpenDive · Listening");
 }
 function finish(message, kind = "done") {
   if (guard.unverified || guard.unverifiedClick) {
@@ -1372,7 +1372,7 @@ function finish(message, kind = "done") {
   pausedTask = kind === "paused";
   guard.reset(numbers.active, { keepWarm: true });
   visibility?.restore();
-  presence?.setToolTip(voice ? listeningTip() : "Opensky");
+  presence?.setToolTip(voice ? listeningTip() : "OpenDive");
   disarm();
   voiceHandoff = undefined;
   busy = false;
@@ -1513,7 +1513,7 @@ async function capture() {
   return img;
 }
 const captureRefused =
-  "Opensky couldn’t see the screen. Check screen capture in Windows Settings.";
+  "OpenDive couldn’t see the screen. Check screen capture in Windows Settings.";
 let winStills = false;
 function releaseScreen() {
   winStills = false;
@@ -1592,7 +1592,7 @@ async function media(kind, arg) {
       const id = ++requestId;
       // Don't say that it timed out. That would read like a lost connection.
       const timer = setTimeout(
-        () => requests.get(id)?.(null, "Opensky couldn’t see the screen."),
+        () => requests.get(id)?.(null, "OpenDive couldn’t see the screen."),
         25000,
       );
       requests.set(id, (value, error) => {
@@ -2036,7 +2036,7 @@ async function execute(
       if (before.reviewed) hookSnap = winHooks.snapshot();
       let arrived = false;
       // What the person does from here on isn't part of this step. `own` is what
-      // Opensky is about to add to the counts.
+      // OpenDive is about to add to the counts.
       let hand;
       const starts = (own = {}) => {
         const scrollPoint =
@@ -2198,7 +2198,7 @@ async function execute(
         if (token !== epoch) return;
         const file = path.join(
           app.getPath("videos"),
-          "Opensky-" + Date.now() + ".webm",
+          "OpenDive-" + Date.now() + ".webm",
         );
         await fs.promises.writeFile(file, Buffer.from(data));
         result = localOnly
@@ -2591,7 +2591,7 @@ function connect() {
   const pictureLag = 120;
   function prepare() {
     if (!reviewing() && visibility.park()) {
-      presence?.setToolTip(voice ? listeningTip() : tr("Opensky · Working"));
+      presence?.setToolTip(voice ? listeningTip() : tr("OpenDive · Working"));
       settled = delay(process.platform === "win32" ? pictureLag : 55);
     }
   }
@@ -2772,7 +2772,7 @@ async function startListening(requested, automatic) {
   }
   if (!hearsDirectly() && !whisperLanguage(config.language))
     throw Error(
-      "Opensky can’t turn this language into text on this computer yet. Type instead, or choose another language.",
+      "OpenDive can’t turn this language into text on this computer yet. Type instead, or choose another language.",
     );
   if (mac)
     await requestMicrophone(systemPreferences, null).catch((error) => {
@@ -2902,7 +2902,7 @@ async function waylandCommand(event, input) {
       else mark(step);
     } else {
       if (previous?.error) throw previous.error;
-      if (!previous) throw Error("Focus a window before opening Opensky.");
+      if (!previous) throw Error("Focus a window before opening OpenDive.");
       await wayland.send(step, previous, guard.signal, () => {
         if (!bar.isFocused() || !previous)
           throw Error("Paused · The target changed. Ask again.");

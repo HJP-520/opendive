@@ -65,7 +65,9 @@ svg.i {
 }
 .surface {
   background: var(--surface);
-  box-shadow: inset 0 0 0 1px var(--color-line);
+  box-shadow:
+    inset 0 1px 0 var(--color-fill-hover),
+    inset 0 0 0 1px var(--color-line);
 }
 
 /* Buttons */
@@ -140,11 +142,12 @@ svg.i {
 }
 .rnd.mic {
   background: linear-gradient(
-    160deg,
+    155deg,
     var(--color-ice),
-    var(--color-sky) 60%,
+    var(--color-sky) 58%,
     var(--color-indigo)
   );
+  color: var(--color-on-light);
 }
 .rnd.stop {
   background: var(--color-primary);
@@ -542,6 +545,14 @@ button.ln:disabled {
   position: absolute;
   white-space: nowrap;
   width: 1px;
+}
+@media (forced-colors: active) {
+  .surface {
+    border: 1px solid CanvasText;
+  }
+  :focus-visible {
+    outline: 2px solid Highlight;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   *,

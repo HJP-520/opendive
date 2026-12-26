@@ -1,4 +1,4 @@
-/* Opensky’s own menu, below its icon. See design/COMPONENTS.md. */
+/* OpenDive’s own menu, below its icon. See design/COMPONENTS.md. */
 #menu {
   border-radius: var(--radius-tile);
   padding: 6px;
@@ -6,8 +6,10 @@
 }
 #menu header {
   align-items: center;
+  border-bottom: 1px solid var(--color-line);
   display: flex;
   gap: 10px;
+  margin-bottom: var(--space-1);
   padding: 8px 9px 11px;
 }
 #menu header img {

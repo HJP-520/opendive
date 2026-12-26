@@ -196,10 +196,10 @@ const pages = {
       ),
       prefs.platform !== "linux" &&
         row(
-          tr("Show Opensky in"),
+          tr("Show OpenDive in"),
           "",
           segments(
-            tr("Show Opensky in"),
+            tr("Show OpenDive in"),
             [
               ["bar", tr(places[0])],
               ["dock", tr(places[1])],
@@ -430,7 +430,7 @@ const pages = {
               )
             : service
               ? tr(
-                  "Encrypted on {computer}. Only ever sent to {service}, never to Opensky.",
+                  "Encrypted on {computer}. Only ever sent to {service}, never to OpenDive.",
                   { computer: here(), service: service.name },
                 )
               : tr(
@@ -523,7 +523,7 @@ const pages = {
           ".from",
           null,
           known.unknown
-            ? tr("Opensky doesn’t recognize this key. It works with keys from")
+            ? tr("OpenDive doesn’t recognize this key. It works with keys from")
             : tr("Works with keys from these. Choose one to get a key."),
           h(
             ".chips",
@@ -573,7 +573,7 @@ const pages = {
       section("language", tr("Language"), languageName(prefs.language)),
       prefs.voice &&
         toggles(
-          tr("Start listening when Opensky opens"),
+          tr("Start listening when OpenDive opens"),
           prefs.hears === "ai" &&
             tr(
               "Your voice and screen go to {service} until you stop. This can cost money.",
@@ -655,7 +655,7 @@ const pages = {
           {
             value: "never",
             title: tr("Never"),
-            detail: tr("Opensky acts without checking with you."),
+            detail: tr("OpenDive acts without checking with you."),
           },
         ],
         prefs.reviewMode,
@@ -695,13 +695,13 @@ const pages = {
       return [
         tip(
           tr(
-            "Your desktop doesn’t let apps set this. Add a shortcut in its keyboard settings that opens Opensky.",
+            "Your desktop doesn’t let apps set this. Add a shortcut in its keyboard settings that opens OpenDive.",
           ),
         ),
       ];
     return [
       caps(prefs.shortcutKeys),
-      tip(tr("Opens and hides Opensky from any app.")),
+      tip(tr("Opens and hides OpenDive from any app.")),
       two(btn("sec", tr("Change"), () => recordShortcut())),
     ];
   },
@@ -715,7 +715,7 @@ const pages = {
       section(
         "instructions",
         tr("Instructions"),
-        tr("How Opensky should work with you"),
+        tr("How OpenDive should work with you"),
       ),
       row(
         tr("Pause when I move the mouse"),
@@ -805,7 +805,7 @@ const pages = {
   },
   updates() {
     return [
-      row("Opensky " + prefs.version, prefs.updateProgress, ""),
+      row("OpenDive " + prefs.version, prefs.updateProgress, ""),
       prefs.packaged &&
         toggles(
           tr("Check every day"),

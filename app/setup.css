@@ -99,6 +99,8 @@
   opacity: 1;
 }
 #rail #needle {
+  background: var(--color-ice);
+  box-shadow: 0 0 10px var(--color-glow);
   height: 2.5px;
   opacity: 1;
   transition: top var(--motion-climb) var(--ease-out);
@@ -241,12 +243,13 @@ h1 {
 .micbig {
   animation: call 2.2s ease-out infinite;
   background: linear-gradient(
-    160deg,
+    155deg,
     var(--color-ice),
     var(--color-sky) 55%,
     var(--color-indigo)
   );
   border-radius: 50%;
+  color: var(--color-on-light);
   display: grid;
   height: 112px;
   place-items: center;

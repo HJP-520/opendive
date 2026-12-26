@@ -31,7 +31,9 @@ function defaultLockPath() {
 }
 
 function busyError() {
-  return Error("Paused · Another Opensky instance is acting on this computer.");
+  return Error(
+    "Paused · Another OpenDive instance is acting on this computer.",
+  );
 }
 
 function isPidAlive(pid) {
