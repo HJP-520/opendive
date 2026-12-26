@@ -16,3 +16,4 @@ coverage/
 preferences.json
 src-tauri/target/
 src-tauri/gen/
+PROJECT_AUDIT.md

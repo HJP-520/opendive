@@ -1,6 +1,8 @@
 # Security and privacy
 
-[Report a vulnerability privately on GitHub](https://github.com/saadkamal/opensky/security/advisories/new). Include the version, your desktop setup, steps to reproduce the problem with sample data and the likely impact. Keep keys, recordings, personal screenshots and exploit details out of public issues. Security fixes target the latest release.
+[Report a vulnerability privately on GitHub](https://github.com/HJP-520/opendive/security/advisories/new). Include the version, your desktop setup, steps to reproduce the problem with sample data and the likely impact. Keep keys, recordings, personal screenshots and exploit details out of public issues. Security fixes target the latest release.
+
+> OpenDive is an MIT-licensed fork of [saadkamal/opensky](https://github.com/saadkamal/opensky). Report issues affecting OpenDive's Windows/MCP/Rust extensions here; report issues in upstream code privately to upstream as well if appropriate.
 
 Use that channel for suspected approval bypasses, unintended data sharing, exposed credentials or compromised downloads. If a key was exposed, revoke it at the provider. Never send the key in a report. The [maintainer](GOVERNANCE.md) will follow up privately, verify the affected versions and coordinate a fix and disclosure with the reporter. Please wait for coordinated disclosure before publishing details.
 
@@ -153,3 +155,10 @@ On Hyprland, `grim` can capture a display without a portal prompt. Input tools r
 The [niri and Sway experiment](docs/linux.md#niri-and-sway) accepts four commands directly from the bar and disables voice and model requests. If session detection fails, Opensky exits before loading saved listening preferences. Keyboard commands are disabled because a focus change can redirect keystrokes. Compositor replies can include window titles. Opensky checks focus locally and retains only the window and process IDs and output name. Scrolling goes to the pointer, which can be over another window. `screenshot` uses `grim` without a portal prompt and `wl-copy` to replace the clipboard. Clipboard history tools may keep the image.
 
 See the [MIT license](LICENSE) for warranty terms.
+
+## OpenDive Windows, MCP and Native Daemon security model
+
+- **Local MCP bridge (`127.0.0.1` only):** Binds to an ephemeral loopback port with a CSPRNG Bearer token written to `mcp-bridge.json`, rejects any request with an `Origin` header (`403`) or unexpected `Host` (`403`), and isolates frame rings and control leases per `X-Opensky-Session` header (`^[A-Za-z0-9._-]{1,64}$`). Default `reviewMode` remains conservative (`"matters"` / `"all"`).
+- **Local WinRT OCR and OpenCode Go:** WinRT OCR runs entirely on this computer inside `OpenskyHelper.exe` and sends no image data over the network. OpenCode Go is optional and requires your own API key; OpenDive stores no provider credentials in the repository.
+- **Experimental Stage C2 Rust `--daemon`:** Binds strictly to `127.0.0.1:0` with CSPRNG Bearer auth, `Host`/`Origin` validation, Raw Input hardware preemption (`hDevice != NULL`), UIPI integrity checks, and a global execution lock. Because the standalone daemon has no interactive consent popup, any non-`dryRun` step with `effect != "none"` fails closed with `403 approval_required`. Do **not** expose the daemon port beyond `127.0.0.1`.
+- **Unsigned community binaries:** OpenDive release artifacts (`Opensky.exe`, `OpenskyHelper.exe`, `opensky-native.exe`) are not signed with a commercial EV certificate and may trigger Windows SmartScreen or Defender warnings due to `SendInput` / Raw Input hooks. Always verify SHA-256 checksums or build directly from source.

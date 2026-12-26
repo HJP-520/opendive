@@ -2,7 +2,7 @@
 name = "opensky-native"
 version = "0.9.0"
 edition = "2021"
-description = "Opensky Stage C1: Tauri v2 + Native Win32 Direct2D Pill + Native Rust COM UIA"
+description = "OpenDive Native (Stage C1/C2): Tauri v2 + Native Win32 Direct2D Pill + Pure-Rust Execution Plane & Daemon"
 
 [dependencies]
 tauri = { version = "2", features = ["tray-icon", "image-png"] }

@@ -1,5 +1,5 @@
 const { translate } = require("./i18n");
-const repository = "saadkamal/opensky";
+const repository = "HJP-520/opendive";
 const github = "https://github.com/" + repository + "/releases";
 const catalog =
   "https://api.github.com/repos/" + repository + "/releases?per_page=30";
@@ -178,7 +178,7 @@ class Updates {
     const response = await this.request(catalog, {
       headers: {
         Accept: "application/vnd.github+json",
-        "User-Agent": "Opensky-update-check",
+        "User-Agent": "OpenDive-update-check",
       },
       redirect: "error",
       signal: AbortSignal.timeout(12000),

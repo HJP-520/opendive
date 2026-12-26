@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Opensky Native",
+  "productName": "OpenDive Native",
   "version": "0.9.0",
-  "identifier": "app.opensky.native",
+  "identifier": "app.opendive.native",
   "build": {
     "frontendDist": "../src-tauri-ui"
   },

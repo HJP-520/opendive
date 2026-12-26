@@ -1,12 +1,12 @@
 name: Bug report
-description: Tell us what failed, including problems installing or opening Opensky.
+description: Tell us what failed in OpenDive, including Windows helper, MCP, or Rust Stage C2 issues.
 body:
   - type: markdown
     attributes:
       value: |
         If someone already reported this, add your result to their issue.
         Use sample data. Leave out private prompts, personal paths, logs, screenshots, recordings and keys.
-        [Report security issues privately](https://github.com/saadkamal/opensky/security/advisories/new).
+        [Report security issues privately](https://github.com/HJP-520/opendive/security/advisories/new).
   - type: input
     id: environment
     attributes:
@@ -34,6 +34,9 @@ body:
         - MonstarX Studio
         - Ollama
         - MiniCPM Live
+        - OpenCode Go
+        - MCP Bridge / Client
+        - Rust Stage C2 Daemon
         - Other or unknown
   - type: textarea
     id: steps
