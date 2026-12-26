@@ -173,3 +173,39 @@ test("the bar keeps its height on a display with a smaller scale and opens on th
   layout.place(secondary.workArea, dragged);
   assert.equal(layout.open(primary.workArea, layout.last), null);
 });
+
+test("fractional-DPI ±1 DIP rounding jitter on x/y never drifts the bar anchor across hover resizes", () => {
+  const bar = new BarBounds();
+  const initial = bar.place(primary.workArea, null);
+  const jittered = { ...initial, x: initial.x + 1, y: initial.y - 1 };
+  const widened = bar.place(primary.workArea, jittered, {
+    width: 320,
+    height: 42,
+  });
+  assert.equal(bar.dragged, false);
+  assert.equal(widened.width, 320);
+  assert.equal(widened.y, initial.y);
+  const shrunk = bar.place(
+    primary.workArea,
+    { ...widened, x: widened.x - 1, y: widened.y + 1 },
+    compact,
+  );
+  assert.equal(bar.dragged, false);
+  assert.deepEqual(shrunk, initial);
+  // open() also ignores ±1 DIP rounding jitter on the resting bar.
+  assert.deepEqual(bar.open(secondary.workArea, jittered), {
+    x: -840,
+    y: 37,
+    ...compact,
+  });
+  // A real drag (>= 2 DIP) still updates the anchor.
+  bar.place(primary.workArea, null);
+  const moved = bar.place(
+    primary.workArea,
+    { ...initial, x: initial.x + 12, y: initial.y + 8 },
+    compact,
+  );
+  assert.equal(bar.dragged, true);
+  assert.equal(moved.x, initial.x + 12);
+  assert.equal(moved.y, initial.y + 8);
+});

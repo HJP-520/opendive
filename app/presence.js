@@ -94,14 +94,7 @@ class Presence {
       else app.dock.hide();
     }
     if (win) {
-      if (where === "both" && typeof this.setTaskbar === "function") {
-        this.setTaskbar(true);
-        this.anchor?.destroy();
-        this.anchor = null;
-      } else {
-        this.setTaskbar?.(false);
-        this.taskbar(dock);
-      }
+      this.taskbar(dock);
       this.tasks();
     }
     this.refresh();

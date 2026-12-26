@@ -9,11 +9,14 @@ const { translate } = require("../app/i18n");
 function loadBar(options = {}) {
   const elements = new Map();
   const sent = [];
+  const resizes = [];
   const processors = [];
+  let hovered = false;
   let emit;
   function element(id, children = []) {
     const classes = new Set();
     const attributes = {};
+    const listeners = new Map();
     return {
       id,
       value: "",
@@ -39,14 +42,35 @@ function loadBar(options = {}) {
       replaceChildren(...nodes) {
         this.children = nodes;
       },
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      dispatch(type, event = {}) {
+        for (const fn of listeners.get(type) || [])
+          fn({ target: this, ...event });
+      },
       setAttribute: (name, value) => (attributes[name] = value),
-      matches: () => false,
+      matches: (selector) => selector === ":hover" && hovered,
+      querySelectorAll(selector) {
+        if (selector === ".slash-item")
+          return this.children.filter((c) =>
+            c?.id?.startsWith?.("button.slash-item"),
+          );
+        return [];
+      },
       querySelector() {
         return this.children.find((c) => c?.id?.startsWith?.(".prog"))
           ?.children[0];
       },
+      requestSubmit() {
+        this.onsubmit?.({ preventDefault() {} });
+      },
       getContext: () => ({ measureText: (t) => ({ width: t.length * 7 }) }),
-      focus() {},
+      focus() {
+        sandbox.document.activeElement = this;
+        this.onfocus?.();
+      },
     };
   }
   const get = (id) => {
@@ -65,6 +89,8 @@ function loadBar(options = {}) {
   };
   const sandbox = {
     document: {
+      activeElement: null,
+      hidden: false,
       getElementById: get,
       querySelector: () => null,
       createElement: (tag) => element(tag),
@@ -112,7 +138,8 @@ function loadBar(options = {}) {
     two: (...buttons) => h(".two", null, ...buttons),
     reason: (error) => error.message,
     sky: {
-      send: (name, ...args) => name !== "resize" && sent.push([name, ...args]),
+      send: (name, ...args) =>
+        name === "resize" ? resizes.push(args) : sent.push([name, ...args]),
       invoke:
         options.invoke ||
         (async (name) =>
@@ -134,7 +161,10 @@ function loadBar(options = {}) {
   return {
     get,
     sent,
+    resizes,
     processors,
+    setHovered: (value) => (hovered = value),
+    setActive: (el) => (sandbox.document.activeElement = el),
     text: (id) => text(get(id)),
     // The two buttons under a message.
     buttons: () => get("sheet").children.at(-1).children,
@@ -412,4 +442,83 @@ test("the bar takes a new request after someone took over", async () => {
   heard.key({ key: "h", target: {}, preventDefault() {} });
   assert.equal(heard.get("prompt").value, "h");
   assert.deepEqual(heard.sent, [["stop"]]);
+});
+
+test("hover debounce, transitionend shrink, focus persistence, and ui hidden keep bar motion smooth", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const bar = loadBar();
+  const panel = bar.get("bar");
+  // Enter expands immediately.
+  bar.setHovered(true);
+  panel.onmouseenter();
+  assert.equal(panel.style.width, "320px");
+  assert.equal(panel.classList.contains("wide"), true);
+  assert.deepEqual(bar.resizes.at(-1), [320, 42]);
+
+  // Brief leave + re-enter within 160ms must NOT collapse.
+  bar.setHovered(false);
+  panel.onmouseleave();
+  t.mock.timers.tick(80);
+  bar.setHovered(true);
+  panel.onmouseenter();
+  t.mock.timers.tick(200);
+  assert.equal(panel.style.width, "320px");
+
+  // Sustained leave collapses after 160ms debounce, and shrinks window on transitionend.
+  bar.setHovered(false);
+  panel.onmouseleave();
+  t.mock.timers.tick(159);
+  assert.equal(panel.style.width, "320px");
+  t.mock.timers.tick(1);
+  assert.equal(panel.style.width, "240px");
+  assert.deepEqual(bar.resizes.at(-1), [320, 42]);
+  panel.dispatch("transitionend", { propertyName: "width" });
+  assert.deepEqual(bar.resizes.at(-1), [240, 42]);
+
+  // Focusing #prompt holds the bar open at 320 even without hover.
+  bar.setActive(bar.get("prompt"));
+  bar.get("prompt").onfocus();
+  assert.equal(panel.style.width, "320px");
+  bar.setActive(null);
+  bar.get("prompt").onblur();
+  assert.equal(panel.style.width, "240px");
+
+  // Hidden event clears stale hover state.
+  bar.setHovered(true);
+  panel.onmouseenter();
+  assert.equal(panel.style.width, "320px");
+  bar.setHovered(false);
+  bar.ui("hidden");
+  assert.equal(panel.style.width, "240px");
+});
+
+test("slash commands run /notes locally as list notes, clear input on /stop, and step badge expands width", async () => {
+  const bar = loadBar();
+  const input = bar.get("prompt");
+  input.value = "/notes";
+  input.oninput();
+  assert.equal(bar.get("sheet").dataset.kind, "slash");
+  const notesBtn = bar.get("sheet").querySelectorAll(".slash-item")[0];
+  notesBtn.onclick();
+  assert.deepEqual(bar.sent, [["command", "list notes"]]);
+  assert.equal(input.value, "");
+
+  bar.sent.length = 0;
+  input.value = "/stop";
+  input.oninput();
+  const stopBtn = bar.get("sheet").querySelectorAll(".slash-item")[0];
+  stopBtn.onclick();
+  assert.deepEqual(bar.sent, [["stop"]]);
+  assert.equal(input.value, "");
+
+  // Step badge reserves extra width so working status text isn't crushed.
+  await bar.ui("status", "Working now");
+  const withoutBadge = parseFloat(bar.get("bar").style.width);
+  bar.get("step").offsetWidth = 54;
+  await bar.ui("step", "MCP 2/6");
+  const withBadge = parseFloat(bar.get("bar").style.width);
+  assert.ok(
+    withBadge > withoutBadge,
+    `${withBadge} should exceed ${withoutBadge}`,
+  );
 });

@@ -155,4 +155,7 @@ test("data that is shown later is translated too", () => {
   for (const [locale, table] of Object.entries(tables))
     for (const text of shown)
       assert.ok(Object.hasOwn(table, text), locale + ": " + text);
+  for (const [locale, table] of Object.entries(tables))
+    for (const text of ["Show app notes", "List workflows", "Clear input"])
+      assert.ok(Object.hasOwn(table, text), locale + ": " + text);
 });

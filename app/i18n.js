@@ -365,6 +365,9 @@ const korean = {
   Paused: "일시 정지됨",
   "Carry on": "계속하기",
   "Cancel task": "작업 취소",
+  "Show app notes": "앱 메모 보기",
+  "List workflows": "워크플로 목록",
+  "Clear input": "입력 지우기",
   "Task cancelled.": "작업이 취소되었습니다.",
   "Type workflow learning commands in the bar.":
     "워크플로 학습 명령은 입력 막대에서 직접 입력하세요.",
@@ -1146,6 +1149,9 @@ const simplifiedChinese = {
   Paused: "已暂停",
   "Carry on": "继续",
   "Cancel task": "取消任务",
+  "Show app notes": "查看应用备注",
+  "List workflows": "查看工作流列表",
+  "Clear input": "清空输入",
   "Task cancelled.": "已取消任务。",
   "Type workflow learning commands in the bar.":
     "请在输入栏中直接输入工作流学习命令。",
@@ -1962,6 +1968,9 @@ const traditionalChinese = {
   Paused: "已暫停",
   "Carry on": "繼續",
   "Cancel task": "取消任務",
+  "Show app notes": "查看應用程式備註",
+  "List workflows": "查看工作流程列表",
+  "Clear input": "清除輸入",
   "Task cancelled.": "已取消任務。",
   "Type workflow learning commands in the bar.":
     "請在輸入列中直接輸入工作流程學習命令。",

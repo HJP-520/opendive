@@ -113,7 +113,6 @@ const {
   mail,
   onTop,
   watchActiveWindow,
-  applyWin11Corners,
 } = require("./visibility");
 const { Guard, needsReview, mutates } = require("./controls/guard");
 const { scrollCheck } = require("./controls/outcome");
@@ -1627,7 +1626,8 @@ function flashOverlay(spec) {
 }
 function setBarThrottling(idle) {
   try {
-    bar?.webContents?.setBackgroundThrottling?.(Boolean(idle));
+    const throttle = Boolean(idle) && !bar?.isVisible?.();
+    bar?.webContents?.setBackgroundThrottling?.(throttle);
   } catch {}
 }
 async function openProgram(name) {
@@ -2085,18 +2085,19 @@ async function execute(
       if (before.pressed) {
         if (before.hands) Object.assign(hand, before.hands);
         const targetBox = before.target?.control;
+        const controlBounds = guard.bounds?.() || bounds;
         if (
           !localOnly &&
           targetBox &&
-          bounds?.width > 0 &&
-          bounds?.height > 0
+          controlBounds?.width > 0 &&
+          controlBounds?.height > 0
         ) {
           flashOverlay({
             action: "ring",
-            x: ((targetBox.x - bounds.x) * 1000) / bounds.width,
-            y: ((targetBox.y - bounds.y) * 1000) / bounds.height,
-            w: (targetBox.width * 1000) / bounds.width,
-            h: (targetBox.height * 1000) / bounds.height,
+            x: ((targetBox.x - controlBounds.x) * 1000) / controlBounds.width,
+            y: ((targetBox.y - controlBounds.y) * 1000) / controlBounds.height,
+            w: (targetBox.width * 1000) / controlBounds.width,
+            h: (targetBox.height * 1000) / controlBounds.height,
             ttlMs: 380,
           });
         }
@@ -3308,8 +3309,12 @@ else
       ...compact,
       ...(mac ? { type: "panel" } : type),
     });
-    applyWin11Corners(bar);
     setBarThrottling(true);
+    bar.on("show", () => setBarThrottling(false));
+    bar.on("hide", () => {
+      setBarThrottling(true);
+      ui("hidden");
+    });
     toBar = mail(bar.webContents);
     visibility = new Visibility(bar);
     if (waylandOnly)
@@ -3465,14 +3470,7 @@ else
         refreshSettings();
         presence.refresh();
       });
-    presence = new Presence({
-      state: presenceState,
-      choose,
-      tr,
-      setTaskbar: (on) => {
-        if (bar && !bar.isDestroyed?.()) bar.setSkipTaskbar?.(!on);
-      },
-    });
+    presence = new Presence({ state: presenceState, choose, tr });
     applyPresence();
     if (!waylandOnly) updates.schedule(config.automaticUpdates);
     // macOS activates the app on its first launch. That must not reveal a

@@ -35,7 +35,12 @@ class BarBounds {
   // because the person put it there.
   open(workArea, current) {
     const { last } = this;
-    if (this.dragged || !last || current.x !== last.x || current.y !== last.y)
+    if (
+      this.dragged ||
+      !last ||
+      Math.abs(current.x - last.x) > 1 ||
+      Math.abs(current.y - last.y) > 1
+    )
       return null;
     return this.place(workArea, null, last);
   }
@@ -54,7 +59,11 @@ class BarBounds {
       this.center = area.x + area.width / 2;
       this.top = area.y + 7;
       this.dragged = false;
-    } else if (current.x !== this.last?.x || current.y !== this.last?.y) {
+    } else if (
+      !this.last ||
+      Math.abs(current.x - this.last.x) > 1 ||
+      Math.abs(current.y - this.last.y) > 1
+    ) {
       this.center = current.x + (this.last?.width ?? current.width) / 2;
       this.top = current.y;
       this.dragged = true;

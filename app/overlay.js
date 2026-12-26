@@ -50,6 +50,10 @@ sky.on("mark", (s) => {
     }
     return;
   }
+  if (s.action === "ring" || s.action === "changed") {
+    for (const old of document.querySelectorAll(".mark." + s.action))
+      old.remove();
+  }
   const el = add(s.action);
   const x = (s.x * innerWidth) / 1000;
   const y = (s.y * innerHeight) / 1000;

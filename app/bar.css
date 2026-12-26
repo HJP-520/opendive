@@ -93,6 +93,7 @@
   margin-left: -9px;
   opacity: 0;
   overflow: hidden;
+  pointer-events: none;
   transition:
     margin var(--motion-quick) var(--ease-out),
     opacity var(--motion-quick),
@@ -103,7 +104,14 @@
 #gear:focus-visible {
   margin-left: 0;
   opacity: 1;
+  pointer-events: auto;
   width: 30px;
+}
+@media (prefers-reduced-motion: reduce) {
+  #bar,
+  #gear {
+    transition: none;
+  }
 }
 #carry {
   white-space: nowrap;

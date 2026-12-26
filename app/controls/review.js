@@ -559,6 +559,7 @@ function approve(
       onVisible?.(true);
       panel.showInactive();
       ready = performance.now();
+      if (!hoverStartedAt) startTimer(wait);
       registered =
         globalKeys &&
         globalShortcut.register(shortcut, () => {

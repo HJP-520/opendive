@@ -32,21 +32,33 @@ video.muted = true;
 // The window is transparent, so it must never be larger than what is drawn.
 // Grow it before the bar grows and shrink it after, or the edges are cut off.
 let size = { width: 240, height: 42 },
-  shrink;
+  targetSize = { width: 240, height: 42 },
+  lastHeight = 42,
+  leaveTimer = null,
+  shrink = null;
 const measure = document.createElement("canvas").getContext("2d");
+const isFocused = () =>
+  document.activeElement === input || document.activeElement === $("gear");
+const reducedMotion = () =>
+  typeof matchMedia === "function" &&
+  matchMedia("(prefers-reduced-motion: reduce)")?.matches;
 function wantedWidth() {
   if (!$("sheet").hidden || !$("settings").hidden) return 352;
   if (mode === "idle" && (!hint || input.value))
-    return over || input.value ? 320 : 240;
+    return over || input.value || isFocused() ? 320 : 240;
   if (mode === "listening" && !said) return 190;
   const style = getComputedStyle(input);
   measure.font = style.font || style.fontSize + " sans-serif";
+  const stepEl = $("step");
+  const badge = stepEl && !stepEl.hidden ? (stepEl.offsetWidth || 48) + 9 : 0;
   const extra = { listening: 180, paused: 127 + $("carry").offsetWidth };
   return Math.min(
     400,
     Math.max(
       220,
-      Math.ceil(measure.measureText(said || hint).width) + (extra[mode] || 118),
+      Math.ceil(measure.measureText(said || hint).width) +
+        (extra[mode] || 118) +
+        badge,
     ),
   );
 }
@@ -55,16 +67,41 @@ function resize(width, height) {
   size = { width, height };
   sky.send("resize", width, height);
 }
+function commitShrink() {
+  clearTimeout(shrink);
+  shrink = null;
+  resize(targetSize.width, panel.offsetHeight || targetSize.height);
+}
 function fit() {
   const width = wantedWidth();
-  panel.style.width = width + "px";
+  const prevWidth =
+    parseFloat(panel.style.width) || panel.offsetWidth || size.width;
+  if (panel.style.width !== width + "px") panel.style.width = width + "px";
   const height = panel.offsetHeight;
   if (!height) return;
-  resize(Math.max(width, size.width), Math.max(height, size.height));
+  lastHeight = height;
+  targetSize = { width, height };
+  if (width > size.width || height > size.height) {
+    resize(Math.max(width, size.width), Math.max(height, size.height));
+  }
   clearTimeout(shrink);
-  shrink = setTimeout(() => resize(width, panel.offsetHeight || height), 430);
+  shrink = null;
+  if (width < size.width || height < size.height) {
+    if (width < size.width && prevWidth !== width && !reducedMotion()) {
+      shrink = setTimeout(commitShrink, 430);
+    } else {
+      commitShrink();
+    }
+  }
 }
-new ResizeObserver(fit).observe(panel);
+panel.addEventListener?.("transitionend", (e) => {
+  if (e.target === panel && e.propertyName === "width" && shrink)
+    commitShrink();
+});
+new ResizeObserver(() => {
+  const h = panel.offsetHeight;
+  if (h && h !== lastHeight) fit();
+}).observe(panel);
 // Long pages scroll inside the sheet, so the bar stays in reach.
 function setRoom() {
   const room = Math.max(160, (screen.availHeight || 800) - 24);
@@ -83,7 +120,15 @@ function refresh() {
     voice || busy || ["listening", "working", "waiting"].includes(mode);
   const paused = mode === "paused";
   const recording = mode === "recording";
-  panel.classList.toggle("wide", idle && (over || typed));
+  panel.classList.toggle(
+    "wide",
+    idle &&
+      (over ||
+        typed ||
+        isFocused() ||
+        !$("settings").hidden ||
+        !$("sheet").hidden),
+  );
   panel.classList.toggle("listening", mode === "listening");
   panel.classList.toggle("heard", mode === "listening" && !!said);
   input.hidden = !idle;
@@ -276,29 +321,63 @@ function finish({ kind, text, notice: problem }) {
   }, 2000);
 }
 
-panel.onmouseenter = () => {
-  over = true;
-  refresh();
-};
-panel.onmouseleave = () => {
+function resetHover() {
+  clearTimeout(leaveTimer);
+  leaveTimer = null;
+  if (!over) return;
   over = false;
   refresh();
+}
+panel.onmouseenter = () => {
+  clearTimeout(leaveTimer);
+  leaveTimer = null;
+  if (!over) {
+    over = true;
+    refresh();
+  }
 };
+panel.onmouseleave = () => {
+  clearTimeout(leaveTimer);
+  leaveTimer = setTimeout(() => {
+    leaveTimer = null;
+    if (!panel.matches(":hover") && over) {
+      over = false;
+      refresh();
+    }
+  }, 160);
+};
+document.addEventListener?.("visibilitychange", () => {
+  if (document.hidden) resetHover();
+});
 let slashIndex = 0;
+function runSlash(action) {
+  input.value = "";
+  closeSheet();
+  refresh();
+  action();
+}
 const slashCommands = [
-  { cmd: "/settings", desc: "Settings", run: () => openSettings() },
+  {
+    cmd: "/settings",
+    desc: "Settings",
+    run: () => runSlash(() => openSettings()),
+  },
   {
     cmd: "/notes",
     desc: "Show app notes",
-    run: () => submitCommand("show notes"),
+    run: () => submitCommand("list notes"),
   },
   {
     cmd: "/workflows",
     desc: "List workflows",
     run: () => submitCommand("list workflows"),
   },
-  { cmd: "/listen", desc: "Start listening", run: () => beginVoice() },
-  { cmd: "/stop", desc: "Stop", run: () => sky.send("stop") },
+  {
+    cmd: "/listen",
+    desc: "Start listening",
+    run: () => runSlash(() => beginVoice()),
+  },
+  { cmd: "/stop", desc: "Stop", run: () => runSlash(() => sky.send("stop")) },
   { cmd: "/clear", desc: "Clear input", run: () => clearSlash() },
 ];
 function submitCommand(text) {
@@ -343,10 +422,19 @@ function setStepBadge(text) {
   const el = $("step");
   if (!el) return;
   const label = typeof text === "string" ? text.trim() : "";
+  if (el.textContent === label && el.hidden === !label) return;
   el.textContent = label;
   el.hidden = !label;
   fit();
 }
+input.onfocus = () => {
+  clearTimeout(leaveTimer);
+  leaveTimer = null;
+  refresh();
+};
+input.onblur = () => {
+  refresh();
+};
 input.oninput = () => {
   slashIndex = 0;
   renderSlash();
@@ -354,6 +442,8 @@ input.oninput = () => {
   if (!prefs?.wayland && input.value.length === 1) sky.send("warm");
 };
 $("gear").onfocus = () => {
+  clearTimeout(leaveTimer);
+  leaveTimer = null;
   over = true;
   refresh();
 };
@@ -500,12 +590,18 @@ document.onkeydown = (e) => {
     if (e.key === "ArrowDown" && items.length) {
       e.preventDefault();
       slashIndex = (slashIndex + 1) % items.length;
-      return renderSlash();
+      items.forEach((el, i) =>
+        el.classList.toggle("selected", i === slashIndex),
+      );
+      return;
     }
     if (e.key === "ArrowUp" && items.length) {
       e.preventDefault();
       slashIndex = (slashIndex - 1 + items.length) % items.length;
-      return renderSlash();
+      items.forEach((el, i) =>
+        el.classList.toggle("selected", i === slashIndex),
+      );
+      return;
     }
     if (e.key === "Enter" && items[slashIndex]) {
       e.preventDefault();
@@ -682,6 +778,9 @@ sky.on("ui", async (name, data) => {
     case "opened":
       // Opening the bar again starts something new.
       if (mode === "paused") show("idle");
+      break;
+    case "hidden":
+      resetHover();
       break;
     case "draft":
       input.value = data;

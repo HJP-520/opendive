@@ -97,21 +97,16 @@ test("Presence.open routes through choose('show')", () => {
   assert.deepEqual(chosen, ["show"]);
 });
 
-test("Presence uses setTaskbar callback in 'both' mode without keeping an extra anchor window", () => {
+test("Presence keeps minimized anchor in Windows 'both' mode so bar stays skipTaskbar", () => {
   const calls = [];
-  let destroyed = false;
   const ctx = {
-    setTaskbar: (on) => calls.push(on),
-    anchor: { destroy: () => (destroyed = true) },
     tray: {},
-    taskbar: () => calls.push("anchor"),
-    tasks: () => calls.push("tasks"),
+    taskbar: (on) => calls.push(["anchor", on]),
+    tasks: () => calls.push(["tasks"]),
     refresh: () => {},
   };
   if (process.platform === "win32") {
     Presence.prototype.apply.call(ctx, "both");
-    assert.deepEqual(calls, [true, "tasks"]);
-    assert.equal(destroyed, true);
-    assert.equal(ctx.anchor, null);
+    assert.deepEqual(calls, [["anchor", true], ["tasks"]]);
   }
 });
