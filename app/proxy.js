@@ -82,12 +82,69 @@ function followSystemProxy(session) {
 const addresses = {
   chatgpt: "https://chatgpt.com/",
   api: "https://api.openai.com/",
+  openai: "https://api.openai.com/",
+  google: "https://generativelanguage.googleapis.com/",
   gemini: "https://generativelanguage.googleapis.com/",
   routerlive: "https://openrouter.ai/",
+  openrouter: "https://openrouter.ai/",
+  deepseek: "https://api.deepseek.com/",
+  trustedrouter: "https://trustedrouter.com/",
+  vercel: "https://ai-gateway.vercel.sh/",
   opencode: "https://opencode.ai/",
 };
 const followProxy = async (service) =>
   addresses[service] && proxy?.follow(addresses[service]);
+
+const warmLast = new Map();
+const warmInFlight = new Map();
+function warmOrigin(
+  address,
+  {
+    request = globalThis.fetch,
+    timeoutMs = 3000,
+    cooldownMs = 45000,
+    now = () => Date.now(),
+  } = {},
+) {
+  let url;
+  try {
+    url = new URL(address);
+  } catch {
+    return Promise.resolve(false);
+  }
+  if (url.protocol !== "https:" && !isLoopback(url.hostname))
+    return Promise.resolve(false);
+  const origin = url.origin;
+  const last = warmLast.get(origin);
+  if (last !== undefined && now() - last < cooldownMs)
+    return Promise.resolve(false);
+  const existing = warmInFlight.get(origin);
+  if (existing) return existing;
+  const job = (async () => {
+    try {
+      await proxy?.follow(origin + "/");
+      const res = await request(origin + "/", {
+        method: "HEAD",
+        redirect: "manual",
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      await res?.body?.cancel?.().catch?.(() => {});
+      warmLast.set(origin, now());
+      return true;
+    } catch {
+      return false;
+    } finally {
+      warmInFlight.delete(origin);
+    }
+  })();
+  warmInFlight.set(origin, job);
+  return job;
+}
+function warmProvider(service, customBaseUrl, opts) {
+  const target =
+    service === "custom" ? customBaseUrl : (addresses[service] ?? null);
+  return target ? warmOrigin(target, opts) : Promise.resolve(false);
+}
 
 class ProxiedSocket extends WebSocket {
   constructor(url, options) {
@@ -114,6 +171,8 @@ module.exports = {
   proxyIn,
   followSystemProxy,
   followProxy,
+  warmOrigin,
+  warmProvider,
   proxyVariables,
   ProxiedSocket,
 };

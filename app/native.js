@@ -192,6 +192,7 @@ function quartz() {
     },
   };
 }
+const blocked = "Windows blocked input to this window.";
 function windows() {
   const lib = ffi.load("user32.dll");
   const move = lib.func("int SetCursorPos(int, int)");
@@ -223,6 +224,81 @@ function windows() {
     "int SetWindowPos(void *, void *, int, int, int, int, uint32_t)",
   );
   const outer = lib.func("int GetWindowRect(void *, void *)");
+  let k32 = null;
+  let adv = null;
+  let closeHandle = null;
+  let openProcess = null;
+  let openProcessToken = null;
+  let getTokenInfo = null;
+  try {
+    k32 = ffi.load("kernel32.dll");
+    adv = ffi.load("advapi32.dll");
+    closeHandle = k32.func("int CloseHandle(void *)");
+    openProcess = k32.func("void *OpenProcess(uint32_t, int, uint32_t)");
+    openProcessToken = adv.func(
+      "int OpenProcessToken(void *, uint32_t, _Out_ void **)",
+    );
+    getTokenInfo = adv.func(
+      "int GetTokenInformation(void *, int, void *, uint32_t, void *)",
+    );
+  } catch {}
+  const rights = (pid) => {
+    if (!openProcess || !openProcessToken || !getTokenInfo || !closeHandle)
+      return null;
+    if (!pid) return null;
+    const program = openProcess(0x1000 /* QUERY_LIMITED_INFORMATION */, 0, pid);
+    if (!program) return null;
+    const token = [null];
+    try {
+      if (!openProcessToken(program, 8 /* QUERY */, token) || !token[0])
+        return null;
+      const label = Buffer.alloc(96);
+      const size = Buffer.alloc(4);
+      if (!getTokenInfo(token[0], 25 /* IntegrityLevel */, label, 96, size))
+        return null;
+      const end = size.readUInt32LE();
+      return end >= 12 && end <= 96 ? label.readUInt32LE(end - 4) : null;
+    } catch {
+      return null;
+    } finally {
+      if (token[0]) {
+        try {
+          closeHandle(token[0]);
+        } catch {}
+      }
+      try {
+        closeHandle(program);
+      } catch {}
+    }
+  };
+  const windowAt = (point) => {
+    if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y))
+      return null;
+    return winFromPoint(
+      BigInt.asIntN(
+        64,
+        (BigInt(Math.round(point.y) | 0) << 32n) |
+          BigInt.asUintN(32, BigInt(Math.round(point.x) | 0)),
+      ),
+    );
+  };
+  const ownRights = rights(process.pid);
+  const pidBuf = Buffer.alloc(4);
+  let checkedRights = {};
+  const mayUse = (...windowsToCheck) => {
+    if (ownRights == null) return;
+    for (const window of windowsToCheck) {
+      if (!window) continue;
+      pidBuf.fill(0);
+      if (!owner(window, pidBuf)) continue;
+      const pid = pidBuf.readUInt32LE();
+      if (!pid) continue;
+      if (checkedRights.pid !== pid)
+        checkedRights = { pid, level: rights(pid) };
+      if (checkedRights.level != null && checkedRights.level > ownRights)
+        throw Error(blocked);
+    }
+  };
   let attribute = null;
   try {
     attribute = ffi
@@ -249,18 +325,10 @@ function windows() {
   function isElevated() {
     if (cachedElevated !== undefined) return cachedElevated;
     let token = null;
-    let closeHandle = null;
     try {
-      const k32 = ffi.load("kernel32.dll");
-      const adv = ffi.load("advapi32.dll");
+      if (!k32 || !adv || !openProcessToken || !getTokenInfo || !closeHandle)
+        return (cachedElevated = null);
       const getCurrentProcess = k32.func("void *GetCurrentProcess()");
-      closeHandle = k32.func("int CloseHandle(void *)");
-      const openProcessToken = adv.func(
-        "int OpenProcessToken(void *, uint32, _Out_ void **)",
-      );
-      const getTokenInfo = adv.func(
-        "int GetTokenInformation(void *, int, _Out_ uint32 *, uint32, _Out_ uint32 *)",
-      );
       const outToken = [null];
       if (
         !openProcessToken(getCurrentProcess(), 0x0008, outToken) ||
@@ -269,12 +337,12 @@ function windows() {
         return (cachedElevated = null);
       }
       token = outToken[0];
-      const elevation = [0];
-      const retLen = [0];
+      const elevation = Buffer.alloc(4);
+      const retLen = Buffer.alloc(4);
       if (!getTokenInfo(token, 20, elevation, 4, retLen)) {
         return (cachedElevated = null);
       }
-      return (cachedElevated = elevation[0] !== 0);
+      return (cachedElevated = elevation.readUInt32LE(0) !== 0);
     } catch {
       return (cachedElevated = null);
     } finally {
@@ -316,6 +384,8 @@ function windows() {
   const scan = (code) =>
     mapScan(code, 0, kbLayout(owner(active(), null))) & 0xff;
   function key(code, down, unicode = false) {
+    // A key that is down has to come up again, whatever is in front by then.
+    if (down) mayUse(active());
     singleInputBuf.fill(0);
     singleInputBuf.writeUInt32LE(1, 0);
     singleInputBuf.writeUInt16LE(unicode ? 0 : code, 8);
@@ -325,8 +395,7 @@ function windows() {
       12,
     );
     singleInputBuf.writeBigUInt64LE(EVENT_TAG, 24);
-    if (!send(1, singleInputBuf, 40))
-      throw Error("Windows blocked input to this window.");
+    if (!send(1, singleInputBuf, 40)) throw Error(blocked);
   }
   function mouseInput(flags, data = 0) {
     singleInputBuf.fill(0);
@@ -334,8 +403,7 @@ function windows() {
     singleInputBuf.writeUInt32LE(data >>> 0, 16);
     singleInputBuf.writeUInt32LE(flags >>> 0, 20);
     singleInputBuf.writeBigUInt64LE(EVENT_TAG, 32);
-    if (!send(1, singleInputBuf, 40))
-      throw Error("Windows blocked input to this window.");
+    if (!send(1, singleInputBuf, 40)) throw Error(blocked);
   }
   return {
     active,
@@ -472,9 +540,10 @@ function windows() {
     waitForApprovalRelease: (options) => waitForApprovalRelease(held, options),
     waitForEnterRelease: (options) => waitForEnterRelease(held, options),
     move: (p) => {
-      if (!move(p.x, p.y)) throw Error("Windows could not move the pointer.");
+      if (!move(p.x, p.y)) throw Error(blocked);
     },
-    mouseDown(_p, button = "left") {
+    mouseDown(p, button = "left") {
+      mayUse(active(), windowAt(p));
       const pair = mouseFlags[button] || mouseFlags.left;
       heldButtons.add(button);
       mouseInput(pair[0]);
@@ -484,7 +553,8 @@ function windows() {
       heldButtons.delete(button);
       mouseInput(pair[1]);
     },
-    click(_p, button = "left", count = 1) {
+    click(p, button = "left", count = 1) {
+      mayUse(active(), windowAt(p));
       const [downFlag, upFlag] = mouseFlags[button] || mouseFlags.left;
       clickPairBuf.fill(0);
       clickPairBuf.writeUInt32LE(downFlag >>> 0, 20);
@@ -492,11 +562,11 @@ function windows() {
       clickPairBuf.writeUInt32LE(upFlag >>> 0, 40 + 20);
       clickPairBuf.writeBigUInt64LE(EVENT_TAG, 40 + 32);
       for (let i = 0; i < count; i++) {
-        if (send(2, clickPairBuf, 40) !== 2)
-          throw Error("Windows blocked input to this window.");
+        if (send(2, clickPairBuf, 40) !== 2) throw Error(blocked);
       }
     },
-    scroll: (dy = 0, dx = 0) => {
+    scroll(dy = 0, dx = 0) {
+      mayUse(active(), windowAt(this.cursorPixels()));
       if (dy) mouseInput(0x0800, -dy >>> 0);
       if (dx) mouseInput(0x1000, dx >>> 0);
     },

@@ -701,10 +701,17 @@ class Guard {
           }
           signal.throwIfAborted();
           // Where nobody counts, such as on Linux, it may have happened.
-          const did = (what, own) =>
-            at?.[what] == null ||
-            seen[what] == null ||
-            at[what] - seen[what] > +(allowed === own);
+          const did = (what, own) => {
+            const ownCount =
+              typeof allowed === "object" && allowed !== null
+                ? (allowed[what] ?? 0)
+                : +(allowed === own);
+            return (
+              at?.[what] == null ||
+              seen[what] == null ||
+              at[what] - seen[what] > ownCount
+            );
+          };
           const touched = did("clicks", "click") || did("strokes", "keys");
           area = keyArea(seen, at, touched);
           if (area === false) stale();

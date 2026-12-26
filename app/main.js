@@ -75,6 +75,7 @@ const {
   credentials,
   readKey,
   saveConfig,
+  forgetKey,
   codexModels,
   liveModels,
   slots,
@@ -143,7 +144,8 @@ const {
 } = require("./controls/review");
 const winCapture = require("./controls/win-capture");
 const { trustSystem } = require("./certificates");
-const { followSystemProxy, followProxy } = require("./proxy");
+const { followSystemProxy, followProxy, warmProvider } = require("./proxy");
+const { capturesOff } = require("./windows-capture");
 const { paste } = require("./paste");
 const { portalDisplay, portalSource } = require("./gnome");
 const { createShare, WorkScreen } = require("./share");
@@ -407,7 +409,7 @@ const guard = new Guard({
   movement,
   front: frontApp,
   approve: async (proposal) => {
-    let keyboard = false,
+    let pressed = 0,
       clicked = false;
     const spoken = await canHearAnswer(proposal.signal);
     const allowed = await approve(proposal, tr, {
@@ -428,10 +430,10 @@ const guard = new Guard({
         clicked = allow;
       },
       onShortcut: () => {
-        keyboard = true;
+        pressed++;
       },
     });
-    if (allowed && keyboard && driver.waitForApprovalRelease) {
+    if (allowed && pressed && driver.waitForApprovalRelease) {
       const origin = screen.getCursorScreenPoint();
       const window = driver.active();
       await driver.waitForApprovalRelease({
@@ -451,7 +453,7 @@ const guard = new Guard({
     // The click on Allow belongs to the review. Subsequent input still pauses.
     if (allowed && driver.gnome && !proposal.signal.aborted)
       await driver.reviewed();
-    return allowed && (clicked ? "click" : keyboard ? "keys" : true);
+    return allowed && { clicks: +clicked, strokes: pressed };
   },
   clicks: () => driver.clicks?.(),
   strokes: () => driver.strokes?.(),
@@ -843,8 +845,7 @@ handle("connect", async (choice) => {
 handle("forgetKey", () => {
   const slot = slots[provider()];
   if (!slot) return settings();
-  const next = { ...config, autoListen: false };
-  delete next[slot];
+  const next = { ...forgetKey(config, slot), autoListen: false };
   write(next);
   stop();
   refreshSettings();
@@ -1044,6 +1045,10 @@ async function show() {
   bar.show();
   bar.focus();
   ui("focus");
+  if (!waylandOnly && configured() && !busy && !voice) {
+    const mode = provider();
+    if (mode !== "chatgpt") void warmProvider(mode, config.customBaseUrl);
+  }
   if (waylandOnly && previous?.error) problem(previous.error.message);
   tellAboutUpdates();
 }
@@ -1199,6 +1204,17 @@ function clearOverlay() {
     overlayIdleTimer.unref?.();
   }
 }
+const screenSource = (sources) =>
+  workScreen.source(sources, (display) => {
+    if (typeof driver.screenNumber === "function" && display) {
+      try {
+        const pixels = displayPixels(screen, driver, display);
+        const idx = driver.screenNumber(pixels);
+        if (Number.isSafeInteger(idx)) return idx;
+      } catch {}
+    }
+    return driver.primaryScreen?.() ?? null;
+  });
 const sharing = createShare(async () => {
   const selected = driver.gnome && driver.portal.bounds;
   if (driver.gnome && !selected) return null;
@@ -1206,17 +1222,7 @@ const sharing = createShare(async () => {
     types: ["screen"],
     thumbnailSize: { width: 0, height: 0 },
   });
-  if (!driver.gnome)
-    return workScreen.source(sources, (display) => {
-      if (typeof driver.screenNumber === "function" && display) {
-        try {
-          const pixels = displayPixels(screen, driver, display);
-          const idx = driver.screenNumber(pixels);
-          if (Number.isSafeInteger(idx)) return idx;
-        } catch {}
-      }
-      return driver.primaryScreen?.() ?? null;
-    });
+  if (!driver.gnome) return screenSource(sources);
   return selected === driver.portal.bounds
     ? portalSource(sources, screen.getAllDisplays(), selected)
     : null;
@@ -1336,7 +1342,7 @@ function finish(message, kind = "done") {
     }, 15000);
     winHooksIdleTimer.unref?.();
     if (!numbers.active) globalShortcut.unregister("Escape");
-    ui("release");
+    releaseScreen();
     clearTimeout(idleTimer);
     idleTimer = setTimeout(() => {
       live?.close();
@@ -1458,66 +1464,110 @@ async function capture() {
   if (img.isEmpty()) throw Error("No screen image from the desktop.");
   return img;
 }
+const captureRefused =
+  "Opensky couldn’t see the screen. Check screen capture in Windows Settings.";
+let winStills = false;
+function releaseScreen() {
+  winStills = false;
+  ui("release");
+}
+async function grabStill() {
+  const display = shared();
+  const { width, height } = displayPixels(screen, driver, display);
+  const sources = await desktopCapturer.getSources({
+    types: ["screen"],
+    thumbnailSize: { width, height },
+  });
+  if (shared().id !== display.id) throw Error("Display changed. Ask again.");
+  const img = screenSource(sources)?.thumbnail;
+  if (!img || img.isEmpty()) throw Error(captureRefused);
+  return img;
+}
+function formatStill(img, kind, arg) {
+  let target = img;
+  const { width, height } = target.getSize();
+  if (kind === "crop") {
+    const x = Math.floor((width * arg.x) / 1000),
+      y = Math.floor((height * arg.y) / 1000);
+    return target
+      .crop({
+        x,
+        y,
+        width: Math.max(1, Math.floor((width * arg.w) / 1000)),
+        height: Math.max(1, Math.floor((height * arg.h) / 1000)),
+      })
+      .toDataURL();
+  }
+  if (Math.max(width, height) > 1440)
+    target = target.resize(
+      width >= height ? { width: 1440 } : { height: 1440 },
+    );
+  return "data:image/jpeg;base64," + target.toJPEG(78).toString("base64");
+}
 async function media(kind, arg) {
   if (driver.gnome && kind === "record") shared();
   if (compositor && kind !== "record") {
-    let img = await capture();
-    const { width, height } = img.getSize();
-    if (kind === "crop") {
-      const x = Math.floor((width * arg.x) / 1000),
-        y = Math.floor((height * arg.y) / 1000);
-      return img
-        .crop({
-          x,
-          y,
-          width: Math.max(1, Math.floor((width * arg.w) / 1000)),
-          height: Math.max(1, Math.floor((height * arg.h) / 1000)),
-        })
-        .toDataURL();
-    }
-    if (Math.max(width, height) > 1440)
-      img = img.resize(width >= height ? { width: 1440 } : { height: 1440 });
-    return "data:image/jpeg;base64," + img.toJPEG(78).toString("base64");
+    return formatStill(await capture(), kind, arg);
   }
   if (process.platform === "win32" && !compositor && kind !== "record") {
-    try {
-      const bounds = displayPixels(screen, driver, shared());
-      if (winCapture.available()) {
-        const shot =
-          kind === "crop"
-            ? winCapture.captureCrop(bounds, arg)
-            : winCapture.captureFrame(bounds, { maxDim: 1440, quality: 78 });
-        if (shot?.dataUrl) {
-          if (kind !== "crop")
-            cacheDecodedImage?.(shot.dataUrl, shot.image, shot.bitmap);
-          return shot.dataUrl;
+    if (capturesOff()) throw Error(captureRefused);
+    if (!winStills) {
+      try {
+        const bounds = displayPixels(screen, driver, shared());
+        if (winCapture.available()) {
+          const shot =
+            kind === "crop"
+              ? winCapture.captureCrop(bounds, arg)
+              : winCapture.captureFrame(bounds, { maxDim: 1440, quality: 78 });
+          if (shot?.dataUrl) {
+            if (kind !== "crop")
+              cacheDecodedImage?.(shot.dataUrl, shot.image, shot.bitmap);
+            return shot.dataUrl;
+          }
         }
-      }
-      if (guard?.access?.can?.("capture")) {
-        const shot = await guard.access.capture({
-          ...bounds,
-          ...(kind === "crop"
-            ? { crop: arg, format: "png" }
-            : { maxDim: 1440, quality: 78, format: "jpeg" }),
-        });
-        if (shot?.image) return shot.image;
-      }
-    } catch {}
+        if (guard?.access?.can?.("capture")) {
+          const shot = await guard.access.capture({
+            ...bounds,
+            ...(kind === "crop"
+              ? { crop: arg, format: "png" }
+              : { maxDim: 1440, quality: 78, format: "jpeg" }),
+          });
+          if (shot?.image) return shot.image;
+        }
+      } catch {}
+    } else {
+      return formatStill(await grabStill(), kind, arg);
+    }
   }
-  return new Promise((resolve, reject) => {
-    const id = ++requestId;
-    const timer = setTimeout(
-      () => requests.get(id)?.(null, "Screen capture timed out."),
-      25000,
-    );
-    requests.set(id, (value, error) => {
-      clearTimeout(timer);
-      requests.delete(id);
-      if (error) reject(Error(error));
-      else resolve(value);
+  try {
+    return await new Promise((resolve, reject) => {
+      const id = ++requestId;
+      // Don't say that it timed out. That would read like a lost connection.
+      const timer = setTimeout(
+        () => requests.get(id)?.(null, "Opensky couldn’t see the screen."),
+        25000,
+      );
+      requests.set(id, (value, error) => {
+        clearTimeout(timer);
+        requests.delete(id);
+        if (error) reject(Error(error));
+        else resolve(value);
+      });
+      ui("media", { id, kind, arg, fresh: driver.gnome && kind === "record" });
     });
-    ui("media", { id, kind, arg, fresh: driver.gnome && kind === "record" });
-  });
+  } catch (error) {
+    if (
+      process.platform === "win32" &&
+      !compositor &&
+      kind !== "record" &&
+      error?.message === captureRefused &&
+      !capturesOff()
+    ) {
+      winStills = true;
+      return formatStill(await grabStill(), kind, arg);
+    }
+    throw error;
+  }
 }
 function mark(s) {
   const win = ensureOverlay();
@@ -1863,6 +1913,7 @@ async function execute(
   };
   let batchWindow = driver.active?.() ?? null;
   let hadWaitSinceFrame = false;
+  let batchMutated = false;
   let pendingVerify = null;
   try {
     for (const [index, step] of steps.entries()) {
@@ -2141,7 +2192,9 @@ async function execute(
           !batchWindow || (driver.active?.() ?? null) === batchWindow;
         const freshMs =
           !before.reviewed && !parked && !hadWaitSinceFrame && sameWindow
-            ? 450
+            ? index > 0 && batchMutated
+              ? 15000
+              : 450
             : 0;
         await guard.recheck(before, s, { freshMs });
         if (
@@ -2200,6 +2253,26 @@ async function execute(
             { blockingModal: modal },
           );
         }
+      }
+      const next = steps[index + 1];
+      let beforeClickPatch = null;
+      const adaptiveClickWait =
+        !localOnly &&
+        !config.slow &&
+        process.platform === "win32" &&
+        !compositor &&
+        a.includes("click") &&
+        (next?.action === "drag" || next?.action === "type") &&
+        Number.isFinite(s.x) &&
+        Number.isFinite(s.y) &&
+        winCapture.available();
+      if (adaptiveClickWait) {
+        try {
+          beforeClickPatch = winCapture.capturePatchBgra(
+            displayPixels(screen, driver, shared()),
+            { x: s.x, y: s.y },
+          );
+        } catch {}
       }
       if (a.includes("click")) {
         const inputStarted = timings ? performance.now() : 0;
@@ -2326,7 +2399,6 @@ async function execute(
         }
       }
       if (a === "type") guard.wrote(s.text);
-      const next = steps[index + 1];
       const samePointerFamily =
         (a === "drag" && next?.action === "drag") ||
         ((a === "click" || a === "middle_click") &&
@@ -2342,17 +2414,35 @@ async function execute(
       if (!localOnly && next?.action === "wait" && mutates(s)) {
         pendingVerify = { step: s, arrived };
       } else if (deferVerify) {
+        batchMutated = true;
         await delay(
           config.slow ? 120 : a === "drag" && next?.action === "drag" ? 18 : 10,
         );
       } else {
+        if (mutates(s)) batchMutated = true;
         const settleMs = config.slow
           ? 250
           : a.includes("click") &&
               (next?.action === "drag" || next?.action === "type")
             ? 140
             : 25;
-        if (!localOnly) await delay(settleMs);
+        if (!localOnly) {
+          if (beforeClickPatch && settleMs === 140) {
+            const phys = displayPixels(screen, driver, shared());
+            const deadline = performance.now() + 140;
+            while (performance.now() < deadline) {
+              await delay(20);
+              if (token !== epoch) throw Error("Cancelled");
+              const afterPatch = winCapture.capturePatchBgra(phys, {
+                x: s.x,
+                y: s.y,
+              });
+              if (winCapture.patchesDiffer(beforeClickPatch, afterPatch)) break;
+            }
+          } else {
+            await delay(settleMs);
+          }
+        }
         await verify();
         hadWaitSinceFrame = false;
         batchWindow = driver.active?.() ?? null;
@@ -2430,6 +2520,7 @@ function connect() {
     tr: trace,
     provider: mode,
     model: modelSettings(config, providerEnv)[mode],
+    fallbackModels: config.fallbackModels?.[mode],
     ...(mode === "custom" ? { baseUrl: config.customBaseUrl } : {}),
     ...(mode === "here" ? { server: () => onDevice.start() } : {}),
     speed: config.speed,
@@ -2477,7 +2568,7 @@ function connect() {
       const end = () =>
         finish(
           tr(message),
-          acted && message.length <= 48 && !/[\n?]/.test(message)
+          acted && message.length <= 48 && !/[\n?]|^Paused\b/.test(message)
             ? "done"
             : "reply",
         );
@@ -2658,17 +2749,16 @@ async function startListening(requested, automatic) {
   watchEscape();
   return { capture: !compositor, rate: client.rate || 24000 };
 }
-// Prepare the local CLI during typing. No microphone, frames or prompt are sent.
+// Prepare the local CLI or HTTP/TLS connection pool during typing.
+// No microphone, frames or prompt are sent.
 ipcMain.on("warm", () => {
-  if (
-    waylandOnly ||
-    !configured() ||
-    provider() !== "chatgpt" ||
-    live ||
-    busy ||
-    voice
-  )
+  if (waylandOnly || !configured() || busy || voice) return;
+  const mode = provider();
+  if (mode !== "chatgpt") {
+    void warmProvider(mode, config.customBaseUrl);
     return;
+  }
+  if (live) return;
   try {
     const candidate = connect();
     const report = candidate.error;
@@ -3721,6 +3811,7 @@ else
             const lease = ctrl
               ? controlLeases.save({
                   frameId: null,
+                  lastImageFrameId: frameRing.latest()?.frameId ?? null,
                   items: ctrl.items,
                   truncated: ctrl.truncated,
                   windowId: ctrl.windowId,
@@ -3737,6 +3828,7 @@ else
               displayId,
               scaleFactor,
               latestFrameId: frameRing.latest()?.frameId ?? null,
+              controlsFrameId: lease?.frameId ?? null,
               timings: buildTimings(),
               ...(ocr
                 ? {
@@ -3807,6 +3899,7 @@ else
               const lease = ctrl
                 ? controlLeases.save({
                     frameId: null,
+                    lastImageFrameId: frameRing.latest()?.frameId ?? null,
                     items: ctrl.items,
                     truncated: ctrl.truncated,
                     windowId: ctrl.windowId,
@@ -3825,6 +3918,7 @@ else
                 displayId,
                 scaleFactor,
                 latestFrameId: frameRing.latest()?.frameId ?? null,
+                controlsFrameId: lease?.frameId ?? null,
                 timings: buildTimings(),
                 ...(ocr
                   ? {
@@ -3882,7 +3976,7 @@ else
                   includeContainers,
                 })
               : null;
-            if (!busy && !voice && !compositor) ui("release");
+            if (!busy && !voice && !compositor) releaseScreen();
             return {
               ...snapshot,
               imageDataUrl,
@@ -3902,6 +3996,7 @@ else
                     controls: lease.list,
                     controlsTruncated: lease.truncated,
                     controlsLeaseId: lease.leaseId,
+                    controlsFrameId: lease.frameId,
                     controlsMode,
                     ...(controlRootId ? { controlRootId } : {}),
                   }
@@ -3932,7 +4027,7 @@ else
         refreshSettings();
         presence.refresh();
       });
-    presence = new Presence({ state: presenceState, choose, open: show, tr });
+    presence = new Presence({ state: presenceState, choose, tr });
     applyPresence();
     if (!waylandOnly) updates.schedule(config.automaticUpdates);
     // macOS activates the app on its first launch. That must not reveal a

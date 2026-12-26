@@ -259,6 +259,11 @@ const korean = {
     "키가 삭제되거나 교체되었을 수 있습니다. 계속하려면 새 키를 붙여넣으세요.",
   "Paste a new key": "새 키 붙여넣기",
   "Can’t reach {service}": "{service}에 연결할 수 없습니다",
+  "The AI sent something Opensky can’t use. Try again, or use another AI.":
+    "AI가 보낸 내용을 Opensky가 사용할 수 없습니다. 다시 시도하거나 다른 AI를 사용하세요.",
+  "Opensky can’t do one of these steps. Say it another way, or use another AI.":
+    "Opensky가 이 단계 중 하나를 할 수 없습니다. 다르게 말하거나 다른 AI를 사용하세요.",
+  "Opensky couldn’t see the screen.": "Opensky가 화면을 볼 수 없습니다.",
   "Check your internet connection. Quick commands like “Scroll down” still work.":
     "인터넷 연결을 확인하세요. “아래로 스크롤” 같은 빠른 명령은 계속 작동합니다.",
   "Your server isn’t answering": "서버가 응답하지 않습니다",
@@ -639,7 +644,10 @@ const korean = {
   "{keys} allows. Esc cancels.": "{keys} 키로 허용하고 Esc 키로 취소합니다.",
   "Waiting for you": "응답을 기다리는 중",
   "Scroll to the end first": "먼저 끝까지 스크롤하세요",
+  "Scroll to the end first, or press {keys}":
+    "먼저 끝까지 스크롤하거나 {keys}을(를) 누르세요",
   "Starting voice…": "음성 인식 시작 중…",
+  "Trying backup model…": "예비 모델로 전환 중…",
 
   "Part of Opensky’s voice is missing. Install Opensky again to use it. You can still type.":
     "Opensky의 음성 인식 구성 요소가 일부 없습니다. 사용하려면 Opensky를 다시 설치하세요. 텍스트 입력은 계속 사용할 수 있습니다.",
@@ -660,6 +668,10 @@ const korean = {
     "scroll, screenshot, open 또는 label을 사용하세요.",
   "Paused · The target changed. Ask again.":
     "일시 중지 · 대상이 변경되었습니다. 다시 요청하세요.",
+  "Paused · This is taking a while. Check the screen, then carry on if it’s going well.":
+    "일시 중지 · 시간이 오래 걸리고 있습니다. 화면을 확인하고 잘 진행되고 있으면 계속하세요.",
+  "Paused · Repeated actions made no progress.":
+    "일시 중지 · 반복된 동작에 진전이 없습니다.",
   "Paused · Input monitor stopped. Ask again.":
     "일시 중지 · 입력 모니터가 중지되었습니다. 다시 요청하세요.",
 
@@ -1028,6 +1040,11 @@ const simplifiedChinese = {
     "它可能已被删除或替换。请粘贴新密钥以继续。",
   "Paste a new key": "粘贴新密钥",
   "Can’t reach {service}": "无法连接 {service}",
+  "The AI sent something Opensky can’t use. Try again, or use another AI.":
+    "Opensky 无法使用 AI 发来的内容。请重试，或使用其他 AI。",
+  "Opensky can’t do one of these steps. Say it another way, or use another AI.":
+    "Opensky 无法完成其中一个步骤。请换一种说法，或使用其他 AI。",
+  "Opensky couldn’t see the screen.": "Opensky 无法看到屏幕。",
   "Check your internet connection. Quick commands like “Scroll down” still work.":
     "请检查网络连接。“向下滚动”等快捷指令仍然可用。",
   "Your server isn’t answering": "你的服务器没有响应",
@@ -1389,7 +1406,9 @@ const simplifiedChinese = {
   "{keys} allows. Esc cancels.": "按 {keys} 允许，按 Esc 取消。",
   "Waiting for you": "等待你的回应",
   "Scroll to the end first": "请先滚动到末尾",
+  "Scroll to the end first, or press {keys}": "请先滚动到末尾，或按 {keys}",
   "Starting voice…": "正在启动语音识别…",
+  "Trying backup model…": "正在切换备用模型…",
 
   "Part of Opensky’s voice is missing. Install Opensky again to use it. You can still type.":
     "Opensky 的语音识别组件不完整。要使用语音，请重新安装 Opensky。仍可输入文字。",
@@ -1406,6 +1425,9 @@ const simplifiedChinese = {
     "请使用 scroll、screenshot、open 或 label。",
   "Paused · The target changed. Ask again.":
     "已暂停 · 目标已改变，请重新发出指令。",
+  "Paused · This is taking a while. Check the screen, then carry on if it’s going well.":
+    "已暂停 · 这个任务用时较长。请查看屏幕，如果进展顺利，请选择“继续”。",
+  "Paused · Repeated actions made no progress.": "已暂停 · 重复操作没有进展。",
   "Paused · Input monitor stopped. Ask again.":
     "已暂停 · 输入监视器已停止，请重新发出指令。",
 
@@ -1831,6 +1853,11 @@ const traditionalChinese = {
     "它可能已被刪除或替換。請貼上新金鑰以繼續。",
   "Paste a new key": "貼上新金鑰",
   "Can’t reach {service}": "無法連接 {service}",
+  "The AI sent something Opensky can’t use. Try again, or use another AI.":
+    "Opensky 無法使用 AI 傳來的內容。請再試一次，或使用其他 AI。",
+  "Opensky can’t do one of these steps. Say it another way, or use another AI.":
+    "Opensky 無法完成其中一個步驟。請換個說法，或使用其他 AI。",
+  "Opensky couldn’t see the screen.": "Opensky 無法看到螢幕。",
   "Check your internet connection. Quick commands like “Scroll down” still work.":
     "請檢查網路連線。「向下捲動」等快速指令仍然可用。",
   "Your server isn’t answering": "你的伺服器沒有回應",
@@ -2193,7 +2220,9 @@ const traditionalChinese = {
   "{keys} allows. Esc cancels.": "按 {keys} 允許，按 Esc 取消。",
   "Waiting for you": "正在等你回應",
   "Scroll to the end first": "請先捲動到最後",
+  "Scroll to the end first, or press {keys}": "請先捲動到最後，或按 {keys}",
   "Starting voice…": "正在啟動語音辨識…",
+  "Trying backup model…": "正在切換備用模型…",
 
   "Part of Opensky’s voice is missing. Install Opensky again to use it. You can still type.":
     "Opensky 的語音辨識元件不完整。若要使用語音，請重新安裝 Opensky。仍可輸入文字。",
@@ -2210,6 +2239,9 @@ const traditionalChinese = {
     "請使用 scroll、screenshot、open 或 label。",
   "Paused · The target changed. Ask again.":
     "已暫停 · 目標已變更，請重新發出指令。",
+  "Paused · This is taking a while. Check the screen, then carry on if it’s going well.":
+    "已暫停 · 這項工作需要較長時間。請查看螢幕，如果進展順利，請選擇「繼續」。",
+  "Paused · Repeated actions made no progress.": "已暫停 · 重複操作沒有進展。",
   "Paused · Input monitor stopped. Ask again.":
     "已暫停 · 輸入監視器已停止，請重新發出指令。",
 

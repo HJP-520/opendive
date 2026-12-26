@@ -134,11 +134,19 @@ function hints(items) {
   );
 }
 
-function hit(items, x, y) {
-  const matches = items.filter(
-    (c) => x >= c.left && y >= c.top && x < c.left + c.w && y < c.top + c.h,
-  );
+// An entry in a list can have buttons of its own, and share its name with one.
+// It only counts where there's nothing else.
+function only(matches) {
+  if (matches.length > 1)
+    matches = matches.filter((c) => c.role !== "listitem");
   return matches.length === 1 ? matches[0] : null;
+}
+function hit(items, x, y) {
+  return only(
+    items.filter(
+      (c) => x >= c.left && y >= c.top && x < c.left + c.w && y < c.top + c.h,
+    ),
+  );
 }
 
 function pointTarget(text, language = "auto", limit = 96) {
@@ -172,7 +180,7 @@ function findLabel(items, { label, button }) {
       );
     return fullName === query || fullName + " " + role === query;
   });
-  return matches.length === 1 ? matches[0] : null;
+  return only(matches);
 }
 module.exports = {
   controlMap,

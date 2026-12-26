@@ -45,8 +45,8 @@ function entries({ tr, busy, listening, fix, keys, updates, settings }) {
 
 // Where Opensky lives: the menu bar or tray, the Dock or taskbar, or both.
 class Presence {
-  constructor({ state, choose, open, tr }) {
-    Object.assign(this, { state, choose, open, tr });
+  constructor({ state, choose, tr }) {
+    Object.assign(this, { state, choose, tr });
     this.tip = "Opensky";
     ipcMain.on("menu:size", (event, height) => {
       if (event.sender !== this.menu?.webContents) return;
@@ -64,6 +64,10 @@ class Presence {
   pick(id) {
     // Only what the menu offered. A page can't ask for anything else.
     if (entries(this.state()).some((item) => item.id === id)) this.choose(id);
+  }
+  // A click on the icon does the same as “Ask Opensky” in the menu.
+  open() {
+    this.choose("show");
   }
   template() {
     return entries(this.state()).map((item) =>

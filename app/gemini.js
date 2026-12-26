@@ -1,7 +1,13 @@
 const { ProxiedSocket } = require("./proxy");
 const { isDeepStrictEqual } = require("node:util");
 const { setTimeout: delay } = require("node:timers/promises");
-const { validate, validateModel, local } = require("./commands");
+const {
+  validate,
+  validateModel,
+  local,
+  maxRounds,
+  longPause,
+} = require("./commands");
 const { matchLabel, readWords } = require("./pointing");
 const { isLoud } = require("./speech");
 const { google, router } = require("./gemini-wire");
@@ -437,8 +443,8 @@ class Gemini {
     if (calls.every((c) => this.seen.has(c.id))) return;
     const single = !!(turn.builtin || turn.target);
     if (single && turn.pending) return;
-    if (turn.pending || turn.rounds + calls.length > 20)
-      throw Error("Paused. Ask to continue.");
+    if (turn.pending) throw Error("Paused. Ask to continue.");
+    if (turn.rounds + calls.length > maxRounds) throw Error(longPause);
     const ids = new Set();
     const batches = calls.map((c) => {
       if (

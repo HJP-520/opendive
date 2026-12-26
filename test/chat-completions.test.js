@@ -508,3 +508,84 @@ test("a gateway server error does not imply a missing model or retry the request
     assert.deepEqual(client.history, []);
   }
 });
+
+test("thinking models preserve reasoning_content across history including Opensky-written replies", async () => {
+  const seen = [];
+  let turn = 0;
+  const client = makeClient(async (_url, init) => {
+    seen.push(JSON.parse(init.body).messages);
+    turn++;
+    return Response.json({
+      choices: [
+        {
+          finish_reason: "stop",
+          message: {
+            role: "assistant",
+            content: turn === 1 ? "First answer." : "Second answer.",
+            ...(turn === 1 ? { reasoning_content: "thought-1" } : {}),
+          },
+        },
+      ],
+    });
+  }, []);
+  client.done = () => {};
+  await client.ask("first");
+  client.remember("stop", "Stopped.");
+  await client.ask("second");
+  assert.equal(seen[1][2].reasoning_content, "thought-1");
+  assert.equal(seen[1][4].reasoning_content, "");
+});
+
+test("invalid inspect region gets one self-correction without aborting the turn", async () => {
+  const errors = [],
+    answers = [];
+  let turn = 0;
+  const client = makeClient(async () => {
+    turn++;
+    if (turn === 1) {
+      return toolResponse(
+        JSON.stringify({
+          steps: [
+            {
+              action: "inspect",
+              x: 900,
+              y: 900,
+              w: 300,
+              h: 300,
+              effect: "none",
+            },
+          ],
+        }),
+        "tool_calls",
+      );
+    }
+    return Response.json({
+      choices: [{ finish_reason: "stop", message: { content: "Recovered." } }],
+    });
+  }, errors);
+  client.done = (text) => answers.push(text);
+  await client.ask("Read the icon");
+  assert.deepEqual(errors, []);
+  assert.deepEqual(answers, ["Recovered."]);
+  assert.equal(turn, 2);
+});
+
+test("same-provider fallbackModels retries on 429/503 during the first round only", async () => {
+  const errors = [],
+    answers = [],
+    models = [];
+  const client = makeClient(async (_url, init) => {
+    const body = JSON.parse(init.body);
+    models.push(body.model);
+    if (models.length === 1) return new Response("busy", { status: 429 });
+    return Response.json({
+      choices: [{ finish_reason: "stop", message: { content: "Backup OK." } }],
+    });
+  }, errors);
+  client.fallbackModels = ["backup/model"];
+  client.done = (text) => answers.push(text);
+  await client.ask("Hello");
+  assert.deepEqual(models, ["vision/model", "backup/model"]);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(answers, ["Backup OK."]);
+});

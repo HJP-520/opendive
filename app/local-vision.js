@@ -1,5 +1,13 @@
 const { conversation } = require("./conversation");
-const { LocalCommands, validate, validateModel, tool } = require("./commands");
+const {
+  LocalCommands,
+  validate,
+  validateModel,
+  tool,
+  InvalidCloseup,
+  maxRounds,
+  longPause,
+} = require("./commands");
 const { complete } = require("./complete");
 const { pointTarget } = require("./controls/map");
 const { instructions } = require("./realtime");
@@ -316,7 +324,7 @@ class LocalVision {
         acted = false,
         last,
         retry;
-      for (let i = 0; i < 20; i++) {
+      for (let i = 0; i < maxRounds; i++) {
         this.arm();
         this.status(dialogue ? "Thinking locally…" : "Looking…");
         if (this.here) await this.server();
@@ -418,7 +426,9 @@ class LocalVision {
           retry =
             "Opensky rejected those steps before running them: " +
             e.message +
-            ". Nothing changed on screen. Reply again for the same request and follow the schema exactly.";
+            ". " +
+            (e instanceof InvalidCloseup && e.hint ? e.hint + " " : "") +
+            "Nothing changed on screen. Reply again for the same request and follow the schema exactly.";
           continue;
         }
         const result = await (dispatch ? dispatch(checked) : this.act(checked));
@@ -426,7 +436,7 @@ class LocalVision {
         acted = true;
         if (result) messages.push({ role: "user", content: result });
       }
-      throw Error("Paused after 20 steps. Ask to continue.");
+      throw Error(longPause);
     } catch (e) {
       if (!signal.aborted)
         this.fail(

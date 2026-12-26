@@ -128,3 +128,15 @@ test("approval prompt removes signal listeners on every settlement path", async 
   await assert.rejects(closed, /Action cancelled/);
   assert.equal(count(), 0);
 });
+
+test("terminal approval times out after 24 seconds", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const current = terminal();
+  const approve = terminalApprover({
+    open: () => current.open(),
+    code: () => "4821",
+  });
+  const pending = approve(steps);
+  t.mock.timers.tick(24000);
+  await assert.rejects(pending, /Nobody answered within 24 seconds/);
+});

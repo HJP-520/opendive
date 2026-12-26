@@ -1,6 +1,11 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { systemProxy, proxyIn, proxyVariables } = require("../app/proxy");
+const {
+  systemProxy,
+  proxyIn,
+  proxyVariables,
+  warmOrigin,
+} = require("../app/proxy");
 
 test("proxyIn parses PAC/system proxy answers safely", () => {
   for (const [answer, expected] of [
@@ -55,4 +60,57 @@ test("proxyVariables preserves user overrides and sets HTTPS_PROXY + NO_PROXY", 
   });
   assert.deepEqual(proxyVariables({ PATH: "/bin" }, null), {});
   assert.deepEqual(proxyVariables({ HTTPS_PROXY: "http://custom:80" }, to), {});
+});
+
+test("warmOrigin sends headerless HEAD, enforces cooldown, deduplicates, and ignores errors", async () => {
+  const calls = [];
+  let clock = 1000;
+  const req = async (url, init) => {
+    calls.push({ url, init });
+    await new Promise((r) => setTimeout(r, 15));
+    return { body: { cancel: async () => {} } };
+  };
+  const [a, b] = await Promise.all([
+    warmOrigin("https://warm-test.example/v1/chat", {
+      request: req,
+      cooldownMs: 10000,
+      now: () => clock,
+    }),
+    warmOrigin("https://warm-test.example/v1/models", {
+      request: req,
+      cooldownMs: 10000,
+      now: () => clock,
+    }),
+  ]);
+  assert.equal(a, true);
+  assert.equal(b, true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "https://warm-test.example/");
+  assert.equal(calls[0].init.method, "HEAD");
+  assert.equal(calls[0].init.headers, undefined);
+  assert.equal(
+    await warmOrigin("https://warm-test.example/", {
+      request: req,
+      cooldownMs: 10000,
+      now: () => clock + 5000,
+    }),
+    false,
+  );
+  assert.equal(
+    await warmOrigin("http://example.com/", {
+      request: req,
+      cooldownMs: 10000,
+      now: () => clock + 20000,
+    }),
+    false,
+  );
+  assert.equal(
+    await warmOrigin("https://fail-test.example/", {
+      request: async () => {
+        throw Error("offline");
+      },
+      now: () => clock,
+    }),
+    false,
+  );
 });

@@ -265,12 +265,76 @@ function createWinCapture({
     return { dataUrl: image.toDataURL(), image, bitmap, width, height };
   }
 
+  function capturePatchBgra(bounds, normPoint, { radiusPx = 48 } = {}) {
+    if (
+      !bounds ||
+      !normPoint ||
+      !Number.isFinite(bounds.x) ||
+      !Number.isFinite(bounds.y) ||
+      !(bounds.width > 0) ||
+      !(bounds.height > 0) ||
+      !Number.isFinite(normPoint.x) ||
+      !Number.isFinite(normPoint.y)
+    ) {
+      return null;
+    }
+    const r = Math.max(8, Math.min(96, Math.round(radiusPx)));
+    const fullW = Math.round(bounds.width);
+    const fullH = Math.round(bounds.height);
+    const cx = Math.min(
+      fullW - 1,
+      Math.max(0, Math.round((normPoint.x * fullW) / 1000)),
+    );
+    const cy = Math.min(
+      fullH - 1,
+      Math.max(0, Math.round((normPoint.y * fullH) / 1000)),
+    );
+    const left = Math.max(0, cx - r);
+    const top = Math.max(0, cy - r);
+    const right = Math.min(fullW, cx + r);
+    const bottom = Math.min(fullH, cy + r);
+    const width = Math.max(1, right - left);
+    const height = Math.max(1, bottom - top);
+    const bitmap = grabRegion(
+      Math.round(bounds.x) + left,
+      Math.round(bounds.y) + top,
+      width,
+      height,
+      width,
+      height,
+      false,
+    );
+    return bitmap ? { bitmap, width, height } : null;
+  }
+
   return {
     available: () => init(),
     captureFrame,
     captureCrop,
+    capturePatchBgra,
     dispose,
   };
 }
 
-module.exports = { createWinCapture, ...createWinCapture() };
+function patchesDiffer(
+  a,
+  b,
+  { minChangedPixels = 10, channelThreshold = 48 } = {},
+) {
+  if (!a?.bitmap || !b?.bitmap) return false;
+  if (a.width !== b.width || a.height !== b.height) return true;
+  const bufA = a.bitmap;
+  const bufB = b.bitmap;
+  const len = Math.min(bufA.length, bufB.length);
+  let changed = 0;
+  for (let i = 0; i + 3 < len; i += 4) {
+    const diff =
+      Math.abs(bufA[i] - bufB[i]) +
+      Math.abs(bufA[i + 1] - bufB[i + 1]) +
+      Math.abs(bufA[i + 2] - bufB[i + 2]);
+    if (diff > channelThreshold && ++changed >= minChangedPixels) return true;
+  }
+  return false;
+}
+
+module.exports = { createWinCapture, patchesDiffer, ...createWinCapture() };

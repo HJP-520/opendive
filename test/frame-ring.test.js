@@ -117,6 +117,13 @@ test("publicControls sanitizes UIA controls and createControlLeaseStore resolves
   assert.equal(store.size, 0);
   const l4 = store.save({ frameId: null, items: [sampleItems[1]] });
   assert.equal(l4.leaseId, 4);
+  const l5 = store.save({
+    frameId: null,
+    lastImageFrameId: 25,
+    items: [sampleItems[1]],
+  });
+  assert.equal(store.resolve("c1", { sourceFrameId: 25 }).lease, l5);
+  assert.equal(store.resolve("c1", { leaseId: l5.leaseId }).lease, l5);
 
   const containerItems = [
     ...sampleItems,

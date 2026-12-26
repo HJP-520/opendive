@@ -81,6 +81,20 @@ function normalize(text) {
     .replace(/[。.!！?？؟۔।።]+$/u, "")
     .trim();
 }
+// Match only the whole command, in any language, whichever one is selected. Keep
+// every character inside the words.
+const stopText = (text) =>
+  normalize(
+    String(text ?? "")
+      .replaceAll("’", "'")
+      .replace(/^\s*¡/u, ""),
+  );
+const stops = new Set(
+  Object.values(phrases).flatMap(({ stop }) =>
+    stop ? [stop].flat().map(stopText) : [],
+  ),
+);
+const spokenStop = (text) => stops.has(stopText(text));
 // Never fuzzy-match a transcript or treat a fragment of a request as an action.
 // Keep the phrasebook limited to scroll and opening two known applications.
 const shortcuts = new Map();
@@ -148,4 +162,5 @@ module.exports = {
   languageCode,
   whisperLanguage,
   quickCommand,
+  spokenStop,
 };

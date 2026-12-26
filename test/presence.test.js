@@ -89,3 +89,10 @@ test("beside falls back to cursor anchor when Windows 11 overflow tray icon boun
   assert.equal(placed.x, 1200 - 125);
   assert.equal(placed.y, 840 - 300 - 10);
 });
+
+test("Presence.open routes through choose('show')", () => {
+  const chosen = [];
+  const p = { choose: (id) => chosen.push(id) };
+  Presence.prototype.open.call(p);
+  assert.deepEqual(chosen, ["show"]);
+});

@@ -65,6 +65,7 @@ test("provider settings survive isolation without exposing values to the UI", ()
     settings,
   );
   assert.equal(readKey("api", updated, storage, settings), "replacement");
+  assert.equal(credentials(updated, settings).api.env, null);
   const cleared = saveConfig(
     updated,
     { provider: "api", model: "new", preferences: "", key: "", remove: true },
@@ -72,6 +73,10 @@ test("provider settings survive isolation without exposing values to the UI", ()
     settings,
   );
   assert.equal(readKey("api", cleared, storage, settings), "synthetic-openai");
+  assert.equal(credentials(cleared, settings).api.env, "OPENAI_API_KEY");
+  const { forgetKey } = require("../app/providers");
+  const forgotten = forgetKey(updated, "secret");
+  assert.equal(credentials(forgotten, settings).api.env, "OPENAI_API_KEY");
   assert(!JSON.stringify(credentials(config, settings)).includes("synthetic-"));
   assert.equal(settings.PATH, undefined);
   assert.equal(settings.CODEX_API_KEY, undefined);

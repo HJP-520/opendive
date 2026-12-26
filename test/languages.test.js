@@ -8,6 +8,7 @@ const {
   languageInstructions,
   languageCode,
   whisperLanguage,
+  spokenStop,
 } = require("../app/languages");
 const phrases = require("../app/phrases.json");
 const { defaults, saveConfig } = require("../app/providers");
@@ -117,6 +118,14 @@ test("Chinese commands accept either script without changing examples or matchin
   const examples = (id) => languageCatalog().find((l) => l.id === id).examples;
   assert.equal(examples("zh-Hans")[0], "向下滚动");
   assert.equal(examples("zh-Hant")[0], "向下捲動");
+});
+
+test("spokenStop recognizes standalone stop words across bundled languages", () => {
+  for (const word of ["Stop", "¡Para!", "Arrête", "停止", "중지", "থামো"]) {
+    assert.equal(spokenStop(word), true, word);
+  }
+  assert.equal(spokenStop("Para la música"), false);
+  assert.equal(spokenStop("Stop the timer"), false);
 });
 
 test("Whisper receives the correct token and keeps original scripts", async () => {

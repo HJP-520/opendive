@@ -7,7 +7,10 @@ const { cleanName, containerRoles, focusData } = require("./map");
 const helperSource = fs
   .readFileSync(nativePath.join(__dirname, "windows-helper.cs"), "utf8")
   .split(/\r?\n#if HELPER_EXE\b/)[0]
-  .trim();
+  .split(/\r?\n/)
+  .map((line) => line.trim())
+  .filter((line) => line && !line.startsWith("//"))
+  .join("\n");
 
 function resolveHelperExe() {
   if (process.platform !== "win32") return null;
@@ -108,11 +111,24 @@ while ($true) {
       $writer.WriteLine((ConvertTo-Json -InputObject $focus -Depth 4 -Compress))
       continue
     }
-    $view = [ActiveWindow]::new($request.self)
+    if ($request.headless -and $request.allowBackgroundTab -and $request.window) {
+      $view = [ActiveWindow]::new($request.self, [string]$request.window)
+    } else {
+      $view = [ActiveWindow]::new($request.self)
+    }
+    $allowBgTab = [bool]($request.headless -and $request.allowBackgroundTab)
+    $controlId = if ($request.controlId) { [string]$request.controlId } else { '' }
     $ok = $true
     if ($request.window) {
       if ($request.window -cne $view.window) { $ok = $false }
-      else { $view.Probe($request.x, $request.y, [bool]$request.headless) }
+      elseif ($allowBgTab -and $controlId -and $view.backgroundTab) {
+        $view.ProbeBackgroundTab($controlId)
+      } else {
+        $view.Probe($request.x, $request.y, [bool]$request.headless)
+        if ($allowBgTab -and $controlId -and $view.controls.Count -eq 0) {
+          $view.ProbeBackgroundTab($controlId)
+        }
+      }
     } elseif ($request.probe) {
       $view.Probe([int]$request.x, [int]$request.y, $false)
     } else {
@@ -120,7 +136,8 @@ while ($true) {
       $rootId = if ($request.rootId) { [string]$request.rootId } else { '' }
       $view.Walk([bool]$request.named, $mode, $rootId)
     }
-    if (-not $ok -or -not $view.Active()) {
+    $validWindow = if ($allowBgTab -and $view.backgroundTab) { $view.Alive() } else { $view.Active() }
+    if (-not $ok -or -not $validWindow) {
       $writer.WriteLine('null')
       continue
     }
@@ -474,7 +491,13 @@ function createAdapter(
       request.x = Math.floor(expected.x + expected.width / 2);
       request.y = Math.floor(expected.y + expected.height / 2);
       request.press = press;
-      if (allowHeadless) request.headless = true;
+      if (allowHeadless) {
+        request.headless = true;
+        if (expected.role === "tab") {
+          request.allowBackgroundTab = true;
+          request.controlId = expected.id;
+        }
+      }
     }
     return {
       ok: true,

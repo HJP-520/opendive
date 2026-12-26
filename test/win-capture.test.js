@@ -1,6 +1,9 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { createWinCapture } = require("../app/controls/win-capture");
+const {
+  createWinCapture,
+  patchesDiffer,
+} = require("../app/controls/win-capture");
 
 test("createWinCapture degrades safely on non-Windows platforms", () => {
   const cap = createWinCapture({ platform: "linux" });
@@ -77,3 +80,14 @@ test(
     );
   },
 );
+
+test("patchesDiffer detects subtle local UI changes and ignores identical frames", () => {
+  const a = { bitmap: Buffer.alloc(16 * 16 * 4, 100), width: 16, height: 16 };
+  const b = { bitmap: Buffer.from(a.bitmap), width: 16, height: 16 };
+  assert.equal(patchesDiffer(a, b), false);
+  for (let i = 0; i < 12; i++) {
+    b.bitmap[i * 4] = 160;
+  }
+  assert.equal(patchesDiffer(a, b), true);
+  assert.equal(patchesDiffer(a, { ...a, width: 8 }), true);
+});

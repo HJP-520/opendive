@@ -64,6 +64,13 @@ function desktop(platform) {
     "./controls/platform": {
       platformAccess: () => ({ close() {}, run: async () => null }),
     },
+    "./controls/win-capture": {
+      available: () => false,
+      captureFrame: () => null,
+      captureCrop: () => null,
+      capturePatchBgra: () => null,
+      patchesDiffer: () => false,
+    },
     "./controls/front": { frontApp: () => null },
     "./controls/review": {
       reviewing: () => false,

@@ -110,13 +110,23 @@ function customEnvRoot(env) {
     return "";
   }
 }
+// A key set on the computer comes before a saved one, unless somebody entered
+// theirs while it was set. Saved keys in this fork always take precedence.
 function activeVariable(id, config, env) {
   if (
     id === "custom" &&
     (!config.customBaseUrl || config.customBaseUrl !== customEnvRoot(env))
   )
     return null;
+  const slot = slots[id];
+  if (config[slot]) return null;
   return env[variables[id]] ? variables[id] : null;
+}
+// Without the saved key, the one set on the computer counts again.
+function forgetKey(config, slot) {
+  const { [slot]: _, enteredKeys = [], ...next } = config;
+  const rest = enteredKeys.filter((name) => name !== slot);
+  return rest.length ? { ...next, enteredKeys: rest } : next;
 }
 function credentials(config, env = process.env) {
   const result = Object.fromEntries(
@@ -173,10 +183,24 @@ function saveConfig(config, prefs, storage, env = process.env) {
     !!config.provider &&
     (id !== config.provider ||
       (id === "custom" && customRoot !== config.customBaseUrl));
-  const next = {
+  let next = {
     ...config,
     provider: id,
     models: { ...config.models, [id]: model },
+    ...(Array.isArray(prefs.fallbackModels)
+      ? {
+          fallbackModels: {
+            ...config.fallbackModels,
+            [id]: [
+              ...new Set(
+                prefs.fallbackModels.filter(
+                  (m) => m !== model && validModel(id, m),
+                ),
+              ),
+            ].slice(0, 3),
+          },
+        }
+      : {}),
     slow: !!prefs.slow,
     reviewMode: reviewModes.includes(prefs.reviewMode)
       ? prefs.reviewMode
@@ -206,15 +230,16 @@ function saveConfig(config, prefs, storage, env = process.env) {
   if (id === "custom") {
     next.customBaseUrl = customRoot;
     if (config.customBaseUrl !== next.customBaseUrl) {
-      delete next[slots.custom];
+      next = forgetKey(next, slots.custom);
       if (config.customBaseUrl) next.shareControls = false;
       if (config.customBaseUrl) next.autoListen = false;
     }
   }
   if (slots[id]) {
     const slot = slots[id];
-    if (remove) delete next[slot];
+    if (remove) next = forgetKey(next, slot);
     if (key) {
+      const replaces = activeVariable(id, next, env);
       if (
         id !== "trustedrouter" &&
         id !== "custom" &&
@@ -262,6 +287,8 @@ function saveConfig(config, prefs, storage, env = process.env) {
         );
       const secret = id === "custom" ? next.customBaseUrl + "\n" + key : key;
       next[slot] = storage.encryptString(secret).toString("base64");
+      if (replaces)
+        next.enteredKeys = [...new Set([...(next.enteredKeys ?? []), slot])];
     }
     if (id !== "custom" && !env[variables[id]] && !next[slot] && !remove)
       throw Error("Enter your " + names[id] + " API key.");
@@ -315,6 +342,7 @@ module.exports = {
   credentials,
   readKey,
   saveConfig,
+  forgetKey,
   validModel,
   hasCapability,
   codexModels,

@@ -8,6 +8,9 @@ const {
   validateModel,
   LocalCommands,
   repeats,
+  maxRounds,
+  longPause,
+  InvalidCloseup,
 } = require("./commands");
 const mostRepeats = 5;
 const mostInARow = 12;
@@ -187,7 +190,16 @@ class ChatCompletions {
         prevSig = null,
         repeatStreak = 0;
       const past = [];
-      for (let i = 0; i < 20; i++) {
+      let inspectCount = 0;
+      let closeupCorrected = false;
+      const backups = Array.isArray(this.fallbackModels)
+        ? this.fallbackModels.filter(
+            (m) => typeof m === "string" && m && m !== this.model,
+          )
+        : [];
+      let activeModel = this.model;
+      let backupIndex = 0;
+      for (let i = 0; i < maxRounds; i++) {
         this.arm();
         let dispatch = null;
         if (!dialogue) {
@@ -198,7 +210,7 @@ class ChatCompletions {
           const hint = this.observe && (await this.observe(url));
           if (turn.signal.aborted) return;
           dispatch = this.bind ? this.bind(url) : null;
-          const state = this.context && (await this.context(i + 1, 20));
+          const state = this.context && (await this.context(i + 1, maxRounds));
           if (turn.signal.aborted) return;
           const zooms = (i > 0 && this.inspects ? this.inspects() : []) || [];
           const content = [
@@ -219,24 +231,49 @@ class ChatCompletions {
           messages.push({ role: "user", content });
         }
         this.status("Thinking…");
-        const requestSignal = AbortSignal.any([
-          turn.signal,
-          AbortSignal.timeout(90000),
-        ]);
-        const res = await this.request(endpoint, {
-          method: "POST",
-          redirect: "error",
-          signal: requestSignal,
-          headers: {
-            ...(this.key ? { Authorization: "Bearer " + this.key } : {}),
-            "Content-Type": "application/json",
-            ...this.constructor.headers,
-            ...this.extraHeaders?.(),
-          },
-          body: JSON.stringify(this.payload(messages, dialogue)),
-        }).catch((e) => {
-          throw Error(this.failure(e));
-        });
+        let res;
+        let activeRequestSignal;
+        while (true) {
+          activeRequestSignal = AbortSignal.any([
+            turn.signal,
+            AbortSignal.timeout(90000),
+          ]);
+          const body = this.payload(messages, dialogue);
+          body.model = activeModel;
+          let fetchError = null;
+          res = await this.request(endpoint, {
+            method: "POST",
+            redirect: "error",
+            signal: activeRequestSignal,
+            headers: {
+              ...(this.key ? { Authorization: "Bearer " + this.key } : {}),
+              "Content-Type": "application/json",
+              ...this.constructor.headers,
+              ...this.extraHeaders?.(),
+            },
+            body: JSON.stringify(body),
+          }).catch((e) => {
+            fetchError = e;
+            return null;
+          });
+          if (turn.signal.aborted) return;
+          const retryableStatus =
+            res && [404, 429, 500, 502, 503, 504].includes(res.status);
+          const retryableError = fetchError?.name === "TimeoutError";
+          if (
+            i === 0 &&
+            backupIndex < backups.length &&
+            (retryableStatus || retryableError)
+          ) {
+            res?.body?.cancel?.().catch?.(() => {});
+            activeModel = backups[backupIndex++];
+            this.status("Trying backup model…");
+            continue;
+          }
+          if (fetchError) throw Error(this.failure(fetchError));
+          break;
+        }
+        const requestSignal = activeRequestSignal;
         if (!res.ok)
           throw Error(
             {
@@ -259,14 +296,13 @@ class ChatCompletions {
         );
         if (turn.signal.aborted) return;
         if (!message) throw Error("No response from " + label + ".");
+        // Thinking models expect earlier reasoning_content to be replayed while
+        // tools are offered, including answers Opensky wrote itself.
+        if (message.reasoning_content) this.thinks = true;
         if (!message.tool_calls?.length) {
           if (typeof message.content !== "string" || !message.content.trim())
             throw Error("No answer from this model.");
-          this.history = [
-            ...this.history,
-            { role: "user", content: text || "Previous spoken request" },
-            { role: "assistant", content: message.content },
-          ].slice(-8);
+          this.remember(text, message.content, message.reasoning_content);
           let answer = message.content;
           if (!dialogue && desktopAsText(answer)) {
             const hint =
@@ -293,7 +329,43 @@ class ChatCompletions {
         } catch {
           throw Error("Invalid tool arguments from " + label + ".");
         }
-        const steps = validateModel(parsed?.steps);
+        let steps;
+        try {
+          steps = validateModel(parsed?.steps);
+        } catch (e) {
+          if (e instanceof InvalidCloseup && !closeupCorrected) {
+            closeupCorrected = true;
+            messages.at(-1).content.splice(1);
+            messages.push(message, {
+              role: "tool",
+              tool_call_id: call.id,
+              content:
+                "Opensky rejected that close-up before running it: " +
+                e.message +
+                ". " +
+                e.hint +
+                " Nothing changed on screen. Decide again from the full screen.",
+            });
+            continue;
+          }
+          throw e;
+        }
+        const inspectSteps = steps.filter((s) => s.action === "inspect").length;
+        if (inspectSteps > 0 && inspectCount + inspectSteps > 3) {
+          if (!closeupCorrected) {
+            closeupCorrected = true;
+            messages.at(-1).content.splice(1);
+            messages.push(message, {
+              role: "tool",
+              tool_call_id: call.id,
+              content:
+                "Opensky rejected that close-up before running it: Invalid region. There are no close-ups left for this request. Nothing changed on screen. Decide again from the full screen.",
+            });
+            continue;
+          }
+          throw Error("Invalid region");
+        }
+        inspectCount += inspectSteps;
         const sameAs = (before) => repeats(before, steps);
         const known = past.filter(sameAs).length;
         const inARow =
@@ -301,6 +373,7 @@ class ChatCompletions {
             (steps.length === 1 && steps[0].action === "click")) &&
           past.slice(-known).every(sameAs);
         if (known >= (inARow ? mostInARow : mostRepeats)) {
+          this.remember(text, this.tr?.(loopUnsure) ?? loopUnsure);
           this.done(this.tr?.(loopUnsure) ?? loopUnsure);
           return;
         }
@@ -336,7 +409,7 @@ class ChatCompletions {
           content: toolContent,
         });
       }
-      throw Error("Paused after 20 steps.");
+      throw Error(longPause);
     } catch (e) {
       if (turn.signal.aborted) return;
       this.fail(
@@ -368,6 +441,17 @@ class ChatCompletions {
     return (
       this.tr?.(text, values) ?? text.replace("{provider}", values.provider)
     );
+  }
+  remember(text, answer, reasoning) {
+    this.history = [
+      ...this.history,
+      { role: "user", content: text || "Previous spoken request" },
+      {
+        role: "assistant",
+        content: answer,
+        ...(this.thinks && { reasoning_content: reasoning ?? "" }),
+      },
+    ].slice(-8);
   }
   interrupt() {
     this.turn?.abort();

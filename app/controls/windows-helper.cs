@@ -123,6 +123,9 @@ public sealed class ActiveWindow {
   [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
   [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr window);
   [DllImport("user32.dll")] static extern bool IsIconic(IntPtr window);
+  [DllImport("user32.dll")] static extern bool IsWindow(IntPtr window);
+  delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr lParam);
+  [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
   [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out WindowRect rect);
   [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(
     IntPtr window, int attribute, out WindowRect rect, int size);
@@ -148,6 +151,7 @@ public sealed class ActiveWindow {
   public List<ControlInfo> controls = new List<ControlInfo>();
   public bool truncated;
   public bool pointerOnly;
+  public bool backgroundTab;
   readonly IntPtr handle;
   readonly int owner, self;
   readonly AutomationElement root;
@@ -201,28 +205,57 @@ public sealed class ActiveWindow {
     }
   }
 
-  public ActiveWindow(int self) {
+  public ActiveWindow(int self) : this(self, null) {}
+  public ActiveWindow(int self, string expectedWindow) {
     this.self = self;
     // PER_MONITOR_AWARE_V2 keeps the native hit test in UIA physical pixels.
     if (SetThreadDpiAwarenessContext(new IntPtr(-4)) == IntPtr.Zero)
       throw new InvalidOperationException();
-    handle = GetForegroundWindow();
-    GetWindowThreadProcessId(handle, out owner);
-    if (self <= 0 || owner == self || owner <= 0 || !Active()) throw new InvalidOperationException();
-    if (handle == cachedHandle && owner == cachedOwner && self == cachedSelf &&
-        cachedRoot != null && cachedWindow != null) {
-      root = cachedRoot;
-      window = cachedWindow;
+    if (self <= 0) throw new InvalidOperationException();
+    if (!String.IsNullOrEmpty(expectedWindow)) {
+      IntPtr found = IntPtr.Zero;
+      int foundOwner = 0;
+      AutomationElement foundRoot = null;
+      string foundToken = null;
+      IntPtr fg = GetForegroundWindow();
+      if (fg != IntPtr.Zero && MatchWindowToken(fg, self, expectedWindow, out foundOwner, out foundRoot, out foundToken)) {
+        found = fg;
+      } else if (cachedHandle != IntPtr.Zero && MatchWindowToken(cachedHandle, self, expectedWindow, out foundOwner, out foundRoot, out foundToken)) {
+        found = cachedHandle;
+      } else {
+        EnumWindows(delegate(IntPtr h, IntPtr _) {
+          if (MatchWindowToken(h, self, expectedWindow, out foundOwner, out foundRoot, out foundToken)) {
+            found = h;
+            return false;
+          }
+          return true;
+        }, IntPtr.Zero);
+      }
+      if (found == IntPtr.Zero || foundRoot == null) throw new InvalidOperationException();
+      handle = found;
+      owner = foundOwner;
+      root = foundRoot;
+      window = foundToken;
+      backgroundTab = GetForegroundWindow() != found;
     } else {
-      root = AutomationElement.FromHandle(handle);
-      if (root.Current.ProcessId == self || root.Current.IsPassword || root.Current.IsOffscreen)
-        throw new InvalidOperationException();
-      window = Identity(root, owner + ":" + ProcessStartTime(owner) + ":" + handle);
-      cachedHandle = handle;
-      cachedOwner = owner;
-      cachedSelf = self;
-      cachedWindow = window;
-      cachedRoot = root;
+      handle = GetForegroundWindow();
+      GetWindowThreadProcessId(handle, out owner);
+      if (owner == self || owner <= 0 || !Active()) throw new InvalidOperationException();
+      if (handle == cachedHandle && owner == cachedOwner && self == cachedSelf &&
+          cachedRoot != null && cachedWindow != null) {
+        root = cachedRoot;
+        window = cachedWindow;
+      } else {
+        root = AutomationElement.FromHandle(handle);
+        if (root.Current.ProcessId == self || root.Current.IsPassword || root.Current.IsOffscreen)
+          throw new InvalidOperationException();
+        window = Identity(root, owner + ":" + ProcessStartTime(owner) + ":" + handle);
+        cachedHandle = handle;
+        cachedOwner = owner;
+        cachedSelf = self;
+        cachedWindow = window;
+        cachedRoot = root;
+      }
     }
     cache.Add(AutomationElement.RuntimeIdProperty);
     cache.Add(AutomationElement.ControlTypeProperty);
@@ -233,6 +266,48 @@ public sealed class ActiveWindow {
     cache.Add(AutomationElement.IsEnabledProperty);
     cache.Add(AutomationElement.BoundingRectangleProperty);
     cache.Add(AutomationElement.IsTogglePatternAvailableProperty);
+    cache.Add(AutomationElement.IsSelectionItemPatternAvailableProperty);
+    cache.Add(AutomationElement.IsInvokePatternAvailableProperty);
+    cache.Add(AutomationElement.NativeWindowHandleProperty);
+  }
+
+  static bool MatchWindowToken(
+    IntPtr candidate,
+    int self,
+    string expectedToken,
+    out int pid,
+    out AutomationElement element,
+    out string token
+  ) {
+    pid = 0;
+    element = null;
+    token = null;
+    try {
+      if (candidate == IntPtr.Zero || !IsWindow(candidate) || !IsWindowVisible(candidate) ||
+          !IsWindowEnabled(candidate) || IsIconic(candidate))
+        return false;
+      int ownerPid;
+      if (GetWindowThreadProcessId(candidate, out ownerPid) == 0 || ownerPid <= 0 || ownerPid == self)
+        return false;
+      var rootEl = AutomationElement.FromHandle(candidate);
+      if (rootEl == null || rootEl.Current.ProcessId == self || rootEl.Current.IsPassword || rootEl.Current.IsOffscreen)
+        return false;
+      string computed = Identity(rootEl, ownerPid + ":" + ProcessStartTime(ownerPid) + ":" + candidate);
+      if (!String.Equals(computed, expectedToken, StringComparison.Ordinal)) return false;
+      pid = ownerPid;
+      element = rootEl;
+      token = computed;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public bool Alive() {
+    int pid;
+    return handle != IntPtr.Zero && IsWindow(handle) &&
+      GetWindowThreadProcessId(handle, out pid) != 0 && pid == owner &&
+      IsWindowVisible(handle) && IsWindowEnabled(handle) && !IsIconic(handle);
   }
 
   public bool Active() {
@@ -291,7 +366,13 @@ public sealed class ActiveWindow {
     var type = info.ControlType;
     return info.ProcessId > 0 && info.ProcessId != self && info.IsEnabled && !info.IsPassword && !info.IsOffscreen &&
       type != ControlType.Spinner &&
-      type != ControlType.Window;
+      (type != ControlType.Window || Inner(info.NativeWindowHandle));
+  }
+
+  // Settings, Calculator and other Store apps draw everything in a window inside
+  // of the one in front. A dialog has its own, and is only read once it's in front.
+  bool Inner(int native) {
+    return native == 0 || GetAncestor(new IntPtr(native), 2 /* GA_ROOT */) == handle;
   }
 
   // UWP/WinUI apps (Calculator, Settings, etc.) host interactive controls inside
@@ -318,17 +399,21 @@ public sealed class ActiveWindow {
     return null;
   }
 
-  AutomationElement Hit(int x, int y) {
+  AutomationElement Hit(int x, int y) { return Hit(x, y, null); }
+  AutomationElement Hit(int x, int y, AutomationElement expected) {
     var hwnd = WindowFromPoint(new Pixel { x = x, y = y });
     if (hwnd == IntPtr.Zero || GetAncestor(hwnd, 2 /* GA_ROOT */) != handle) return null;
     AutomationElement element;
     using (cache.Activate()) {
       element = AutomationElement.FromPoint(new Point(x, y));
     }
-    // A button's caption or icon can be the deepest element at its center.
+    // A button's caption or icon can be the deepest element at its center. In a
+    // list it can be a group of them, or a detail such as the date of a file.
     for (int i = 0; i < 4 && element != null; i++) {
+      if (expected != null && Automation.Compare(element, expected)) return element;
       var type = element.Cached.ControlType;
-      if (type != ControlType.Text && type != ControlType.Image) return element;
+      if (type != ControlType.Text && type != ControlType.Image &&
+          type != ControlType.Group && type != ControlType.Edit) return element;
       element = walker.GetParent(element, cache);
     }
     return null;
@@ -360,10 +445,15 @@ public sealed class ActiveWindow {
     string role = Role(info.ControlType);
     var place = Place.From(info.BoundingRectangle);
     if (role == null || place == null) return null;
+    // A bullet point on a web page is a list item too, but there's nothing to choose.
+    if (role == "listitem" &&
+        !Object.Equals(element.GetCachedPropertyValue(AutomationElement.IsSelectionItemPatternAvailableProperty), true) &&
+        !Object.Equals(element.GetCachedPropertyValue(AutomationElement.IsInvokePatternAvailableProperty), true))
+      return null;
     if (!skipHit) {
-      int x = checked((int)Math.Floor(place.x + place.width / 2));
-      int y = checked((int)Math.Floor(place.y + place.height / 2));
-      var hit = Hit(x, y);
+      int x = (int)Math.Floor(place.x + place.width / 2);
+      int y = (int)Math.Floor(place.y + place.height / 2);
+      var hit = Hit(x, y, element);
       if (hit == null || !Automation.Compare(element, hit)) return null;
     }
     if (role == "button" &&
@@ -597,21 +687,44 @@ public sealed class ActiveWindow {
     }
   }
 
+  public void ProbeBackgroundTab(string controlId) {
+    if (String.IsNullOrEmpty(controlId)) return;
+    int budget = 400;
+    var sw = Stopwatch.StartNew();
+    var node = FindById(root, controlId, ref budget, sw);
+    if (node == null || !Allowed(node)) return;
+    var info = node.Cached;
+    if (info.ControlType != ControlType.TabItem) return;
+    var row = Read(node, true);
+    if (row == null || row.role != "tab") return;
+    object pattern;
+    bool canActivate = node.TryGetCurrentPattern(SelectionItemPattern.Pattern, out pattern);
+    if (!canActivate) return;
+    target = node;
+    targetPattern = pattern;
+    backgroundTab = true;
+    pointerOnly = false;
+    controls.Add(row);
+  }
+
   public bool Press() { return Activate(false); }
   public bool Activate(bool headless) {
     if (target == null || controls.Count != 1) return false;
     string role = controls[0].role;
     if (!headless && role != "button") return false;
-    if (!Active()) return false;
+    bool allowBgTab = headless && backgroundTab && role == "tab";
+    if (!(allowBgTab ? Alive() : Active())) return false;
     var expected = controls[0];
-    int cx = checked((int)Math.Floor(expected.x + expected.width / 2));
-    int cy = checked((int)Math.Floor(expected.y + expected.height / 2));
-    var hwndAtPoint = WindowFromPoint(new Pixel { x = cx, y = cy });
-    if (hwndAtPoint == IntPtr.Zero || GetAncestor(hwndAtPoint, 2 /* GA_ROOT */) != handle)
-      return false;
+    if (!allowBgTab) {
+      int cx = (int)Math.Floor(expected.x + expected.width / 2);
+      int cy = (int)Math.Floor(expected.y + expected.height / 2);
+      var hwndAtPoint = WindowFromPoint(new Pixel { x = cx, y = cy });
+      if (hwndAtPoint == IntPtr.Zero || GetAncestor(hwndAtPoint, 2 /* GA_ROOT */) != handle)
+        return false;
+    }
     var current = target.GetUpdatedCache(cache);
     if (!Allowed(current) || !current.Cached.IsEnabled || !expected.Same(Read(current, true)) ||
-        !Active()) return false;
+        !(allowBgTab ? Alive() : Active())) return false;
     object pattern = targetPattern;
     if (pattern == null && !TryGetActivatePattern(target, role, headless, out pattern))
       return false;
@@ -631,6 +744,15 @@ public sealed class ActiveWindow {
       var sel = pattern as SelectionItemPattern;
       if (sel == null) return false;
       sel.Select();
+      if (role == "tab") {
+        // Verify selection actually changed rather than reporting silent success.
+        object selected = target.GetCurrentPropertyValue(SelectionItemPattern.IsSelectedProperty, true);
+        if (selected is bool && !(bool)selected) {
+          System.Threading.Thread.Sleep(25);
+          selected = target.GetCurrentPropertyValue(SelectionItemPattern.IsSelectedProperty, true);
+        }
+        if (selected is bool && !(bool)selected) return false;
+      }
       return true;
     }
     if (role == "menuitem") {
@@ -985,13 +1107,24 @@ public static class OpenskyHelperMain {
           continue;
         }
 
-        var view = new ActiveWindow(self);
-        bool ok = true;
         string window = ReadString(request, "window");
         bool headless = ReadBool(request, "headless");
+        bool allowBgTab = headless && ReadBool(request, "allowBackgroundTab");
+        string controlId = ReadString(request, "controlId");
+        var view = allowBgTab && !String.IsNullOrEmpty(window)
+          ? new ActiveWindow(self, window)
+          : new ActiveWindow(self);
+        bool ok = true;
         if (!String.IsNullOrEmpty(window)) {
           if (!String.Equals(window, view.window, StringComparison.Ordinal)) ok = false;
-          else view.Probe(ReadInt(request, "x"), ReadInt(request, "y"), headless);
+          else if (allowBgTab && !String.IsNullOrEmpty(controlId) && view.backgroundTab) {
+            view.ProbeBackgroundTab(controlId);
+          } else {
+            view.Probe(ReadInt(request, "x"), ReadInt(request, "y"), headless);
+            if (allowBgTab && !String.IsNullOrEmpty(controlId) && view.controls.Count == 0) {
+              view.ProbeBackgroundTab(controlId);
+            }
+          }
         } else if (ReadBool(request, "probe")) {
           view.Probe(ReadInt(request, "x"), ReadInt(request, "y"), false);
         } else {
@@ -1001,7 +1134,8 @@ public static class OpenskyHelperMain {
             ReadString(request, "rootId")
           );
         }
-        if (!ok || !view.Active()) {
+        bool validWindow = allowBgTab && view.backgroundTab ? view.Alive() : view.Active();
+        if (!ok || !validWindow) {
           writer.WriteLine("null");
           continue;
         }

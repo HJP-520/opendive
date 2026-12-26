@@ -188,7 +188,7 @@ test("DeepSeek saves its own key and rejects keys for other services", () => {
   assert.equal(readKey("deepseek", config, storage, env), prefs.key);
   assert.deepEqual(credentials(config, env).deepseek, {
     saved: true,
-    env: "DEEPSEEK_API_KEY",
+    env: null,
   });
   for (const [key, message] of [
     ["sk-or-v1-abc", /OpenRouter/],

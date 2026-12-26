@@ -261,7 +261,10 @@ function leftText(old, current, area, text) {
   const first = a.toBitmap(),
     second = b.toBitmap();
   const letters = [...text.replace(/\s/g, "")].length;
-  const wide = Math.max(4, Math.min(40, letters * 1.5, width / 2));
+  const wide = Math.max(
+    letters <= 2 ? 2 : 4,
+    Math.min(40, letters * 1.5, width / 2),
+  );
   const minX = thin ? 0 : pad.left + 1,
     maxX = thin ? width - 1 : width - pad.right - 2,
     minY = thin ? 0 : pad.top + 1,
@@ -443,10 +446,8 @@ function approve(
   const { step, frame, signal } = proposal;
   if (signal.aborted || pending) return Promise.resolve(false);
   const mac = process.platform === "darwin";
-  const words = question(proposal, tr, {
-    voice: !!listen,
-    keys: globalKeys ? (mac ? "⌘ ⇧ Return" : "Ctrl + Shift + Enter") : "",
-  });
+  const keys = globalKeys ? (mac ? "⌘ ⇧ Return" : "Ctrl + Shift + Enter") : "";
+  const words = question(proposal, tr, { voice: !!listen, keys });
   const { picture, marker } = pictureOf(step, frame, proposal.item);
   return new Promise((resolve) => {
     const { workArea } = display || screen.getPrimaryDisplay();
@@ -480,6 +481,7 @@ function approve(
     let registered = false,
       ready = 0,
       read = false,
+      turned,
       voice;
     const trusted = (event) =>
       !panel.isDestroyed() &&
@@ -516,9 +518,15 @@ function approve(
       registered =
         globalKeys &&
         globalShortcut.register(shortcut, () => {
-          if (pending !== panel || signal.aborted || !read) return;
+          if (pending !== panel || signal.aborted) return;
           onShortcut?.();
-          finish(true, "allow");
+          // In a long text the keys turn the page first. Keys that are held
+          // down repeat, and that never allows what nobody has read.
+          const now = performance.now();
+          const repeats = now - turned < 1000;
+          if (!read || repeats) turned = now;
+          if (!read) panel.webContents.send("page");
+          else if (!repeats) finish(true, "allow");
         });
       // Start after the question is on screen. Only a whole “Allow” counts,
       // and paying, deleting and running commands can’t be allowed this way.
@@ -578,7 +586,9 @@ function approve(
           platform: process.platform,
           waiting: tr("Waiting for you"),
           stop: tr("Stop"),
-          scroll: tr("Scroll to the end first"),
+          scroll: keys
+            ? tr("Scroll to the end first, or press {keys}", { keys })
+            : tr("Scroll to the end first"),
         });
       })
       .catch(cancel);

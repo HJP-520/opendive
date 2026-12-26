@@ -35,6 +35,16 @@ test("buttons that pay, send or delete ask, whatever the model says", () => {
     assert.equal(cost(click("none"), { item: item(name) }), kind, name);
 });
 
+test("listitem names are treated as content rather than commands in cost()", () => {
+  const li = { name: "Delete notes.txt", role: "listitem" };
+  assert.equal(cost(click("none"), { item: li }), null);
+  assert.equal(needsHand(click("none"), null, li), true);
+  assert.equal(
+    cost(click("none"), { item: { name: "Delete", role: "button" } }),
+    "delete",
+  );
+});
+
 test("ordinary clicks and typing don’t ask", () => {
   for (const name of [
     "Search",

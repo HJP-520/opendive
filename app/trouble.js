@@ -6,7 +6,18 @@ const dismiss = (label) => ({ label, act: "dismiss" });
 const retry = { label: "Try again", act: "retry" };
 const another = { label: "Use another AI", act: "setup:ai" };
 
+// Technical reasons for the AI, or for a log. People get normal words instead.
+const unusable =
+  /^(?:Invalid (?:region|position|text|response from|tool arguments|(?:local )?model response|OpenAI Realtime response|(?:Gemini Live|Realtime) tool call)|Unsupported tool request|Unknown tool|Expected 1–\d+ actions|A pointing request can only|The model (?:sent an invalid response|stream failed|response (?:ended early|was too large))|No (?:answer|response) from|Missing local model response|The local model didn’t return valid JSON)/;
+const impossible =
+  /^(?:Unsupported (?:action|app|shortcut)|Invalid scroll amount|Record 1–15 seconds)/;
+const unseen =
+  /^(?:Missing (?:Gemini Live screen frame|screen image)|No screen image from the desktop|Expected a PNG screenshot|(?:Gemini Live|MiniCPM) needs a|Cannot check the current screen)/;
+
 function kind(message, connection) {
+  if (unusable.test(message)) return "unusable";
+  if (impossible.test(message)) return "impossible";
+  if (unseen.test(message)) return "unseen";
   if (/microphone/i.test(message)) return "microphone";
   if (/Accessibility in Settings/.test(message)) return "access";
   if (/Windows blocked input|Windows could not move the pointer/.test(message))
@@ -92,6 +103,24 @@ function trouble(message, { connection, platform, tr, original = message }) {
     offline: {
       title: "Can’t reach {service}",
       text: "Check your internet connection. Quick commands like “Scroll down” still work.",
+      left: dismiss("OK"),
+      right: retry,
+    },
+    unusable: {
+      title: "That didn’t work",
+      text: "The AI sent something Opensky can’t use. Try again, or use another AI.",
+      left: another,
+      right: retry,
+    },
+    impossible: {
+      title: "That didn’t work",
+      text: "Opensky can’t do one of these steps. Say it another way, or use another AI.",
+      left: another,
+      right: retry,
+    },
+    unseen: {
+      title: "That didn’t work",
+      text: "Opensky couldn’t see the screen.",
       left: dismiss("OK"),
       right: retry,
     },

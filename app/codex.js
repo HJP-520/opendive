@@ -9,6 +9,8 @@ const {
   validate,
   validateModel,
   maxSteps,
+  maxRounds,
+  longPause,
   navigation,
   LocalCommands,
 } = require("./commands");
@@ -377,8 +379,8 @@ class Subscription {
       if (active.pending || id == null || active.seen?.has(id))
         throw Error("Paused · Duplicate or overlapping tool request.");
       (active.seen ??= new Set()).add(id);
-      if (p.tool !== "desktop" || ++active.rounds > 20)
-        throw Error("Paused. Ask to continue.");
+      if (p.tool !== "desktop") throw Error("Paused. Ask to continue.");
+      if (++active.rounds > maxRounds) throw Error(longPause);
       const steps = p.arguments?.steps;
       // Codex can exceed the schema limit by appending a wait. Let it
       // replan once, before any input is sent. Never replay a partial batch.

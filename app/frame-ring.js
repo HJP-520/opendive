@@ -152,6 +152,7 @@ function createControlLeaseStore({
 
   function save({
     frameId = null,
+    lastImageFrameId = null,
     items = [],
     truncated = false,
     windowId = "",
@@ -170,6 +171,11 @@ function createControlLeaseStore({
     const lease = {
       leaseId: nextLeaseId++,
       frameId: Number.isInteger(frameId) ? frameId : null,
+      lastImageFrameId: Number.isInteger(lastImageFrameId)
+        ? lastImageFrameId
+        : Number.isInteger(frameId)
+          ? frameId
+          : null,
       capturedAt,
       windowId: String(windowId ?? ""),
       activeApp: String(activeApp ?? ""),
@@ -194,11 +200,25 @@ function createControlLeaseStore({
     return last;
   }
 
-  function resolve(controlId, { sourceFrameId = null } = {}) {
-    const lease =
-      sourceFrameId != null
-        ? (frameIndex.get(sourceFrameId) ?? null)
-        : latest();
+  function resolve(controlId, { sourceFrameId = null, leaseId = null } = {}) {
+    let lease = null;
+    if (leaseId != null && Number.isInteger(leaseId)) {
+      lease = leases.get(leaseId) ?? null;
+    } else if (sourceFrameId != null) {
+      const last = latest();
+      if (
+        last &&
+        last.frameId === null &&
+        last.lastImageFrameId === sourceFrameId &&
+        now() - last.capturedAt <= maxAgeMs
+      ) {
+        lease = last;
+      } else {
+        lease = frameIndex.get(sourceFrameId) ?? null;
+      }
+    } else {
+      lease = latest();
+    }
     if (!lease) return { ok: false, reason: "missing" };
     if (now() - lease.capturedAt > maxAgeMs) {
       return { ok: false, reason: "expired" };

@@ -124,9 +124,10 @@ function normalizeShortcut(value) {
 }
 
 // Workflows also accept these prefixes but their values are case-sensitive.
+// Whisper can write the greeting as a sentence, such as “Hey Opensky. Scroll down.”
 function withoutCommandPrefix(input) {
   return input
-    .replace(/^(?:hey,?\s+)?open\s*sky,?\s+/i, "")
+    .replace(/^(?:hey,?\s+)?open\s*sky[,.!]?\s+/i, "")
     .replace(/^(?:please,?\s+)?(?:can|could)\s+you\s+/i, "")
     .replace(/^please,?\s+/i, "");
 }
@@ -157,6 +158,7 @@ function isCancelCommand(input, language = "auto") {
     )
   )
     return true;
+  if (spokenStop(input)) return true;
   return false;
 }
 
@@ -340,7 +342,20 @@ function normalizeHoldTarget(value) {
 }
 const { effects } = require("./controls/cost");
 const number = { type: "number", minimum: 0, maximum: 1000 };
+const { spokenStop } = require("./languages");
 const maxSteps = 8;
+// An AI that never finishes would click and cost money forever. Each request
+// gets this many rounds. Then the person decides if it should go on.
+const maxRounds = 20;
+const longPause =
+  "Paused · This is taking a while. Check the screen, then carry on if it’s going well.";
+// A close-up only reads the screen, so asking again is safe.
+class InvalidCloseup extends Error {
+  constructor(hint) {
+    super("Invalid region");
+    this.hint = hint;
+  }
+}
 const tool = {
   type: "function",
   name: "desktop",
@@ -400,8 +415,12 @@ const tool = {
             effect: {
               type: "string",
               enum: effects,
+              // Small models picked “pay” for a pause button and “agree” for a
+              // tab until none came first, with examples of its own. Larger ones
+              // then missed a “Yes, continue” until they were told to go by the
+              // request. Measure both before changing this.
               description:
-                "What this step itself causes. Use none for ordinary UI clicks, navigation, typing, scrolling, or opening GUI apps. Reserve pay (buys/books/orders), delete (removes anything), send (sends/posts/publishes/shares), move (moves/renames files), run (terminal/shell commands only), agree (accepts terms/installs/grants access) for actions that do those. Opensky asks the person first.",
+                "What this step itself causes. Go by what the user asked for and what the screen says, not only by the name of the button. none: nothing from this list, such as opening, playing, choosing or typing. pay: spends money, such as buying, booking, ordering or subscribing. delete: removes anything. send: sends, posts, publishes or shares. move: moves or renames files. run: runs a command or a script. agree: accepts terms, installs something or gives access. Opensky asks the person first, except for none.",
             },
           },
         },
@@ -499,8 +518,14 @@ function validate(steps, { requireEffect = false } = {}) {
       (![w, h].every((n) => Number.isFinite(n) && n > 0) ||
         x + w > 1000 ||
         y + h > 1000)
-    )
+    ) {
+      if (a === "inspect") {
+        throw new InvalidCloseup(
+          "Use inspect with positive w and h and keep x + w and y + h at most 1000 on the 0–1000 full screen. To enlarge something inside the app, use the app's own button or shortcut.",
+        );
+      }
       throw Error("Invalid region");
+    }
   }
   return steps;
 }
@@ -540,4 +565,7 @@ module.exports = {
   validateModel,
   tool,
   maxSteps,
+  maxRounds,
+  longPause,
+  InvalidCloseup,
 };
