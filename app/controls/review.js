@@ -334,21 +334,35 @@ function patchMatches(old, current, step, options) {
         : Math.ceil(pixels * 0.025);
       const channelThreshold = strict ? 84 : 100;
       const stride = size.width * 4;
-      const startX = place.x * 4;
-      const endX = (place.x + place.width) * 4;
+      const startX = place.x;
+      const endX = place.x + place.width;
       const endY = place.y + place.height;
       let different = 0;
+      let minX = endX,
+        minY = endY,
+        maxX = -1,
+        maxY = -1;
       for (let y = place.y; y < endY; y++) {
         const row = y * stride;
-        for (let i = row + startX; i < row + endX; i += 4) {
+        for (let x = startX; x < endX; x++) {
+          const i = row + x * 4;
           if (
             Math.abs(first[i] - second[i]) +
               Math.abs(first[i + 1] - second[i + 1]) +
               Math.abs(first[i + 2] - second[i + 2]) >
-              channelThreshold &&
-            ++different > limit
-          )
-            return false;
+            channelThreshold
+          ) {
+            different++;
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+            if (
+              different > limit &&
+              (maxX - minX + 1 > 4 || maxY - minY + 1 > 48)
+            )
+              return false;
+          }
         }
       }
       return true;
@@ -594,12 +608,88 @@ function approve(
       .catch(cancel);
   });
 }
+function diffRect(old, current, step = { action: "wait" }, options) {
+  if (!old || !current || old === current)
+    return { changed: false, caretOnly: false, changedPixels: 0, rect: null };
+  if (!isCacheableFrame(old) || !isCacheableFrame(current))
+    return { changed: true, caretOnly: false, changedPixels: 0, rect: null };
+  const entryA = getCachedEntry(old);
+  const entryB = getCachedEntry(current);
+  const size = entryA.size;
+  const other = entryB.size;
+  if (
+    !size.width ||
+    !size.height ||
+    size.width !== other.width ||
+    size.height !== other.height
+  )
+    return { changed: true, caretOnly: false, changedPixels: 0, rect: null };
+  const first = getEntryBitmap(entryA);
+  const second = getEntryBitmap(entryB);
+  if (!first || !second || first.length !== second.length)
+    return { changed: true, caretOnly: false, changedPixels: 0, rect: null };
+  const area =
+    options &&
+    typeof options === "object" &&
+    Number.isFinite(options.x) &&
+    Number.isFinite(options.y) &&
+    Number.isFinite(options.w) &&
+    Number.isFinite(options.h)
+      ? options
+      : null;
+  const place = placeOf(size, step, area) || {
+    x: 0,
+    y: 0,
+    width: size.width,
+    height: size.height,
+  };
+  const threshold = 48;
+  const stride = size.width * 4;
+  let changedPixels = 0;
+  let minX = size.width,
+    minY = size.height,
+    maxX = -1,
+    maxY = -1;
+  const endX = place.x + place.width;
+  const endY = place.y + place.height;
+  for (let y = place.y; y < endY; y++) {
+    const row = y * stride;
+    for (let x = place.x; x < endX; x++) {
+      const i = row + x * 4;
+      if (
+        Math.abs(first[i] - second[i]) +
+          Math.abs(first[i + 1] - second[i + 1]) +
+          Math.abs(first[i + 2] - second[i + 2]) >
+        threshold
+      ) {
+        changedPixels++;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  if (changedPixels === 0)
+    return { changed: false, caretOnly: false, changedPixels: 0, rect: null };
+  const pxW = maxX - minX + 1;
+  const pxH = maxY - minY + 1;
+  const caretOnly = pxW <= 4 && pxH <= 48;
+  const rect = {
+    x: Math.round((minX * 1000) / size.width),
+    y: Math.round((minY * 1000) / size.height),
+    w: Math.max(1, Math.round((pxW * 1000) / size.width)),
+    h: Math.max(1, Math.round((pxH * 1000) / size.height)),
+  };
+  return { changed: !caretOnly, caretOnly, changedPixels, rect };
+}
 module.exports = {
   approve,
   decodeImage,
   cacheDecodedImage,
   clearFrameCache,
   patchMatches,
+  diffRect,
   leftText,
   movement,
   reviewing: () => !!pending,

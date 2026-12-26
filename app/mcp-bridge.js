@@ -342,6 +342,7 @@ function createMcpBridge({
       const includeImage = url.searchParams.get("image") !== "false";
       const includeControls = url.searchParams.get("controls") === "true";
       const includeOcrText = url.searchParams.get("ocr") === "true";
+      const includeWindows = url.searchParams.get("windows") === "true";
       const rawControlsMode = url.searchParams.get("controlsMode");
       const controlsMode =
         rawControlsMode == null || rawControlsMode === ""
@@ -393,6 +394,7 @@ function createMcpBridge({
           region,
           ...(includeControls ? { includeControls: true } : {}),
           ...(includeOcrText ? { includeOcrText: true } : {}),
+          ...(includeWindows ? { includeWindows: true } : {}),
           ...(controlsMode !== "interactive" ? { controlsMode } : {}),
           ...(controlRootId !== null ? { controlRootId } : {}),
         });

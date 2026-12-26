@@ -91,6 +91,7 @@ test("Windows compares the entire control before acknowledging a press", async (
       {
         self: process.pid,
         window,
+        controlId: control.id,
         x: -229,
         y: 68,
         press: method === "press",

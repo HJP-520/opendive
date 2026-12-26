@@ -316,25 +316,68 @@ function createWinCapture({
   };
 }
 
-function patchesDiffer(
+function analyzePatchDiff(
   a,
   b,
-  { minChangedPixels = 10, channelThreshold = 48 } = {},
+  {
+    minChangedPixels = 10,
+    channelThreshold = 48,
+    caretMaxWidth = 4,
+    caretMaxHeight = 48,
+  } = {},
 ) {
-  if (!a?.bitmap || !b?.bitmap) return false;
-  if (a.width !== b.width || a.height !== b.height) return true;
+  if (!a?.bitmap || !b?.bitmap)
+    return { changed: false, caretOnly: false, changedPixels: 0, rect: null };
+  if (a.width !== b.width || a.height !== b.height)
+    return {
+      changed: true,
+      caretOnly: false,
+      changedPixels: a.width * a.height,
+      rect: { x: 0, y: 0, w: b.width, h: b.height },
+    };
   const bufA = a.bitmap;
   const bufB = b.bitmap;
-  const len = Math.min(bufA.length, bufB.length);
-  let changed = 0;
-  for (let i = 0; i + 3 < len; i += 4) {
-    const diff =
-      Math.abs(bufA[i] - bufB[i]) +
-      Math.abs(bufA[i + 1] - bufB[i + 1]) +
-      Math.abs(bufA[i + 2] - bufB[i + 2]);
-    if (diff > channelThreshold && ++changed >= minChangedPixels) return true;
+  const w = a.width;
+  const h = a.height;
+  const stride = w * 4;
+  let changedPixels = 0;
+  let minX = w,
+    minY = h,
+    maxX = -1,
+    maxY = -1;
+  for (let y = 0; y < h; y++) {
+    const row = y * stride;
+    for (let x = 0; x < w; x++) {
+      const i = row + x * 4;
+      if (i + 3 >= bufA.length || i + 3 >= bufB.length) break;
+      const diff =
+        Math.abs(bufA[i] - bufB[i]) +
+        Math.abs(bufA[i + 1] - bufB[i + 1]) +
+        Math.abs(bufA[i + 2] - bufB[i + 2]);
+      if (diff > channelThreshold) {
+        changedPixels++;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
   }
-  return false;
+  if (changedPixels < minChangedPixels) {
+    return { changed: false, caretOnly: false, changedPixels, rect: null };
+  }
+  const rect = { x: minX, y: minY, w: maxX - minX + 1, h: maxY - minY + 1 };
+  const caretOnly = rect.w <= caretMaxWidth && rect.h <= caretMaxHeight;
+  return { changed: !caretOnly, caretOnly, changedPixels, rect };
 }
 
-module.exports = { createWinCapture, patchesDiffer, ...createWinCapture() };
+function patchesDiffer(a, b, opts) {
+  return analyzePatchDiff(a, b, opts).changed;
+}
+
+module.exports = {
+  createWinCapture,
+  analyzePatchDiff,
+  patchesDiffer,
+  ...createWinCapture(),
+};

@@ -1,7 +1,11 @@
 // Names the app that will receive a key or click. Opensky uses this to tell a
 // search field from a terminal or a chat. It stays on this computer.
 const { setTimeout: wait } = require("node:timers/promises");
+const { cleanName } = require("./map");
 let read;
+let listWinFn;
+const PASSWORD_MANAGER_RE =
+  /(?:1password|bitwarden|keepass|lastpass|dashlane|proton\s*pass)/i;
 function mac() {
   const ffi = require("koffi");
   ffi.load("/System/Library/Frameworks/AppKit.framework/AppKit");
@@ -40,30 +44,187 @@ function windows() {
   const owner = user.func(
     "uint32_t GetWindowThreadProcessId(void *, _Out_ uint32_t *)",
   );
+  const findChild = user.func(
+    "void *FindWindowExW(void *, void *, const char16_t *, const char16_t *)",
+  );
   const open = kernel.func("void *OpenProcess(uint32_t, int, uint32_t)");
   const close = kernel.func("int CloseHandle(void *)");
   const image = kernel.func(
     "int QueryFullProcessImageNameW(void *, uint32_t, void *, _Inout_ uint32_t *)",
   );
-  return () => {
-    const pid = [0];
-    const window = active();
-    if (!window || !owner(window, pid) || !pid[0]) return null;
-    const process = open(0x1000, 0, pid[0]);
-    if (!process) return null;
+  const processExe = (pid) => {
+    if (!pid) return "";
+    const proc = open(0x1000, 0, pid);
+    if (!proc) return "";
     try {
-      const path = Buffer.alloc(2048);
+      const buf = Buffer.alloc(2048);
       const size = [1024];
-      if (!image(process, 0, path, size)) return null;
-      const id = path
+      if (!image(proc, 0, buf, size)) return "";
+      return buf
         .toString("utf16le", 0, size[0] * 2)
         .split("\\")
         .at(-1);
-      return id ? { id, name: id.replace(/\.exe$/i, "") } : null;
     } finally {
-      close(process);
+      close(proc);
     }
   };
+  const resolvePid = (window) => {
+    const pid = [0];
+    if (!window || !owner(window, pid) || !pid[0]) return 0;
+    return pid[0];
+  };
+  const resolveAppInfo = (window) => {
+    const pid = resolvePid(window);
+    if (!pid) return null;
+    let id = processExe(pid);
+    if (!id) return null;
+    let actualPid = pid;
+    if (/^ApplicationFrameHost\.exe$/i.test(id)) {
+      let child = null;
+      for (let i = 0; i < 8; i++) {
+        child = findChild(window, child, "Windows.UI.Core.CoreWindow", null);
+        if (!child) break;
+        const childPid = resolvePid(child);
+        if (childPid && childPid !== pid) {
+          const childExe = processExe(childPid);
+          if (childExe) {
+            id = childExe;
+            actualPid = childPid;
+            break;
+          }
+        }
+      }
+    }
+    return { id, name: id.replace(/\.exe$/i, ""), pid: actualPid };
+  };
+  return () => resolveAppInfo(active());
+}
+function windowsList() {
+  const ffi = require("koffi");
+  const user = ffi.load("user32.dll");
+  const kernel = ffi.load("kernel32.dll");
+  let dwm = null;
+  try {
+    dwm = ffi
+      .load("dwmapi.dll")
+      .func("int DwmGetWindowAttribute(void *, uint32_t, void *, uint32_t)");
+  } catch {}
+  const active = user.func("void *GetForegroundWindow()");
+  const enumWindows = user.func("int EnumWindows(void *, intptr_t)");
+  const enumProc = ffi.proto("int EnumWindowsCb(void *, intptr_t)");
+  const isVisible = user.func("int IsWindowVisible(void *)");
+  const isIconic = user.func("int IsIconic(void *)");
+  const getText = user.func("int GetWindowTextW(void *, void *, int)");
+  const getRect = user.func("int GetWindowRect(void *, void *)");
+  const owner = user.func(
+    "uint32_t GetWindowThreadProcessId(void *, _Out_ uint32_t *)",
+  );
+  const findChild = user.func(
+    "void *FindWindowExW(void *, void *, const char16_t *, const char16_t *)",
+  );
+  const open = kernel.func("void *OpenProcess(uint32_t, int, uint32_t)");
+  const close = kernel.func("int CloseHandle(void *)");
+  const image = kernel.func(
+    "int QueryFullProcessImageNameW(void *, uint32_t, void *, _Inout_ uint32_t *)",
+  );
+  const processExe = (pid) => {
+    if (!pid) return "";
+    const proc = open(0x1000, 0, pid);
+    if (!proc) return "";
+    try {
+      const buf = Buffer.alloc(2048);
+      const size = [1024];
+      if (!image(proc, 0, buf, size)) return "";
+      return buf
+        .toString("utf16le", 0, size[0] * 2)
+        .split("\\")
+        .at(-1);
+    } finally {
+      close(proc);
+    }
+  };
+  const pidOf = (hwnd) => {
+    const pid = [0];
+    return hwnd && owner(hwnd, pid) && pid[0] ? pid[0] : 0;
+  };
+  const isCloaked = (hwnd) => {
+    if (!dwm) return false;
+    const buf = Buffer.alloc(4);
+    if (dwm(hwnd, 14 /* DWMWA_CLOAKED */, buf, 4) !== 0) return false;
+    return buf.readUInt32LE(0) !== 0;
+  };
+  const rectOf = (hwnd) => {
+    const buf = Buffer.alloc(16);
+    const ok =
+      (dwm && dwm(hwnd, 9 /* DWMWA_EXTENDED_FRAME_BOUNDS */, buf, 16) === 0) ||
+      Boolean(getRect(hwnd, buf));
+    if (!ok) return null;
+    const left = buf.readInt32LE(0),
+      top = buf.readInt32LE(4),
+      right = buf.readInt32LE(8),
+      bottom = buf.readInt32LE(12);
+    const width = right - left,
+      height = bottom - top;
+    return width > 0 && height > 0 ? { x: left, y: top, width, height } : null;
+  };
+  const titleBuf = Buffer.alloc(512);
+  return ({ ownPid = process.pid, maxWindows = 24 } = {}) => {
+    const fg = active();
+    const fgAddr = fg ? String(ffi.address(fg)) : "";
+    const collected = [];
+    const cb = ffi.register((hwnd) => {
+      if (!hwnd || !isVisible(hwnd)) return 1;
+      if (isCloaked(hwnd)) return 1;
+      const pid = pidOf(hwnd);
+      if (!pid || pid === ownPid) return 1;
+      const bounds = rectOf(hwnd);
+      if (!bounds || bounds.width < 40 || bounds.height < 40) return 1;
+      let exe = processExe(pid);
+      if (!exe) return 1;
+      if (/^ApplicationFrameHost\.exe$/i.test(exe)) {
+        let child = null;
+        for (let i = 0; i < 8; i++) {
+          child = findChild(hwnd, child, "Windows.UI.Core.CoreWindow", null);
+          if (!child) break;
+          const childPid = pidOf(child);
+          if (childPid && childPid !== pid) {
+            const childExe = processExe(childPid);
+            if (childExe) {
+              exe = childExe;
+              break;
+            }
+          }
+        }
+      }
+      const len = getText(hwnd, titleBuf, 256);
+      const rawTitle =
+        len > 0 ? titleBuf.toString("utf16le", 0, len * 2).trim() : "";
+      const appName = exe.replace(/\.exe$/i, "");
+      const title = PASSWORD_MANAGER_RE.test(appName)
+        ? ""
+        : cleanName(rawTitle);
+      const minimized = Boolean(isIconic(hwnd));
+      const foreground = fgAddr && String(ffi.address(hwnd)) === fgAddr;
+      collected.push({ app: appName, title, foreground, minimized, bounds });
+      return collected.length < maxWindows ? 1 : 0;
+    }, ffi.pointer(enumProc));
+    try {
+      enumWindows(cb, 0);
+    } finally {
+      ffi.unregister(cb);
+    }
+    const n = collected.length;
+    return collected.map((entry, idx) => ({ ...entry, zIndex: n - idx }));
+  };
+}
+function listWindows(options = {}, platform = process.platform) {
+  if (platform !== "win32") return [];
+  try {
+    listWinFn ??= windowsList();
+    return listWinFn(options);
+  } catch {
+    return [];
+  }
 }
 // Which Mac window gets the keys. People can now move and click while Opensky
 // works, so typing has to stop when another window takes over. The answer only
@@ -191,4 +352,10 @@ function keepFront({
     },
   };
 }
-module.exports = { keepFront, frontApp, frontWindow, settledWindow };
+module.exports = {
+  keepFront,
+  frontApp,
+  frontWindow,
+  settledWindow,
+  listWindows,
+};

@@ -2,6 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
   createWinCapture,
+  analyzePatchDiff,
   patchesDiffer,
 } = require("../app/controls/win-capture");
 
@@ -82,12 +83,33 @@ test(
 );
 
 test("patchesDiffer detects subtle local UI changes and ignores identical frames", () => {
-  const a = { bitmap: Buffer.alloc(16 * 16 * 4, 100), width: 16, height: 16 };
-  const b = { bitmap: Buffer.from(a.bitmap), width: 16, height: 16 };
+  const a = { bitmap: Buffer.alloc(32 * 32 * 4, 100), width: 32, height: 32 };
+  const b = { bitmap: Buffer.from(a.bitmap), width: 32, height: 32 };
   assert.equal(patchesDiffer(a, b), false);
-  for (let i = 0; i < 12; i++) {
-    b.bitmap[i * 4] = 160;
+  // Thin 2x20 vertical bar is treated as caret blink, not a real change.
+  for (let y = 4; y < 24; y++) {
+    for (let x = 10; x < 12; x++) {
+      b.bitmap[(y * 32 + x) * 4] = 200;
+    }
   }
-  assert.equal(patchesDiffer(a, b), true);
+  const caret = analyzePatchDiff(a, b);
+  assert.equal(caret.caretOnly, true);
+  assert.equal(caret.changed, false);
+  // Horizontal progress bar (20x3) counts as a real UI change.
+  const c = { bitmap: Buffer.from(a.bitmap), width: 32, height: 32 };
+  for (let y = 8; y < 11; y++) {
+    for (let x = 4; x < 24; x++) {
+      c.bitmap[(y * 32 + x) * 4] = 200;
+    }
+  }
+  assert.equal(patchesDiffer(a, c), true);
+  // Single character (8x14) counts as a real UI change.
+  const d = { bitmap: Buffer.from(a.bitmap), width: 32, height: 32 };
+  for (let y = 6; y < 20; y++) {
+    for (let x = 4; x < 12; x++) {
+      d.bitmap[(y * 32 + x) * 4] = 200;
+    }
+  }
+  assert.equal(patchesDiffer(a, d), true);
   assert.equal(patchesDiffer(a, { ...a, width: 8 }), true);
 });

@@ -493,6 +493,11 @@ const TOOLS = [
           description:
             "Run local zero-cost Windows WinRT OCR to return normalized 0-1000 text boxes (ocrText) for custom-drawn canvas apps where UIA controls are sparse.",
         },
+        includeWindows: {
+          type: "boolean",
+          description:
+            "Include z-ordered visible top-level windows (excluding DWM-cloaked and own windows, with password manager titles redacted).",
+        },
         controlsMode: {
           type: "string",
           enum: ["interactive", "skeleton"],
@@ -812,6 +817,7 @@ function createHandlers({
       includeImage = true,
       includeControls = false,
       includeOcrText = false,
+      includeWindows = false,
       controlsMode = "interactive",
       controlRootId = null,
       region = null,
@@ -854,6 +860,7 @@ function createHandlers({
       if (!includeImage) query.set("image", "false");
       if (includeControls) query.set("controls", "true");
       if (includeOcrText) query.set("ocr", "true");
+      if (includeWindows) query.set("windows", "true");
       if (controlsMode !== "interactive")
         query.set("controlsMode", controlsMode);
       if (controlRootId != null) query.set("controlRootId", controlRootId);

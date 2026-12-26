@@ -120,7 +120,8 @@ const {
   normalizedToPoint,
 } = require("./coordinates");
 const { Answer } = require("./controls/answer");
-const { frontApp } = require("./controls/front");
+const { frontApp, listWindows } = require("./controls/front");
+const { splitTaskList, runTaskQueue } = require("./task-queue");
 const { Numbers, numberCommand } = require("./controls/numbers");
 const { platformAccess } = require("./controls/platform");
 const { controlMap, pointTarget } = require("./controls/map");
@@ -137,6 +138,7 @@ const {
   cacheDecodedImage,
   clearFrameCache,
   patchMatches,
+  diffRect,
   leftText,
   movement,
   reviewing,
@@ -405,6 +407,7 @@ const guard = new Guard({
   showLabel: mark,
   read: () => media("frame"),
   patchMatches,
+  diffRect,
   leftText,
   movement,
   front: frontApp,
@@ -2359,7 +2362,31 @@ async function execute(
           if (sendEscape && token === epoch && (busy || voice)) watchEscape();
         }
       }
-      if (a === "type" && driver.gnome && !(await driver.typable(s.text)))
+      if (
+        a === "type" &&
+        s.headless === true &&
+        !before.typed &&
+        targetPoint &&
+        !driver.gnome
+      ) {
+        await check();
+        await driver.move(
+          mac || compositor
+            ? targetPoint
+            : screen.dipToScreenPoint(targetPoint),
+        );
+        await check();
+        assertAtomicFence();
+        await driver.click(targetPoint, "left", 1);
+        await delay(40);
+      }
+      if (a === "type" && before.typed) {
+        // Already applied directly via UIA ValuePattern.SetValue after Guard approval.
+      } else if (
+        a === "type" &&
+        driver.gnome &&
+        !(await driver.typable(s.text))
+      )
         // Terminals paste from the selection, other apps from the clipboard.
         await paste(s.text, {
           places: [clipboard, clipboard.selection],
@@ -2422,10 +2449,12 @@ async function execute(
         if (mutates(s)) batchMutated = true;
         const settleMs = config.slow
           ? 250
-          : a.includes("click") &&
-              (next?.action === "drag" || next?.action === "type")
-            ? 140
-            : 25;
+          : before.typed
+            ? 20
+            : a.includes("click") &&
+                (next?.action === "drag" || next?.action === "type")
+              ? 140
+              : 25;
         if (!localOnly) {
           if (beforeClickPatch && settleMs === 140) {
             const phys = displayPixels(screen, driver, shared());
@@ -2908,7 +2937,7 @@ ipcMain.on("next", (event, act) => {
     { external: requestExternal },
   );
 });
-async function run(input, { external = false } = {}) {
+async function run(input, { external = false, inQueue = false } = {}) {
   if (isCancelCommand(input, config.language)) {
     const wasActive =
       busy || voice || pausedTask || reviewing() || numbers.active;
@@ -2986,6 +3015,35 @@ async function run(input, { external = false } = {}) {
       finish(reply, "reply");
     } catch (e) {
       stop(e.message);
+    }
+    return;
+  }
+  const taskList =
+    !inQueue && !saved && !step && !target && !lesson
+      ? splitTaskList(input)
+      : null;
+  if (taskList) {
+    const queueEpoch = epoch;
+    const summary = await runTaskQueue(taskList, {
+      isStopped: () => epoch !== queueEpoch,
+      runOne: async (item) => {
+        const beforeEpoch = epoch;
+        await run(item, { external, inQueue: true });
+        if (epoch !== beforeEpoch && !busy && !voice)
+          return { ok: false, stopped: true, message: "Stopped" };
+        return { ok: !guard.unverified, paused: pausedTask };
+      },
+    });
+    if (epoch === queueEpoch) {
+      finish(
+        tr(
+          summary.aborted
+            ? "Paused after {done} of {total} tasks."
+            : "Completed {done} of {total} tasks.",
+          { done: summary.completed, total: summary.total },
+        ),
+        summary.ok ? "done" : "reply",
+      );
     }
     return;
   }
@@ -3684,6 +3742,7 @@ else
           region = null,
           includeControls = false,
           includeOcrText = false,
+          includeWindows = false,
           controlsMode = "interactive",
           controlRootId = null,
         } = {}) => {
@@ -3694,6 +3753,7 @@ else
             ocrMs = 0;
           followActiveScreen();
           const snapshot = await desktopState();
+          const windowsList = includeWindows ? listWindows() : undefined;
           const display = compositor ? null : shared();
           const displayId = display?.id ?? null;
           const scaleFactor = display?.scaleFactor ?? 1;
@@ -3830,6 +3890,7 @@ else
               latestFrameId: frameRing.latest()?.frameId ?? null,
               controlsFrameId: lease?.frameId ?? null,
               timings: buildTimings(),
+              ...(windowsList ? { windows: windowsList } : {}),
               ...(ocr
                 ? {
                     ocrText: ocr.items,
@@ -3920,6 +3981,7 @@ else
                 latestFrameId: frameRing.latest()?.frameId ?? null,
                 controlsFrameId: lease?.frameId ?? null,
                 timings: buildTimings(),
+                ...(windowsList ? { windows: windowsList } : {}),
                 ...(ocr
                   ? {
                       ocrText: ocr.items,
@@ -3985,6 +4047,7 @@ else
               displayId,
               scaleFactor,
               timings: buildTimings(),
+              ...(windowsList ? { windows: windowsList } : {}),
               ...(ocr
                 ? {
                     ocrText: ocr.items,

@@ -124,6 +124,8 @@ public sealed class ActiveWindow {
   [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr window);
   [DllImport("user32.dll")] static extern bool IsIconic(IntPtr window);
   [DllImport("user32.dll")] static extern bool IsWindow(IntPtr window);
+  [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+  [DllImport("user32.dll")] static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
   delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr lParam);
   [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
   [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out WindowRect rect);
@@ -167,6 +169,9 @@ public sealed class ActiveWindow {
   static int cachedSelf;
   static string cachedWindow;
   static AutomationElement cachedRoot;
+  static string retainedWindow;
+  static readonly Dictionary<string, AutomationElement> retainedElements =
+    new Dictionary<string, AutomationElement>(128);
 
   static void ClearCache() {
     cachedHandle = IntPtr.Zero;
@@ -174,6 +179,8 @@ public sealed class ActiveWindow {
     cachedSelf = 0;
     cachedWindow = null;
     cachedRoot = null;
+    retainedWindow = null;
+    retainedElements.Clear();
   }
 
   // PROCESS_QUERY_LIMITED_INFORMATION works for elevated and AppContainer
@@ -268,7 +275,12 @@ public sealed class ActiveWindow {
     cache.Add(AutomationElement.IsTogglePatternAvailableProperty);
     cache.Add(AutomationElement.IsSelectionItemPatternAvailableProperty);
     cache.Add(AutomationElement.IsInvokePatternAvailableProperty);
+    cache.Add(AutomationElement.IsValuePatternAvailableProperty);
     cache.Add(AutomationElement.NativeWindowHandleProperty);
+    cache.Add(TogglePattern.ToggleStateProperty);
+    cache.Add(SelectionItemPattern.IsSelectedProperty);
+    cache.Add(ExpandCollapsePattern.ExpandCollapseStateProperty);
+    cache.Add(ValuePattern.IsReadOnlyProperty);
   }
 
   static bool MatchWindowToken(
@@ -422,15 +434,25 @@ public sealed class ActiveWindow {
   // Ignore UIA defaults. A missing pattern must never look like "off".
   static bool? State(AutomationElement element, string role) {
     if (role == "checkbox" || role == "switch") {
-      var value = element.GetCurrentPropertyValue(TogglePattern.ToggleStateProperty, true);
+      object value = AutomationElement.NotSupported;
+      try { value = element.GetCachedPropertyValue(TogglePattern.ToggleStateProperty, true); } catch {}
+      if (value == AutomationElement.NotSupported)
+        value = element.GetCurrentPropertyValue(TogglePattern.ToggleStateProperty, true);
       if (value is ToggleState) {
         if ((ToggleState)value == ToggleState.On) return true;
         if ((ToggleState)value == ToggleState.Off) return false;
       }
     } else if (role == "radio" || role == "tab") {
-      return element.GetCurrentPropertyValue(SelectionItemPattern.IsSelectedProperty, true) as bool?;
+      object value = AutomationElement.NotSupported;
+      try { value = element.GetCachedPropertyValue(SelectionItemPattern.IsSelectedProperty, true); } catch {}
+      if (value == AutomationElement.NotSupported)
+        value = element.GetCurrentPropertyValue(SelectionItemPattern.IsSelectedProperty, true);
+      return value as bool?;
     } else if (role == "menuitem") {
-      var value = element.GetCurrentPropertyValue(ExpandCollapsePattern.ExpandCollapseStateProperty, true);
+      object value = AutomationElement.NotSupported;
+      try { value = element.GetCachedPropertyValue(ExpandCollapsePattern.ExpandCollapseStateProperty, true); } catch {}
+      if (value == AutomationElement.NotSupported)
+        value = element.GetCurrentPropertyValue(ExpandCollapsePattern.ExpandCollapseStateProperty, true);
       if (value is ExpandCollapseState) {
         if ((ExpandCollapseState)value == ExpandCollapseState.Expanded) return true;
         if ((ExpandCollapseState)value == ExpandCollapseState.Collapsed) return false;
@@ -462,11 +484,14 @@ public sealed class ActiveWindow {
     // Never cache Name across the tree or inspect text/value patterns.
     string name = element.Current.Name;
     if (String.IsNullOrWhiteSpace(name) || name.Length > 96) return null;
-    return new ControlInfo {
+    var result = new ControlInfo {
       id = Identity(element, info.ProcessId.ToString()), role = role, name = name,
       state = State(element, role),
       x = place.x, y = place.y, width = place.width, height = place.height
     };
+    if (retainedWindow == window && retainedElements.Count < 512)
+      retainedElements[result.id] = element;
+    return result;
   }
 
   static string ContainerRole(ControlType type) {
@@ -547,9 +572,16 @@ public sealed class ActiveWindow {
     return null;
   }
 
-  public void Walk() { Visit(root, 0, false); }
-  public void Walk(bool named) { Visit(root, 0, named); }
+  public void Walk() { Walk(false, "", ""); }
+  public void Walk(bool named) { Walk(named, "", ""); }
   public void Walk(bool named, string mode, string rootId) {
+    if (String.IsNullOrEmpty(rootId)) {
+      retainedWindow = window;
+      retainedElements.Clear();
+    } else if (retainedWindow != window) {
+      retainedWindow = window;
+      retainedElements.Clear();
+    }
     bool skeleton = String.Equals(mode, "skeleton", StringComparison.OrdinalIgnoreCase);
     AutomationElement start = root;
     if (!String.IsNullOrEmpty(rootId)) {
@@ -687,7 +719,118 @@ public sealed class ActiveWindow {
     }
   }
 
+  bool ProbeRetained(string controlId, bool headless, bool allowBg, bool forSetValue) {
+    if (String.IsNullOrEmpty(controlId) || retainedWindow != window) return false;
+    AutomationElement node;
+    if (!retainedElements.TryGetValue(controlId, out node) || node == null) return false;
+    try {
+      var current = node.GetUpdatedCache(cache);
+      if (current == null || !Allowed(current) || !current.Cached.IsEnabled) {
+        retainedElements.Remove(controlId);
+        return false;
+      }
+      var id = Identity(current, current.Cached.ProcessId.ToString());
+      if (!String.Equals(id, controlId, StringComparison.Ordinal)) {
+        retainedElements.Remove(controlId);
+        return false;
+      }
+      var box = Place.From(current.Cached.BoundingRectangle);
+      if (box == null) {
+        retainedElements.Remove(controlId);
+        return false;
+      }
+      if (!allowBg) {
+        int cx = (int)Math.Floor(box.x + box.width / 2);
+        int cy = (int)Math.Floor(box.y + box.height / 2);
+        var hwndAt = WindowFromPoint(new Pixel { x = cx, y = cy });
+        if (hwndAt == IntPtr.Zero || GetAncestor(hwndAt, 2 /* GA_ROOT */) != handle) return false;
+      }
+      var row = Read(current, true);
+      if (row == null) return false;
+      if (forSetValue) {
+        if (row.role != "field" && row.role != "combobox") return false;
+        object vp;
+        bool hasVal = current.TryGetCurrentPattern(ValuePattern.Pattern, out vp) &&
+          vp is ValuePattern && !((ValuePattern)vp).Current.IsReadOnly;
+        pointerOnly = !hasVal;
+        if (hasVal) { target = current; targetPattern = vp; }
+        controls.Add(row);
+        return true;
+      }
+      object pattern = null;
+      bool canActivate = allowBg
+        ? (row.role == "tab" && current.TryGetCurrentPattern(SelectionItemPattern.Pattern, out pattern))
+        : TryGetActivatePattern(current, row.role, headless, out pattern);
+      pointerOnly = !canActivate && (headless || row.role == "button");
+      if (!pointerOnly && canActivate) {
+        target = current;
+        targetPattern = pattern;
+        if (allowBg) backgroundTab = true;
+      }
+      controls.Add(row);
+      return true;
+    } catch {
+      retainedElements.Remove(controlId);
+      return false;
+    }
+  }
+
+  public void ProbeSetValue(string controlId, int x, int y) {
+    if (ProbeRetained(controlId, true, false, true)) return;
+    Probe(x, y, true);
+    if (controls.Count != 1) return;
+    var row = controls[0];
+    if (row.role != "field" && row.role != "combobox") {
+      controls.Clear();
+      target = null;
+      targetPattern = null;
+      pointerOnly = false;
+      return;
+    }
+    var node = target;
+    if (node == null) {
+      var hit = Hit(x, y);
+      if (hit != null && Allowed(hit)) node = hit;
+    }
+    object vp = null;
+    bool hasVal = node != null && node.TryGetCurrentPattern(ValuePattern.Pattern, out vp) &&
+      vp is ValuePattern && !((ValuePattern)vp).Current.IsReadOnly;
+    pointerOnly = !hasVal;
+    if (hasVal) {
+      target = node;
+      targetPattern = vp;
+    } else {
+      target = null;
+      targetPattern = null;
+    }
+  }
+
+  public bool ApplyValue(string text) {
+    if (target == null || controls.Count != 1 || !Active()) return false;
+    var expected = controls[0];
+    if (expected.role != "field" && expected.role != "combobox") return false;
+    var current = target.GetUpdatedCache(cache);
+    if (current == null || !Allowed(current) || current.Cached.IsPassword ||
+        !current.Cached.IsEnabled || !expected.Same(Read(current, true)) || !Active())
+      return false;
+    var vp = targetPattern as ValuePattern;
+    if (vp == null) {
+      object raw;
+      if (!current.TryGetCurrentPattern(ValuePattern.Pattern, out raw)) return false;
+      vp = raw as ValuePattern;
+    }
+    if (vp == null || vp.Current.IsReadOnly) return false;
+    vp.SetValue(text ?? "");
+    return true;
+  }
+
+  public void ProbeById(string controlId, int x, int y, bool headless) {
+    if (ProbeRetained(controlId, headless, false, false)) return;
+    Probe(x, y, headless);
+  }
+
   public void ProbeBackgroundTab(string controlId) {
+    if (ProbeRetained(controlId, true, true, false)) return;
     if (String.IsNullOrEmpty(controlId)) return;
     int budget = 400;
     var sw = Stopwatch.StartNew();
@@ -728,49 +871,65 @@ public sealed class ActiveWindow {
     object pattern = targetPattern;
     if (pattern == null && !TryGetActivatePattern(target, role, headless, out pattern))
       return false;
-    if (!headless || role == "button" || role == "link") {
-      var inv = pattern as InvokePattern;
-      if (inv == null) return false;
-      inv.Invoke();
-      return true;
-    }
-    if (role == "checkbox" || role == "switch") {
-      var tog = pattern as TogglePattern;
-      if (tog == null) return false;
-      tog.Toggle();
-      return true;
-    }
-    if (role == "tab" || role == "radio") {
-      var sel = pattern as SelectionItemPattern;
-      if (sel == null) return false;
-      sel.Select();
-      if (role == "tab") {
-        // Verify selection actually changed rather than reporting silent success.
-        object selected = target.GetCurrentPropertyValue(SelectionItemPattern.IsSelectedProperty, true);
-        if (selected is bool && !(bool)selected) {
-          System.Threading.Thread.Sleep(25);
-          selected = target.GetCurrentPropertyValue(SelectionItemPattern.IsSelectedProperty, true);
+    int prevExStyle = 0;
+    bool patchedStyle = false;
+    if (allowBgTab && GetForegroundWindow() != handle) {
+      try {
+        prevExStyle = GetWindowLong(handle, -20 /* GWL_EXSTYLE */);
+        if ((prevExStyle & 0x08000000) == 0) {
+          SetWindowLong(handle, -20, prevExStyle | 0x08000000 /* WS_EX_NOACTIVATE */);
+          patchedStyle = true;
         }
-        if (selected is bool && !(bool)selected) return false;
-      }
-      return true;
+      } catch {}
     }
-    if (role == "menuitem") {
-      var expand = pattern as ExpandCollapsePattern;
-      if (expand != null) {
-        var st = expand.Current.ExpandCollapseState;
-        if (st == ExpandCollapseState.Expanded) expand.Collapse();
-        else if (st == ExpandCollapseState.Collapsed) expand.Expand();
-        else return false;
-        return true;
-      }
-      var inv = pattern as InvokePattern;
-      if (inv != null) {
+    try {
+      if (!headless || role == "button" || role == "link") {
+        var inv = pattern as InvokePattern;
+        if (inv == null) return false;
         inv.Invoke();
         return true;
       }
+      if (role == "checkbox" || role == "switch") {
+        var tog = pattern as TogglePattern;
+        if (tog == null) return false;
+        tog.Toggle();
+        return true;
+      }
+      if (role == "tab" || role == "radio") {
+        var sel = pattern as SelectionItemPattern;
+        if (sel == null) return false;
+        sel.Select();
+        if (role == "tab") {
+          object selected = target.GetCurrentPropertyValue(SelectionItemPattern.IsSelectedProperty, true);
+          if (selected is bool && !(bool)selected) {
+            System.Threading.Thread.Sleep(25);
+            selected = target.GetCurrentPropertyValue(SelectionItemPattern.IsSelectedProperty, true);
+          }
+          if (selected is bool && !(bool)selected) return false;
+        }
+        return true;
+      }
+      if (role == "menuitem") {
+        var expand = pattern as ExpandCollapsePattern;
+        if (expand != null) {
+          var st = expand.Current.ExpandCollapseState;
+          if (st == ExpandCollapseState.Expanded) expand.Collapse();
+          else if (st == ExpandCollapseState.Collapsed) expand.Expand();
+          else return false;
+          return true;
+        }
+        var inv = pattern as InvokePattern;
+        if (inv != null) {
+          inv.Invoke();
+          return true;
+        }
+      }
+      return false;
+    } finally {
+      if (patchedStyle) {
+        try { SetWindowLong(handle, -20, prevExStyle); } catch {}
+      }
     }
-    return false;
   }
 }
 
@@ -1109,7 +1268,8 @@ public static class OpenskyHelperMain {
 
         string window = ReadString(request, "window");
         bool headless = ReadBool(request, "headless");
-        bool allowBgTab = headless && ReadBool(request, "allowBackgroundTab");
+        bool isSetValue = ReadBool(request, "setValue");
+        bool allowBgTab = headless && !isSetValue && ReadBool(request, "allowBackgroundTab");
         string controlId = ReadString(request, "controlId");
         var view = allowBgTab && !String.IsNullOrEmpty(window)
           ? new ActiveWindow(self, window)
@@ -1117,13 +1277,17 @@ public static class OpenskyHelperMain {
         bool ok = true;
         if (!String.IsNullOrEmpty(window)) {
           if (!String.Equals(window, view.window, StringComparison.Ordinal)) ok = false;
-          else if (allowBgTab && !String.IsNullOrEmpty(controlId) && view.backgroundTab) {
+          else if (isSetValue) {
+            view.ProbeSetValue(controlId, ReadInt(request, "x"), ReadInt(request, "y"));
+          } else if (allowBgTab && !String.IsNullOrEmpty(controlId) && view.backgroundTab) {
             view.ProbeBackgroundTab(controlId);
-          } else {
-            view.Probe(ReadInt(request, "x"), ReadInt(request, "y"), headless);
-            if (allowBgTab && !String.IsNullOrEmpty(controlId) && view.controls.Count == 0) {
+          } else if (!String.IsNullOrEmpty(controlId)) {
+            view.ProbeById(controlId, ReadInt(request, "x"), ReadInt(request, "y"), headless);
+            if (allowBgTab && view.controls.Count == 0) {
               view.ProbeBackgroundTab(controlId);
             }
+          } else {
+            view.Probe(ReadInt(request, "x"), ReadInt(request, "y"), headless);
           }
         } else if (ReadBool(request, "probe")) {
           view.Probe(ReadInt(request, "x"), ReadInt(request, "y"), false);
@@ -1144,6 +1308,16 @@ public static class OpenskyHelperMain {
           string ack = Console.ReadLine();
           if (String.Equals(ack, "invoke", StringComparison.Ordinal)) {
             writer.WriteLine(view.Activate(headless) ? "true" : "false");
+          }
+        } else if (isSetValue) {
+          string ackLine = Console.ReadLine();
+          if (ackLine != null) {
+            var ack = json.DeserializeObject(ackLine) as Dictionary<string, object>;
+            if (ack != null && String.Equals(ReadString(ack, "cmd"), "setvalue", StringComparison.Ordinal)) {
+              writer.WriteLine(view.ApplyValue(ReadString(ack, "text")) ? "true" : "false");
+            } else {
+              writer.WriteLine("false");
+            }
           }
         }
       } catch {

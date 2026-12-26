@@ -1,6 +1,7 @@
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const nativePath = require("node:path");
+const zlib = require("node:zlib");
 const { win32: path } = nativePath;
 const { cleanName, containerRoles, focusData } = require("./map");
 
@@ -11,6 +12,9 @@ const helperSource = fs
   .map((line) => line.trim())
   .filter((line) => line && !line.startsWith("//"))
   .join("\n");
+const helperSourceB64 = zlib
+  .gzipSync(Buffer.from(helperSource, "utf8"))
+  .toString("base64");
 
 function resolveHelperExe() {
   if (process.platform !== "win32") return null;
@@ -38,7 +42,7 @@ function resolveHelperExe() {
 // it out of Electron's UI thread: a single provider call can block indefinitely.
 // This entire command is constant. Only a PID, window token, point and (after
 // verifying the response) a fixed acknowledgement ever travel over stdin.
-const script =
+const scriptBody =
   String.raw`
 $ErrorActionPreference = 'Stop'
 $writer = [IO.StreamWriter]::new([Console]::OpenStandardOutput(), [Text.UTF8Encoding]::new($false))
@@ -52,11 +56,14 @@ $references = foreach ($lib in 'WindowsBase', 'UIAutomationTypes', 'UIAutomation
   $file
 }
 Import-Module -Name ([IO.Path]::Combine($PSHOME, 'Modules', 'Microsoft.PowerShell.Utility', 'Microsoft.PowerShell.Utility.psd1'))
-$uiaSource = @'
-` +
-  helperSource +
-  String.raw`
-'@
+$uiaGz = [Convert]::FromBase64String('` +
+  helperSourceB64 +
+  String.raw`')
+$uiaMs = [IO.MemoryStream]::new($uiaGz)
+$uiaDec = [IO.Compression.GZipStream]::new($uiaMs, [IO.Compression.CompressionMode]::Decompress)
+$uiaReader = [IO.StreamReader]::new($uiaDec, [Text.Encoding]::UTF8)
+$uiaSource = $uiaReader.ReadToEnd()
+$uiaReader.Dispose(); $uiaDec.Dispose(); $uiaMs.Dispose()
 $loaded = $false
 if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
   try {
@@ -116,19 +123,16 @@ while ($true) {
     } else {
       $view = [ActiveWindow]::new($request.self)
     }
-    $allowBgTab = [bool]($request.headless -and $request.allowBackgroundTab)
+    $isSetValue = [bool]$request.setValue
+    $allowBgTab = [bool]($request.headless -and -not $isSetValue -and $request.allowBackgroundTab)
     $controlId = if ($request.controlId) { [string]$request.controlId } else { '' }
     $ok = $true
     if ($request.window) {
       if ($request.window -cne $view.window) { $ok = $false }
-      elseif ($allowBgTab -and $controlId -and $view.backgroundTab) {
-        $view.ProbeBackgroundTab($controlId)
-      } else {
-        $view.Probe($request.x, $request.y, [bool]$request.headless)
-        if ($allowBgTab -and $controlId -and $view.controls.Count -eq 0) {
-          $view.ProbeBackgroundTab($controlId)
-        }
-      }
+      elseif ($isSetValue) { $view.ProbeSetValue($controlId, $request.x, $request.y) }
+      elseif ($allowBgTab -and $controlId -and $view.backgroundTab) { $view.ProbeBackgroundTab($controlId) }
+      elseif ($controlId) { $view.ProbeById($controlId, $request.x, $request.y, [bool]$request.headless) }
+      else { $view.Probe($request.x, $request.y, [bool]$request.headless) }
     } elseif ($request.probe) {
       $view.Probe([int]$request.x, [int]$request.y, $false)
     } else {
@@ -144,12 +148,22 @@ while ($true) {
     $writer.WriteLine((ConvertTo-Json -InputObject $view -Depth 4 -Compress))
     if ($request.press -and [Console]::ReadLine() -ceq 'invoke') {
       $writer.WriteLine($view.Activate([bool]$request.headless).ToString().ToLowerInvariant())
+    } elseif ($isSetValue) {
+      $ackLine = [Console]::ReadLine()
+      if ($null -ne $ackLine) {
+        $ack = ConvertFrom-Json -InputObject $ackLine
+        if ($ack.cmd -ceq 'setvalue') { $writer.WriteLine($view.ApplyValue([string]$ack.text).ToString().ToLowerInvariant()) }
+        else { $writer.WriteLine('false') }
+      }
     }
   } catch {
     $writer.WriteLine('null')
   }
 }
-`;
+`
+    .replace(/^\s+/gm, "")
+    .replace(/#[^\n]*\n/g, "");
+const script = scriptBody;
 
 const roles = new Set([
   "button",
@@ -405,6 +419,7 @@ function createAdapter(
     const focusing = method === "focus";
     const reading = method === "snapshot" || probing || focusing;
     const press = method === "press";
+    const settingValue = method === "setValue";
     const failure = ocring ? [] : reading || capturing ? null : false;
     if (!start || signal?.aborted) return { ok: false, failure };
     const request = { self: process.pid };
@@ -484,18 +499,24 @@ function createAdapter(
         (press &&
           (allowHeadless
             ? !headlessRoles.has(expected.role)
-            : expected.role !== "button"))
+            : expected.role !== "button")) ||
+        (settingValue &&
+          (typeof options?.text !== "string" ||
+            !["field", "combobox"].includes(expected.role)))
       )
         return { ok: false, failure };
       request.window = window;
+      request.controlId = expected.id;
       request.x = Math.floor(expected.x + expected.width / 2);
       request.y = Math.floor(expected.y + expected.height / 2);
       request.press = press;
-      if (allowHeadless) {
+      if (settingValue) {
+        request.setValue = true;
+        request.headless = true;
+      } else if (allowHeadless) {
         request.headless = true;
         if (expected.role === "tab") {
           request.allowBackgroundTab = true;
-          request.controlId = expected.id;
         }
       }
     }
@@ -510,6 +531,8 @@ function createAdapter(
       probing,
       focusing,
       press,
+      settingValue,
+      valueText: settingValue ? options.text : undefined,
       includeContainers,
       failure,
       request,
@@ -591,6 +614,8 @@ function createAdapter(
       probing,
       focusing,
       press,
+      settingValue,
+      valueText,
       includeContainers,
       failure,
       request,
@@ -626,7 +651,7 @@ function createAdapter(
           ? []
           : reading || capturing
             ? null
-            : press
+            : press || settingValue
               ? "unsent"
               : "late";
         let child,
@@ -679,8 +704,11 @@ function createAdapter(
                   );
                 if (confirmed) return finish(reply === true);
                 if (signal?.aborted || !sameTarget(reply, window, expected))
-                  return finish(false, !(press && reply !== null));
-                if (!press) return finish(true);
+                  return finish(
+                    false,
+                    !((press || settingValue) && reply !== null),
+                  );
+                if (!press && !settingValue) return finish(true);
                 if (
                   reply.pointerOnly !== undefined &&
                   typeof reply.pointerOnly !== "boolean"
@@ -697,7 +725,12 @@ function createAdapter(
                 if (performance.now() >= deadline - 400)
                   return finish(unknown, true);
                 confirmed = true;
-                child.stdin.write("invoke\n");
+                child.stdin.write(
+                  settingValue
+                    ? JSON.stringify({ cmd: "setvalue", text: valueText }) +
+                        "\n"
+                    : "invoke\n",
+                );
               } catch {
                 cancel();
               }
@@ -849,6 +882,7 @@ function createAdapter(
     capture: (options) => run("capture", options),
     matches: (options) => run("matches", options),
     press: (options) => run("press", options),
+    setValue: (options) => run("setValue", options),
     warm,
     close: ({ keepWarm } = {}) => {
       if (!keepWarm) dropWorker(true);

@@ -39,6 +39,13 @@ function headlessControl(step, item) {
     headlessRoles.has(item?.role)
   );
 }
+function headlessType(step, item) {
+  return (
+    step.action === "type" &&
+    step.headless === true &&
+    ["field", "combobox"].includes(item?.role)
+  );
+}
 // Only a plain click has a predictable effect on these controls. A selected
 // radio button or tab stays selected. A toggle or submenu changes direction.
 function expectedState(step, control) {
@@ -674,6 +681,8 @@ class Guard {
       before.watch = this.watchClick(check);
     const useCenter =
       click && (centerButton(step, item) || headlessControl(step, item));
+    const useSetValue =
+      headlessType(step, item) && this.access.can?.("setValue");
     const skipPreRead =
       !reviewed &&
       useCenter &&
@@ -799,6 +808,44 @@ class Guard {
           "Paused · Couldn’t confirm this button. No second click was sent.",
         );
       return { pressed: true, hands };
+    }
+    if (useSetValue) {
+      let paused;
+      const poll = setInterval(
+        () =>
+          Promise.resolve()
+            .then(() => verify())
+            .catch((error) => {
+              if (!signal.aborted && !paused) {
+                paused = error;
+                this.access.close();
+              }
+            }),
+        35,
+      );
+      let ok;
+      const hands = this.hands();
+      try {
+        ok = await this.access.run("setValue", {
+          ...item.target,
+          text: step.text,
+          check: verify,
+        });
+      } finally {
+        clearInterval(poll);
+      }
+      if (paused) throw paused;
+      signal.throwIfAborted();
+      if (ok === "pointer" || ok === "unsent") {
+        const watch = before.watch ?? this.watchClick(check);
+        if (!watch) stale();
+        return { ...before, verify: watch };
+      }
+      if (!ok)
+        throw Error(
+          "Paused · Couldn’t confirm this field. No typing was sent.",
+        );
+      return { typed: true, hands };
     }
     return before;
   }
@@ -1335,12 +1382,17 @@ class Guard {
       lost ||
       (this.aimed?.window && at?.window && this.aimed.window !== at.window),
     );
+    const changedArea =
+      !same && this.diffRect
+        ? this.diffRect(earlier, frame, { action: "wait" })
+        : null;
     this.lastOutcome = {
       action: step.action,
       status: this.unverified || sent ? "unverified" : "confirmed",
       reason: this.reason || (sent ? "no_visible_change" : null),
       verification: {
         visibleChange: !same,
+        ...(changedArea?.rect ? { changedRect: changedArea.rect } : {}),
         ...(scrolling ? { scrollMoved: !same } : {}),
         ...(field ? { fieldChanged: !same } : {}),
         ...(expected != null ? { controlStateChanged: !unconfirmed } : {}),
@@ -1378,6 +1430,17 @@ class Guard {
         (more ? " Remaining actions were skipped." : "")
       );
     if (sent) return uncertainClick;
+    if (
+      this.unverified &&
+      step.action === "type" &&
+      process.platform === "win32" &&
+      !imeComposing
+    )
+      return (
+        uncertain +
+        " An IME may have intercepted the keystrokes; commit or switch IME to English, or pass controlId with headless=true." +
+        (more ? " Remaining actions were skipped." : "")
+      );
     return this.unverified
       ? (local ? uncertainClick : uncertain) +
           (more ? " Remaining actions were skipped." : "")

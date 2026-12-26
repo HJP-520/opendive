@@ -672,6 +672,10 @@ const korean = {
     "일시 중지 · 시간이 오래 걸리고 있습니다. 화면을 확인하고 잘 진행되고 있으면 계속하세요.",
   "Paused · Repeated actions made no progress.":
     "일시 중지 · 반복된 동작에 진전이 없습니다.",
+  "Paused after {done} of {total} tasks.":
+    "{total}개 작업 중 {done}개 후 일시 중지되었습니다.",
+  "Completed {done} of {total} tasks.":
+    "{total}개 작업 중 {done}개를 완료했습니다.",
   "Paused · Input monitor stopped. Ask again.":
     "일시 중지 · 입력 모니터가 중지되었습니다. 다시 요청하세요.",
 
@@ -1428,6 +1432,9 @@ const simplifiedChinese = {
   "Paused · This is taking a while. Check the screen, then carry on if it’s going well.":
     "已暂停 · 这个任务用时较长。请查看屏幕，如果进展顺利，请选择“继续”。",
   "Paused · Repeated actions made no progress.": "已暂停 · 重复操作没有进展。",
+  "Paused after {done} of {total} tasks.":
+    "完成 {total} 个任务中的 {done} 个后已暂停。",
+  "Completed {done} of {total} tasks.": "已完成 {total} 个任务中的 {done} 个。",
   "Paused · Input monitor stopped. Ask again.":
     "已暂停 · 输入监视器已停止，请重新发出指令。",
 
@@ -2242,6 +2249,9 @@ const traditionalChinese = {
   "Paused · This is taking a while. Check the screen, then carry on if it’s going well.":
     "已暫停 · 這項工作需要較長時間。請查看螢幕，如果進展順利，請選擇「繼續」。",
   "Paused · Repeated actions made no progress.": "已暫停 · 重複操作沒有進展。",
+  "Paused after {done} of {total} tasks.":
+    "完成 {total} 項工作中的 {done} 項後已暫停。",
+  "Completed {done} of {total} tasks.": "已完成 {total} 項工作中的 {done} 項。",
   "Paused · Input monitor stopped. Ask again.":
     "已暫停 · 輸入監視器已停止，請重新發出指令。",
 

@@ -1053,7 +1053,7 @@ test("MCP bridge and server support includeControls on observe and controlId on 
       "Content-Type": "application/json",
     },
     body: JSON.stringify({
-      steps: [{ action: "type", text: "hi", controlId: "c1", effect: "none" }],
+      steps: [{ action: "scroll", dy: 120, controlId: "c1", effect: "none" }],
     }),
   });
   assert.equal(nonClickId.status, 400);
