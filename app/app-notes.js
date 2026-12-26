@@ -6,6 +6,37 @@ const MAX_NOTES_PER_APP = 12;
 const MAX_NOTE_CHARS = 200;
 const MAX_APP_CHARS = 64;
 
+const ALIAS_GROUPS = [
+  ["calculator", "calculatorapp", "calc"],
+  ["edge", "msedge", "microsoft edge"],
+  ["chrome", "google chrome"],
+  ["vscode", "code", "vs code", "visual studio code"],
+  ["word", "winword", "microsoft word"],
+  ["excel", "microsoft excel"],
+  ["files", "explorer", "file explorer", "finder"],
+  ["settings", "systemsettings", "system settings", "system preferences"],
+  ["camera", "windowscamera", "photo booth"],
+  ["teams", "ms-teams", "msteams", "microsoft teams"],
+  ["qq", "qqnt", "tencent qq"],
+  ["notepad", "textedit"],
+  ["wechat", "weixin"],
+];
+
+function appLookupKeys(key) {
+  const keys = new Set([key]);
+  for (const group of ALIAS_GROUPS) {
+    if (group.includes(key)) {
+      for (const alias of group) keys.add(alias);
+    }
+  }
+  if (key.endsWith("app") && key.length > 4) {
+    keys.add(key.slice(0, -3));
+  } else if (/^[a-z0-9_-]{3,}$/.test(key)) {
+    keys.add(`${key}app`);
+  }
+  return [...keys];
+}
+
 const NOTE_MARKERS =
   /(?:`{3,}|~{3,})[a-z0-9_-]*|<\|[^|<>]*\|>|<\/?\s*(?:system|user|assistant|developer|instructions?|tool)\b[^>]*>|\[\/?INST\]|<<\s*\/?\s*SYS\s*>>|^[#>\t ]+|[-=_*]{3,}/gim;
 const SECRET_PATTERN =
@@ -95,7 +126,20 @@ function createAppNotes(userDataDir) {
       return [];
     }
     const data = load();
-    return Array.isArray(data[key]) ? [...data[key]] : [];
+    const out = [];
+    const seen = new Set();
+    for (const candidate of appLookupKeys(key)) {
+      const list = Array.isArray(data[candidate]) ? data[candidate] : [];
+      for (const note of list) {
+        if (typeof note !== "string") continue;
+        const lower = note.toLowerCase();
+        if (seen.has(lower)) continue;
+        seen.add(lower);
+        out.push(note);
+        if (out.length >= MAX_NOTES_PER_APP) return out;
+      }
+    }
+    return out;
   }
 
   function add(app, note) {

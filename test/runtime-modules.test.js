@@ -195,3 +195,132 @@ test("mcp-controller resolves control leases and produces dryRun preview cleanly
     /Coordinates do not match/,
   );
 });
+
+test("mcp-controller observe with includeImage=false and includeOcrText=true parks before capture and restores before OCR", async (t) => {
+  const origPlatform = process.platform;
+  Object.defineProperty(process, "platform", { value: "win32" });
+  t.after(() =>
+    Object.defineProperty(process, "platform", { value: origPlatform }),
+  );
+  const events = [];
+  const captureOpts = [];
+  const controller = createMcpController({
+    app: { getVersion: () => "0.9.0" },
+    screen: {
+      dipToScreenPoint: (p) => p,
+      dipToScreenRect: (_w, b) => b,
+      getAllDisplays: () => [],
+      getPrimaryDisplay: () => null,
+    },
+    driver: {
+      isElevated: () => false,
+      active: () => "w1",
+      monitorPixels: (b) => b,
+    },
+    guard: {
+      access: {
+        can: (cap) => cap === "ocr",
+        ocr: async () => {
+          events.push("ocr");
+          return [
+            {
+              text: "100",
+              rect: { left: 10, top: 20, right: 40, bottom: 50 },
+              flags: 2,
+            },
+          ];
+        },
+      },
+      asks: () => false,
+      bounds: () => ({ x: 0, y: 0, width: 1000, height: 1000 }),
+      now: () => 0,
+    },
+    frameRing: { get: () => null, latest: () => null },
+    controlLeases: { resolve: () => ({ ok: false }), save: () => null },
+    winCapture: {
+      available: () => true,
+      captureFrame: (_phys, opts) => {
+        events.push("captureFrame");
+        captureOpts.push(opts);
+        return {
+          dataUrl: null,
+          image: null,
+          bitmap: Buffer.alloc(16),
+          width: 2,
+          height: 2,
+        };
+      },
+    },
+    winHooks: { failed: () => false },
+    visibility: {
+      park: () => {
+        events.push("park");
+        return true;
+      },
+      restore: () => {
+        events.push("restore");
+      },
+    },
+    notes: null,
+    mac: false,
+    compositor: false,
+    waylandOnly: false,
+    config: { voice: true },
+    whisper: null,
+    tr: (t) => t,
+    shared: () => ({
+      id: 1,
+      bounds: { x: 0, y: 0, width: 1000, height: 1000 },
+      scaleFactor: 1,
+    }),
+    frontApp: () => ({ name: "CalculatorApp" }),
+    listWindows: () => [],
+    followActiveScreen: () => {},
+    desktopState: async () => ({
+      activeApp: "CalculatorApp",
+      bounds: { x: 0, y: 0, width: 1000, height: 1000 },
+      notes: ["Use scientific mode"],
+    }),
+    captureStill: async () => "data:image/jpeg;base64,AAA",
+    releaseScreen: () => {},
+    cacheDecodedImage: () => {},
+    permissionState: () => ({}),
+    reviewMode: () => "matters",
+    reviewing: () => false,
+    formatOcrLines: (words) => ({
+      items: words.map((w) => ({ text: w.text, x: 10, y: 20 })),
+      truncated: false,
+    }),
+    roundMs: (v) => Math.round(v * 10) / 10,
+    delay: async () => {
+      events.push("delay");
+    },
+    getState: () => ({ ok: true }),
+    runTask: async () => ({ ok: true }),
+    stopTask: () => {},
+    cancelTask: () => {},
+    watchEscape: () => {},
+    clearIdleTimer: () => {},
+    beginDirect: () => ({ visible: () => false, bounds: () => null }),
+    endDirect: () => true,
+    getEpoch: () => 1,
+    releaseKeys: async () => {},
+    executeDirect: async () => "ok",
+    finishDirect: () => {},
+    getLastScrollAt: () => 0,
+    getCooldownUntil: () => 0,
+    isBusy: () => false,
+    isVoice: () => false,
+    isExecuting: () => null,
+    userDataDir: ".",
+  });
+  const res = await controller.observe({
+    includeImage: false,
+    includeOcrText: true,
+  });
+  assert.deepEqual(events, ["park", "delay", "captureFrame", "restore", "ocr"]);
+  assert.deepEqual(captureOpts, [{ maxDim: 1440, encode: false }]);
+  assert.deepEqual(res.ocrText, [{ text: "100", x: 10, y: 20 }]);
+  assert.equal(res.timings.parkMs >= 0, true);
+  assert.deepEqual(res.notes, ["Use scientific mode"]);
+});

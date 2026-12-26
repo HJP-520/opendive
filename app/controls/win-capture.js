@@ -3,7 +3,7 @@
 // keeping desktop DC acquisition strictly scoped to each capture call.
 const MAX_CACHE_PIXELS = 4_000_000;
 const SRCCOPY = 0x00cc0020;
-const COLORONCOLOR = 3;
+const HALFTONE = 4;
 const DIB_RGB_COLORS = 0;
 
 function createWinCapture({
@@ -49,6 +49,9 @@ function createWinCapture({
           "int StretchBlt(void *, int, int, int, int, void *, int, int, int, int, uint32)",
         ),
         setStretchBltMode: gdi32.func("int SetStretchBltMode(void *, int)"),
+        setBrushOrgEx: gdi32.func(
+          "int SetBrushOrgEx(void *, int, int, void *)",
+        ),
         getDIBits: gdi32.func(
           "int GetDIBits(void *, void *, uint32, uint32, void *, void *, uint32)",
         ),
@@ -100,7 +103,8 @@ function createWinCapture({
     if (!memDc) {
       memDc = api.createCompatibleDC(screenDc);
       if (!memDc) return false;
-      api.setStretchBltMode(memDc, COLORONCOLOR);
+      api.setStretchBltMode(memDc, HALFTONE);
+      api.setBrushOrgEx?.(memDc, 0, 0, null);
     }
     if (cachedW === outW && cachedH === outH && hBitmap && scratchBuf) {
       return true;
@@ -187,7 +191,10 @@ function createWinCapture({
     }
   }
 
-  function captureFrame(bounds, { maxDim = 1440, quality = 78 } = {}) {
+  function captureFrame(
+    bounds,
+    { maxDim = 1440, quality = 78, encode = true } = {},
+  ) {
     if (
       !bounds ||
       !Number.isFinite(bounds.x) ||
@@ -215,6 +222,9 @@ function createWinCapture({
       outW !== srcW || outH !== srcH,
     );
     if (!bitmap) return null;
+    if (!encode) {
+      return { dataUrl: null, image: null, bitmap, width: outW, height: outH };
+    }
     const nativeImage = getNativeImage();
     const image = nativeImage.createFromBitmap(bitmap, {
       width: outW,
@@ -227,7 +237,7 @@ function createWinCapture({
     return { dataUrl, image, bitmap, width: outW, height: outH };
   }
 
-  function captureCrop(bounds, crop) {
+  function captureCrop(bounds, crop, { encode = true } = {}) {
     if (
       !bounds ||
       !crop ||
@@ -259,6 +269,9 @@ function createWinCapture({
     const height = Math.max(1, ch);
     const bitmap = grabRegion(srcX, srcY, width, height, width, height, false);
     if (!bitmap) return null;
+    if (!encode) {
+      return { dataUrl: null, image: null, bitmap, width, height };
+    }
     const nativeImage = getNativeImage();
     const image = nativeImage.createFromBitmap(bitmap, { width, height });
     if (image.isEmpty()) return null;

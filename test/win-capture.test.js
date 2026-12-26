@@ -119,3 +119,48 @@ test("createWinCapture exposes releaseSurface safely even before init", () => {
   assert.equal(typeof cap.releaseSurface, "function");
   assert.doesNotThrow(() => cap.releaseSurface());
 });
+
+test("win-capture uses HALFTONE + SetBrushOrgEx and supports encode: false fast bitmap path", (t) => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const source = fs.readFileSync(
+    path.join(__dirname, "../app/controls/win-capture.js"),
+    "utf8",
+  );
+  assert.match(source, /const HALFTONE = 4;/);
+  assert.match(source, /SetBrushOrgEx/);
+  if (process.platform !== "win32") return;
+
+  let encodeCalls = 0;
+  const cap = createWinCapture({
+    getNativeImage: () => {
+      encodeCalls++;
+      throw Error("getNativeImage must not be called when encode is false");
+    },
+  });
+  t.after(() => cap.dispose());
+  const frame = cap.captureFrame(
+    { x: 0, y: 0, width: 320, height: 180 },
+    { maxDim: 160, encode: false },
+  );
+  if (frame !== null) {
+    assert.equal(frame.dataUrl, null);
+    assert.equal(frame.image, null);
+    assert.equal(frame.width, 160);
+    assert.equal(frame.height, 90);
+    assert.equal(frame.bitmap.length, 160 * 90 * 4);
+  }
+  const crop = cap.captureCrop(
+    { x: 0, y: 0, width: 320, height: 180 },
+    { x: 0, y: 0, w: 500, h: 500 },
+    { encode: false },
+  );
+  if (crop !== null) {
+    assert.equal(crop.dataUrl, null);
+    assert.equal(crop.image, null);
+    assert.equal(crop.width, 160);
+    assert.equal(crop.height, 90);
+    assert.equal(crop.bitmap.length, 160 * 90 * 4);
+  }
+  assert.equal(encodeCalls, 0);
+});

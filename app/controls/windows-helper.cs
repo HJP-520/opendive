@@ -152,7 +152,13 @@ public sealed class ActiveWindow {
 
   public static bool TrimMemory() {
     retainedElements.Clear();
-    GC.Collect(2, GCCollectionMode.Optimized, false);
+    try {
+      System.Runtime.GCSettings.LargeObjectHeapCompactionMode =
+        System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+    } catch {}
+    GC.Collect(2, GCCollectionMode.Forced, true, true);
+    GC.WaitForPendingFinalizers();
+    GC.Collect(2, GCCollectionMode.Forced, true, true);
     try {
       SetProcessWorkingSetSize(GetCurrentProcess(), new IntPtr(-1), new IntPtr(-1));
     } catch {}
@@ -1123,19 +1129,15 @@ public static class WinRtOcr {
     return cachedEngine;
   }
 
-  public static List<OcrWord> Recognize(int width, int height, string bgraBase64) {
+  static List<OcrWord> RecognizeBuffer(
+    Windows.Media.Ocr.OcrEngine engine,
+    byte[] bytes,
+    int width,
+    int height,
+    int offsetX,
+    int offsetY
+  ) {
     var words = new List<OcrWord>();
-    if (width <= 0 || height <= 0 || String.IsNullOrEmpty(bgraBase64)) return words;
-    var engine = GetEngine();
-    if (engine == null) return words;
-    byte[] bytes = Convert.FromBase64String(bgraBase64);
-    int expected = checked(width * height * 4);
-    if (bytes.Length < expected) return words;
-    if (bytes.Length > expected) {
-      var trimmed = new byte[expected];
-      Buffer.BlockCopy(bytes, 0, trimmed, 0, expected);
-      bytes = trimmed;
-    }
     Windows.Storage.Streams.IBuffer buffer;
     using (var writer = new Windows.Storage.Streams.DataWriter()) {
       writer.WriteBytes(bytes);
@@ -1149,33 +1151,130 @@ public static class WinRtOcr {
       Windows.Graphics.Imaging.BitmapAlphaMode.Premultiplied
     )) {
       var op = engine.RecognizeAsync(bmp);
-      using (var done = new System.Threading.ManualResetEventSlim(false)) {
-        op.Completed = delegate { done.Set(); };
-        if (!done.Wait(5000)) {
-          try { op.Cancel(); } catch {}
-          return words;
+      try {
+        using (var done = new System.Threading.ManualResetEventSlim(false)) {
+          op.Completed = delegate { done.Set(); };
+          if (!done.Wait(5000)) {
+            try { op.Cancel(); } catch {}
+            return words;
+          }
+        }
+        var result = op.GetResults();
+        if (result == null || result.Lines == null) return words;
+        foreach (var line in result.Lines) {
+          if (line == null || line.Words == null) continue;
+          int count = line.Words.Count;
+          for (int i = 0; i < count; i++) {
+            var word = line.Words[i];
+            var r = word.BoundingRect;
+            words.Add(new OcrWord {
+              text = word.Text ?? "",
+              confidence = 0.95,
+              rect = new OcrRect {
+                left = offsetX + (int)Math.Floor(r.X),
+                top = offsetY + (int)Math.Floor(r.Y),
+                right = offsetX + (int)Math.Ceiling(r.X + r.Width),
+                bottom = offsetY + (int)Math.Ceiling(r.Y + r.Height)
+              },
+              flags = i == count - 1 ? 2 : 0
+            });
+          }
+        }
+      } finally {
+        try { op.Close(); } catch {}
+      }
+    }
+    return words;
+  }
+
+  static byte[] CropBgra(byte[] src, int srcWidth, int x, int y, int cropW, int cropH) {
+    int srcStride = srcWidth * 4;
+    int dstStride = cropW * 4;
+    var dst = new byte[dstStride * cropH];
+    for (int row = 0; row < cropH; row++) {
+      Buffer.BlockCopy(src, (y + row) * srcStride + x * 4, dst, row * dstStride, dstStride);
+    }
+    return dst;
+  }
+
+  static bool SameOcrWord(OcrWord a, OcrWord b) {
+    if (a == null || b == null || a.rect == null || b.rect == null) return false;
+    string ta = (a.text ?? "").Trim();
+    string tb = (b.text ?? "").Trim();
+    if (!String.Equals(ta, tb, StringComparison.OrdinalIgnoreCase)) return false;
+    double acx = (a.rect.left + a.rect.right) / 2.0;
+    double acy = (a.rect.top + a.rect.bottom) / 2.0;
+    double bcx = (b.rect.left + b.rect.right) / 2.0;
+    double bcy = (b.rect.top + b.rect.bottom) / 2.0;
+    double dx = acx - bcx;
+    double dy = acy - bcy;
+    if (dx * dx + dy * dy <= 144.0) return true;
+    int ix1 = Math.Max(a.rect.left, b.rect.left);
+    int iy1 = Math.Max(a.rect.top, b.rect.top);
+    int ix2 = Math.Min(a.rect.right, b.rect.right);
+    int iy2 = Math.Min(a.rect.bottom, b.rect.bottom);
+    if (ix2 <= ix1 || iy2 <= iy1) return false;
+    double inter = (double)(ix2 - ix1) * (iy2 - iy1);
+    double areaA = (double)Math.Max(1, a.rect.right - a.rect.left) * Math.Max(1, a.rect.bottom - a.rect.top);
+    double areaB = (double)Math.Max(1, b.rect.right - b.rect.left) * Math.Max(1, b.rect.bottom - b.rect.top);
+    return inter >= 0.5 * Math.Min(areaA, areaB);
+  }
+
+  static void MergeTileWords(List<OcrWord> target, List<OcrWord> incoming) {
+    if (incoming == null || incoming.Count == 0) return;
+    int existingCount = target.Count;
+    OcrWord lastKeptInLine = null;
+    for (int i = 0; i < incoming.Count; i++) {
+      var w = incoming[i];
+      bool isLineEnd = (w.flags & 2) != 0;
+      bool dup = false;
+      for (int j = 0; j < existingCount; j++) {
+        if (SameOcrWord(target[j], w)) {
+          dup = true;
+          break;
         }
       }
-      var result = op.GetResults();
-      if (result == null || result.Lines == null) return words;
-      foreach (var line in result.Lines) {
-        if (line == null || line.Words == null) continue;
-        int count = line.Words.Count;
-        for (int i = 0; i < count; i++) {
-          var word = line.Words[i];
-          var r = word.BoundingRect;
-          words.Add(new OcrWord {
-            text = word.Text ?? "",
-            confidence = 0.95,
-            rect = new OcrRect {
-              left = (int)Math.Floor(r.X),
-              top = (int)Math.Floor(r.Y),
-              right = (int)Math.Ceiling(r.X + r.Width),
-              bottom = (int)Math.Ceiling(r.Y + r.Height)
-            },
-            flags = i == count - 1 ? 2 : 0
-          });
-        }
+      if (dup) {
+        if (isLineEnd && lastKeptInLine != null) lastKeptInLine.flags |= 2;
+        if (isLineEnd) lastKeptInLine = null;
+        continue;
+      }
+      target.Add(w);
+      lastKeptInLine = isLineEnd ? null : w;
+    }
+  }
+
+  public static List<OcrWord> Recognize(int width, int height, string bgraBase64) {
+    var words = new List<OcrWord>();
+    if (width <= 0 || height <= 0 || String.IsNullOrEmpty(bgraBase64)) return words;
+    var engine = GetEngine();
+    if (engine == null) return words;
+    byte[] bytes = Convert.FromBase64String(bgraBase64);
+    int expected = checked(width * height * 4);
+    if (bytes.Length < expected) return words;
+    if (bytes.Length > expected) {
+      var trimmed = new byte[expected];
+      Buffer.BlockCopy(bytes, 0, trimmed, 0, expected);
+      bytes = trimmed;
+    }
+    words = RecognizeBuffer(engine, bytes, width, height, 0, 0);
+    if (words.Count == 0 && width >= 640 && height >= 480) {
+      int halfW = width / 2;
+      int halfH = height / 2;
+      int padX = Math.Min(64, halfW / 4);
+      int padY = Math.Min(64, halfH / 4);
+      int[][] tiles = new int[][] {
+        new int[] { 0, 0, halfW + padX, halfH + padY },
+        new int[] { halfW - padX, 0, width - (halfW - padX), halfH + padY },
+        new int[] { 0, halfH - padY, halfW + padX, height - (halfH - padY) },
+        new int[] { halfW - padX, halfH - padY, width - (halfW - padX), height - (halfH - padY) },
+      };
+      for (int t = 0; t < tiles.Length; t++) {
+        int tx = tiles[t][0], ty = tiles[t][1], tw = tiles[t][2], th = tiles[t][3];
+        if (tw <= 0 || th <= 0) continue;
+        byte[] tileBytes = CropBgra(bytes, width, tx, ty, tw, th);
+        var tileWords = RecognizeBuffer(engine, tileBytes, tw, th, tx, ty);
+        MergeTileWords(words, tileWords);
       }
     }
     return words;
@@ -1290,21 +1389,31 @@ public static class OpenskyHelperMain {
             ReadString(request, "format")
           );
           writer.WriteLine(shot == null ? "null" : json.Serialize(shot));
+          line = null;
+          request = null;
           continue;
         }
         if (ReadBool(request, "ocr")) {
 #if WINRT_OCR
+          int ocrW = ReadInt(request, "width");
+          int ocrH = ReadInt(request, "height");
+          string ocrBgra = ReadString(request, "bgra");
+          line = null;
+          request = null;
+          List<OcrWord> words = null;
           try {
-            var words = WinRtOcr.Recognize(
-              ReadInt(request, "width"),
-              ReadInt(request, "height"),
-              ReadString(request, "bgra")
-            );
+            words = WinRtOcr.Recognize(ocrW, ocrH, ocrBgra);
             writer.WriteLine(json.Serialize(words));
           } catch {
             writer.WriteLine("[]");
+          } finally {
+            ocrBgra = null;
+            words = null;
+            ActiveWindow.TrimMemory();
           }
 #else
+          line = null;
+          request = null;
           writer.WriteLine("[]");
 #endif
           continue;
@@ -1367,6 +1476,8 @@ public static class OpenskyHelperMain {
       } catch {
         writer.WriteLine("null");
       }
+      line = null;
+      request = null;
     }
   }
 }

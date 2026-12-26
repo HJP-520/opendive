@@ -76,3 +76,33 @@ test("appNotes persists, deduplicates, removes, clears, and parses local command
   );
   assert.throws(() => handleNoteCommand(store, "add note for"), /add note for/);
 });
+
+test("appNotes.get resolves process aliases and UWP App suffix while list stays exact", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "opensky-notes-alias-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = createAppNotes(dir);
+
+  store.add("calculator", "Use scientific mode");
+  store.add("calc", "use scientific mode");
+  store.add("calc", "Press Escape to clear");
+  store.add("edge", "Keep sidebar closed");
+  store.add("vscode", "Use Ctrl+P to open files");
+  store.add("qq", "Already logged in via tray");
+  store.add("photos", "Press Space to zoom");
+
+  assert.deepEqual(store.get("CalculatorApp"), [
+    "Use scientific mode",
+    "Press Escape to clear",
+  ]);
+  assert.deepEqual(store.get("calc.exe"), [
+    "use scientific mode",
+    "Press Escape to clear",
+  ]);
+  assert.deepEqual(store.get("msedge"), ["Keep sidebar closed"]);
+  assert.deepEqual(store.get("Code"), ["Use Ctrl+P to open files"]);
+  assert.deepEqual(store.get("QQNT"), ["Already logged in via tray"]);
+  assert.deepEqual(store.get("PhotosApp"), ["Press Space to zoom"]);
+  // Exact CRUD semantics: list/remove still match the exact stored key.
+  assert.deepEqual(store.list("CalculatorApp"), []);
+  assert.deepEqual(store.list("calculator"), ["Use scientific mode"]);
+});

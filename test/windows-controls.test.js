@@ -872,6 +872,9 @@ test("windows-helper.cs guards elevated PIDs, invalid rects, non-maximized DWM b
     csharp,
     /GetCachedPropertyValue\(AutomationElement\.RuntimeIdProperty, true\)/,
   );
+  assert.match(csharp, /LargeObjectHeapCompactionMode\.CompactOnce/);
+  assert.match(csharp, /static byte\[\] CropBgra\(/);
+  assert.match(csharp, /static void MergeTileWords\(/);
 });
 
 test("adapter.ocr validates WinRT OCR word boxes cleanly", async (t) => {

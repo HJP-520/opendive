@@ -506,10 +506,19 @@ function createMcpController(deps) {
           display &&
           winCapture.available()
         ) {
-          const phys = displayPixels(screen, driver, display);
-          const grab = activeRegion
-            ? winCapture.captureCrop(phys, activeRegion)
-            : winCapture.captureFrame(phys, { maxDim: 1440, quality: 78 });
+          const parkStarted = performance.now();
+          const shouldRestore = visibility?.park();
+          if (shouldRestore) await delay(20);
+          parkMs += performance.now() - parkStarted;
+          let grab = null;
+          try {
+            const phys = displayPixels(screen, driver, display);
+            grab = activeRegion
+              ? winCapture.captureCrop(phys, activeRegion, { encode: false })
+              : winCapture.captureFrame(phys, { maxDim: 1440, encode: false });
+          } finally {
+            if (shouldRestore) visibility.restore();
+          }
           if (grab) {
             bitmap = grab.bitmap;
             width = grab.width;
