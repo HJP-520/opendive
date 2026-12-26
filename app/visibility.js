@@ -90,4 +90,31 @@ function mail(page) {
   };
 }
 
-module.exports = { Visibility, onTop, watchActiveWindow, letGo, mail };
+function applyWin11Corners(win, platform = process.platform) {
+  if (platform !== "win32" || !win || win.isDestroyed?.()) return false;
+  try {
+    const handle = win.getNativeWindowHandle?.();
+    if (!handle || handle.length < 4) return false;
+    const koffi = require("koffi");
+    const dwmapi = koffi.load("dwmapi.dll");
+    const setAttr = dwmapi.func(
+      "int DwmSetWindowAttribute(void *hwnd, uint32 attr, void *val, uint32 size)",
+    );
+    const hwnd =
+      handle.length >= 8 ? handle.readBigUInt64LE(0) : handle.readUInt32LE(0);
+    const val = Buffer.alloc(4);
+    val.writeUInt32LE(2 /* DWMWCP_ROUND */, 0);
+    return setAttr(hwnd, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, val, 4) === 0;
+  } catch {
+    return false;
+  }
+}
+
+module.exports = {
+  Visibility,
+  onTop,
+  watchActiveWindow,
+  letGo,
+  mail,
+  applyWin11Corners,
+};

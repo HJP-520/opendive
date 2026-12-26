@@ -1,5 +1,5 @@
 // Cross-packaging needs the destination's optional Koffi dependency too.
-const { existsSync } = require("node:fs");
+const { existsSync, rmSync } = require("node:fs");
 const { join } = require("node:path");
 const { verifySources } = require("./verify-sources");
 const { verifyPrograms } = require("./verify-programs");
@@ -106,4 +106,10 @@ module.exports = async ({
         name +
         ". Install dependencies on the target platform before packaging.",
     );
+  const licensePath = join(appOutDir, "LICENSES.chromium.html");
+  if (existsSync(licensePath)) {
+    try {
+      rmSync(licensePath, { force: true });
+    } catch {}
+  }
 };

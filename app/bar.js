@@ -114,6 +114,7 @@ function refresh() {
   $("go").replaceChildren(draw(typed ? "send" : "mic"));
   $("go").title = tr(typed ? "Send" : "Start listening");
   $("go").setAttribute("aria-label", $("go").title);
+  if (mode === "idle" || mode === "done") setStepBadge("");
   if (mode === "listening") wave.start();
   else wave.stop();
   fit();
@@ -283,7 +284,72 @@ panel.onmouseleave = () => {
   over = false;
   refresh();
 };
+let slashIndex = 0;
+const slashCommands = [
+  { cmd: "/settings", desc: "Settings", run: () => openSettings() },
+  {
+    cmd: "/notes",
+    desc: "Show app notes",
+    run: () => submitCommand("show notes"),
+  },
+  {
+    cmd: "/workflows",
+    desc: "List workflows",
+    run: () => submitCommand("list workflows"),
+  },
+  { cmd: "/listen", desc: "Start listening", run: () => beginVoice() },
+  { cmd: "/stop", desc: "Stop", run: () => sky.send("stop") },
+  { cmd: "/clear", desc: "Clear input", run: () => clearSlash() },
+];
+function submitCommand(text) {
+  input.value = text;
+  closeSheet();
+  refresh();
+  $("command").requestSubmit?.();
+}
+function clearSlash() {
+  input.value = "";
+  closeSheet();
+  refresh();
+}
+function renderSlash() {
+  const q = input.value.trim().toLowerCase();
+  if (mode !== "idle" || !q.startsWith("/") || !$("settings").hidden) {
+    if ($("sheet").dataset.kind === "slash") closeSheet();
+    return;
+  }
+  const matches = slashCommands.filter((item) =>
+    item.cmd.startsWith(q.split(/\s+/)[0]),
+  );
+  if (!matches.length) {
+    if ($("sheet").dataset.kind === "slash") closeSheet();
+    return;
+  }
+  slashIndex = Math.min(slashIndex, matches.length - 1);
+  const list = matches.map((item, idx) =>
+    h(
+      "button.slash-item" + (idx === slashIndex ? ".selected" : ""),
+      {
+        type: "button",
+        onclick: () => item.run(),
+      },
+      h("b", null, item.cmd),
+      h("span", null, tr(item.desc)),
+    ),
+  );
+  openSheet("slash", ...list);
+}
+function setStepBadge(text) {
+  const el = $("step");
+  if (!el) return;
+  const label = typeof text === "string" ? text.trim() : "";
+  el.textContent = label;
+  el.hidden = !label;
+  fit();
+}
 input.oninput = () => {
+  slashIndex = 0;
+  renderSlash();
   refresh();
   if (!prefs?.wayland && input.value.length === 1) sky.send("warm");
 };
@@ -320,6 +386,7 @@ function reset() {
   stream?.getTracks().forEach((t) => t.stop());
   stream = null;
   voice = audioReady = busy = false;
+  setStepBadge("");
   if (mode !== "idle" && mode !== "done") show("idle");
   refresh();
 }
@@ -428,6 +495,23 @@ $("stop").onclick = () => sky.send("stop");
 $("carry").onclick = () => sky.send("next", "carry");
 document.onkeydown = (e) => {
   if (e.isComposing) return;
+  if ($("sheet").dataset.kind === "slash") {
+    const items = [...$("sheet").querySelectorAll(".slash-item")];
+    if (e.key === "ArrowDown" && items.length) {
+      e.preventDefault();
+      slashIndex = (slashIndex + 1) % items.length;
+      return renderSlash();
+    }
+    if (e.key === "ArrowUp" && items.length) {
+      e.preventDefault();
+      slashIndex = (slashIndex - 1 + items.length) % items.length;
+      return renderSlash();
+    }
+    if (e.key === "Enter" && items[slashIndex]) {
+      e.preventDefault();
+      return items[slashIndex].click();
+    }
+  }
   if (e.key !== "Escape") return typeInstead(e);
   if (!$("settings").hidden) settingsBack();
   else if (!$("sheet").hidden) {
@@ -617,6 +701,9 @@ sky.on("ui", async (name, data) => {
       clearTimeout(startErrorTimer);
       if (mode === "waiting" || mode === "recording") break;
       show("working", data);
+      break;
+    case "step":
+      setStepBadge(data);
       break;
     case "listening":
       if (voice) show("listening");

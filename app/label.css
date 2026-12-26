@@ -74,6 +74,18 @@
     0 0 0 2px var(--color-primary),
     0 0 24px var(--color-glow);
 }
+.ring {
+  border: 2px solid var(--color-sky);
+  border-radius: var(--radius-control);
+  box-shadow:
+    0 0 0 2px var(--color-primary),
+    0 0 18px var(--color-glow);
+}
+.changed {
+  border: 2px solid var(--color-ok);
+  border-radius: var(--radius-small);
+  opacity: 0.85;
+}
 /* A level line is thinner than its stroke. */
 .line svg {
   display: block;

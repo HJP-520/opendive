@@ -45,16 +45,21 @@ function entries({ tr, busy, listening, fix, keys, updates, settings }) {
 
 // Where Opensky lives: the menu bar or tray, the Dock or taskbar, or both.
 class Presence {
-  constructor({ state, choose, tr }) {
-    Object.assign(this, { state, choose, tr });
+  constructor({ state, choose, tr, setTaskbar }) {
+    Object.assign(this, { state, choose, tr, setTaskbar });
     this.tip = "Opensky";
+    this.menuIdleTimer = null;
     ipcMain.on("menu:size", (event, height) => {
       if (event.sender !== this.menu?.webContents) return;
       if (Number.isFinite(height)) this.place(Math.ceil(height));
     });
     // Quitting closes every window. One that refuses would keep Opensky running
     // where nobody can see it, and no update could be installed.
-    app.on("before-quit", () => (this.quitting = true));
+    app.on("before-quit", () => {
+      this.quitting = true;
+      clearTimeout(this.menuIdleTimer);
+      this.menuIdleTimer = null;
+    });
     ipcMain.on("menu:choose", (event, id) => {
       if (event.sender !== this.menu?.webContents) return;
       this.menu.hide();
@@ -89,7 +94,14 @@ class Presence {
       else app.dock.hide();
     }
     if (win) {
-      this.taskbar(dock);
+      if (where === "both" && typeof this.setTaskbar === "function") {
+        this.setTaskbar(true);
+        this.anchor?.destroy();
+        this.anchor = null;
+      } else {
+        this.setTaskbar?.(false);
+        this.taskbar(dock);
+      }
       this.tasks();
     }
     this.refresh();
@@ -170,6 +182,8 @@ class Presence {
     ]);
   }
   popup() {
+    clearTimeout(this.menuIdleTimer);
+    this.menuIdleTimer = null;
     if (this.menu?.isVisible()) return this.menu.hide();
     // A click on the icon also takes the focus away and hides the menu.
     if (Date.now() - (this.hidden || 0) < 250) return;
@@ -214,7 +228,18 @@ class Presence {
     menu.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     menu.webContents.on("will-navigate", (event) => event.preventDefault());
     menu.on("blur", () => menu.hide());
-    menu.on("hide", () => (this.hidden = Date.now()));
+    menu.on("hide", () => {
+      this.hidden = Date.now();
+      clearTimeout(this.menuIdleTimer);
+      this.menuIdleTimer = setTimeout(() => {
+        this.menuIdleTimer = null;
+        if (this.menu === menu && !menu.isDestroyed() && !menu.isVisible()) {
+          menu.destroy();
+          this.menu = null;
+        }
+      }, 30_000);
+      this.menuIdleTimer.unref?.();
+    });
     // If it can't load, the system's own menu still works.
     menu.webContents.on("did-fail-load", () => {
       menu.destroy();
@@ -235,6 +260,16 @@ class Presence {
     if (win) this.menu.setBounds(bounds);
     this.menu.show();
     this.menu.focus();
+  }
+  dispose() {
+    clearTimeout(this.menuIdleTimer);
+    this.menuIdleTimer = null;
+    if (this.menu && !this.menu.isDestroyed()) this.menu.destroy();
+    this.menu = null;
+    if (this.anchor && !this.anchor.isDestroyed()) this.anchor.destroy();
+    this.anchor = null;
+    if (this.tray) this.tray.destroy();
+    this.tray = null;
   }
 }
 // Next to its icon, and 10 inside the screen on every side.

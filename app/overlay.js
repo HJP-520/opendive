@@ -64,7 +64,11 @@ sky.on("mark", (s) => {
     if (s.text) placeCaption(el, s.text);
   }
   const ttl =
-    Number.isFinite(s.ttlMs) && s.ttlMs > 0 ? Math.min(30000, s.ttlMs) : 7500;
+    Number.isFinite(s.ttlMs) && s.ttlMs > 0
+      ? Math.min(30000, s.ttlMs)
+      : s.action === "ring" || s.action === "changed"
+        ? 400
+        : 7500;
   clearTimer = setTimeout(() => {
     clearTimer = null;
     document.body.replaceChildren();

@@ -7,7 +7,7 @@ const path = require("node:path");
 const test = require("node:test");
 const { once } = require("node:events");
 const WebSocket = require("ws");
-const { trustSystem } = require("../app/certificates");
+const { trustSystem, untrusted } = require("../app/certificates");
 
 test("keeps the app's own certificates and adds this computer's once", () => {
   const used = [];
@@ -121,4 +121,12 @@ test("connects through a certificate only this computer trusts", async (t) => {
   await talk(checked);
   await assert.rejects(load(stranger));
   await assert.rejects(talk(stranger));
+});
+
+test("untrusted identifies TLS certificate refusal codes cleanly", () => {
+  assert.equal(untrusted("CERT_HAS_EXPIRED"), true);
+  assert.equal(untrusted("DEPTH_ZERO_SELF_SIGNED_CERT"), true);
+  assert.equal(untrusted("ERR_TLS_CERT_ALTNAME_INVALID"), true);
+  assert.equal(untrusted("ENOTFOUND"), false);
+  assert.equal(untrusted("ECONNREFUSED"), false);
 });

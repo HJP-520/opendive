@@ -70,4 +70,40 @@ ipcRenderer.once("proposal", async (_, data) => {
   });
   read();
   if (text.onscroll) get("how").textContent = data.scroll || "";
+  const barEl = get("countdown-bar");
+  const totalMs = Number(data.timeoutMs) > 0 ? Number(data.timeoutMs) : 0;
+  if (barEl && totalMs > 0) {
+    const reduced = matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+    let remaining = totalMs;
+    let lastTick = performance.now();
+    let paused = false;
+    let rafId = 0;
+    const step = (now) => {
+      if (!paused) {
+        remaining = Math.max(0, remaining - (now - lastTick));
+        const ratio = Math.max(0, Math.min(1, remaining / totalMs));
+        if (reduced) {
+          barEl.style.width = Math.round(ratio * 100) + "%";
+        } else {
+          barEl.style.transform = `scaleX(${ratio})`;
+        }
+      }
+      lastTick = now;
+      if (remaining > 0) rafId = requestAnimationFrame(step);
+    };
+    const surface = document.querySelector("main");
+    if (surface) {
+      surface.addEventListener("mouseenter", () => {
+        paused = true;
+        ipcRenderer.send("opensky:review-hover", true);
+      });
+      surface.addEventListener("mouseleave", () => {
+        paused = false;
+        lastTick = performance.now();
+        ipcRenderer.send("opensky:review-hover", false);
+      });
+    }
+    rafId = requestAnimationFrame(step);
+    window.addEventListener("beforeunload", () => cancelAnimationFrame(rafId));
+  }
 });

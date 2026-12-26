@@ -549,7 +549,17 @@ const repeats = (before, now) =>
 // Only model tool calls must declare an effect. Opensky's own commands
 // are checked locally without a model supplying their consequences.
 function validateModel(steps) {
-  return validate(steps, { requireEffect: true });
+  const checked = validate(steps, { requireEffect: true });
+  // A click without coordinates lands wherever the pointer rests. Reject it
+  // if it names a target without a preceding move step in the same batch.
+  let moved = false;
+  for (const { action, x, text } of checked) {
+    const named = typeof text === "string" && text.trim();
+    if (action.includes("click") && x == null && named && !moved)
+      throw Error("Invalid position");
+    moved ||= action === "move";
+  }
+  return checked;
 }
 module.exports = {
   chineseCommands,

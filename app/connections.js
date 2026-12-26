@@ -1,4 +1,5 @@
 const { serviceName } = require("./ai");
+const { untrusted } = require("./certificates");
 const { wholeMessage } = require("./chat-stream");
 const {
   normalizeBaseUrl,
@@ -30,6 +31,14 @@ class Refused extends Error {
   }
 }
 class Unusable extends Error {}
+function unanswered(error, provider, text, values) {
+  return untrusted(error?.cause?.code)
+    ? new Refused(
+        "Could not verify the {provider} server certificate. Check your device clock or contact your network administrator.",
+        { provider },
+      )
+    : new Refused(text, values);
+}
 async function checkKey(id, model, key, request = fetch) {
   const service = serviceName(id);
   const values = { service };
@@ -55,8 +64,10 @@ async function checkKey(id, model, key, request = fetch) {
     },
     redirect: "error",
     signal: AbortSignal.timeout(10000),
-  }).catch(() => {
-    throw new Refused(
+  }).catch((error) => {
+    throw unanswered(
+      error,
+      service,
       "Couldn’t reach {service}. Check your internet connection, then try again.",
       values,
     );
@@ -199,8 +210,10 @@ async function inspectServer(address, key, request = fetch, name = "") {
           ? "“{name}” didn’t give a usable answer. Check the name, or try another model."
           : error.status
             ? "The server didn’t accept “{name}”. Check the name."
-            : "No answer from this address.",
-        { name: id },
+            : untrusted(error?.cause?.code)
+              ? "Could not verify the {provider} server certificate. Check your device clock or contact your network administrator."
+              : "No answer from this address.",
+        { name: id, provider: new URL(root).hostname },
       );
     }
   }
@@ -212,7 +225,11 @@ async function inspectServer(address, key, request = fetch, name = "") {
     (error) => {
       if (error instanceof Refused) throw error;
       if ([404, 405, 501].includes(error.status)) return {};
-      throw new Refused("No answer from this address.");
+      throw unanswered(
+        error,
+        new URL(root).hostname,
+        "No answer from this address.",
+      );
     },
   );
   const ids = (Array.isArray(list?.data) ? list.data : [])

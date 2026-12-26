@@ -496,7 +496,37 @@ function approve(
       ready = 0,
       read = false,
       turned,
-      voice;
+      voice,
+      timer = null,
+      remainingMs = wait,
+      timerStartedAt = performance.now(),
+      hoverExtensionMs = 0,
+      hoverStartedAt = 0;
+    const startTimer = (ms) => {
+      clearTimeout(timer);
+      remainingMs = Math.max(100, ms);
+      timerStartedAt = performance.now();
+      timer = setTimeout(() => finish(false, "timeout"), remainingMs);
+    };
+    const onHover = (event, hovering) => {
+      if (!trusted(event) || pending !== panel) return;
+      if (hovering) {
+        if (hoverStartedAt) return;
+        const elapsed = performance.now() - timerStartedAt;
+        remainingMs = Math.max(500, remainingMs - elapsed);
+        clearTimeout(timer);
+        timer = null;
+        hoverStartedAt = performance.now();
+        // Still auto-cancel if hovered unattended past the max +15s cap.
+        const maxLeft = Math.max(500, 15_000 - hoverExtensionMs);
+        timer = setTimeout(() => finish(false, "timeout"), maxLeft);
+      } else {
+        if (!hoverStartedAt) return;
+        hoverExtensionMs += performance.now() - hoverStartedAt;
+        hoverStartedAt = 0;
+        startTimer(remainingMs);
+      }
+    };
     const trusted = (event) =>
       !panel.isDestroyed() &&
       event.sender === panel.webContents &&
@@ -564,6 +594,7 @@ function approve(
       ipcMain.off("opensky:review", respond);
       ipcMain.off("opensky:painted", painted);
       ipcMain.off("opensky:read", reached);
+      ipcMain.off("opensky:review-hover", onHover);
       if (registered) globalShortcut.unregister(shortcut);
       voice?.close();
       if (!panel.isDestroyed()) panel.destroy();
@@ -575,11 +606,12 @@ function approve(
     const cancel = () => finish(false);
     pending = panel;
     counter++;
-    const timer = setTimeout(() => finish(false, "timeout"), wait);
+    startTimer(wait);
     signal.addEventListener("abort", cancel, { once: true });
     ipcMain.on("opensky:review", respond);
     ipcMain.on("opensky:painted", painted);
     ipcMain.on("opensky:read", reached);
+    ipcMain.on("opensky:review-hover", onHover);
     panel.webContents.once("preload-error", cancel);
     panel.on("closed", cancel);
     panel.webContents.once("render-process-gone", cancel);
@@ -600,6 +632,7 @@ function approve(
           platform: process.platform,
           waiting: tr("Waiting for you"),
           stop: tr("Stop"),
+          timeoutMs: wait,
           scroll: keys
             ? tr("Scroll to the end first, or press {keys}", { keys })
             : tr("Scroll to the end first"),

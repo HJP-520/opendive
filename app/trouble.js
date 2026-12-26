@@ -34,6 +34,7 @@ function kind(message, connection) {
   }
   if (/rate limit|quota|more credits|usage limit/i.test(message))
     return "limit";
+  if (/server certificate/.test(message)) return "other";
   if (
     /network|DNS|could not (?:reach|resolve)|timed out|refused|disconnected|lost the connection|fetch failed|connection failed/i.test(
       message,

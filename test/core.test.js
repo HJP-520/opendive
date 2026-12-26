@@ -74,6 +74,18 @@ test("reject malformed actions before executing a batch", () => {
     assert.throws(() => validate([{ action: "click" }, step]));
   validate([local("screenshot"), local("record 3")]);
 });
+test("validateModel rejects a click that names a target without coordinates unless preceded by move", () => {
+  assert.throws(
+    () => validateModel([{ action: "click", text: "Save", effect: "none" }]),
+    /Invalid position/,
+  );
+  assert.doesNotThrow(() =>
+    validateModel([
+      { action: "move", x: 100, y: 100, effect: "none" },
+      { action: "click", text: "Save", effect: "none" },
+    ]),
+  );
+});
 test("cold request queues behind configuration and batches feedback on same socket", async () => {
   const { client, events, ws } = setup();
   await client.ask("What is this?");

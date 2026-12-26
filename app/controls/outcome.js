@@ -5,6 +5,7 @@
 // moves. An arrow points at the spot from below, and a text cursor is around it.
 // `mouse` is where the person's own rests, if that isn't where Opensky scrolled.
 const cursor = { left: 12, right: 24, above: 16, below: 28 };
+const patience = 250; // Milliseconds. Bound CPU time so Stop stays responsive.
 
 function scrollMoved(a, b, { x, y, dy, mouse }) {
   if (!a || !b || !(x >= 0 && y >= 0 && x <= 1000 && y <= 1000) || !dy)
@@ -47,6 +48,7 @@ function scrollMoved(a, b, { x, y, dy, mouse }) {
   const rowEnd = Math.min(height, cy + radius);
   function evaluate(samples) {
     if (samples.length < 12) return false;
+    const began = performance.now();
     // Text and images must reappear together over several rows and columns.
     // Reject ambiguous periodic patterns and motion in the opposite direction.
     function best(direction) {
@@ -54,6 +56,7 @@ function scrollMoved(a, b, { x, y, dy, mouse }) {
       let bestRatio = 0;
       let bestRatioHits = 0;
       for (let shift = 2; shift < height * 0.88; shift++) {
+        if (performance.now() - began >= patience) return null;
         const delta = shift * direction;
         let total = 0,
           hits = 0,
@@ -95,7 +98,9 @@ function scrollMoved(a, b, { x, y, dy, mouse }) {
       return { score, bestRatio, bestRatioHits };
     }
     const forward = best(Math.sign(dy));
+    if (!forward) return false;
     const reverse = best(-Math.sign(dy));
+    if (!reverse) return false;
     return (
       (forward.score >= samples.length * 0.25 &&
         forward.score > reverse.score * 1.12) ||

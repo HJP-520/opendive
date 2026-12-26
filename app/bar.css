@@ -41,6 +41,34 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+#step.badge {
+  background: var(--color-fill);
+  border-radius: var(--radius-pill);
+  color: var(--color-text-2);
+  flex: none;
+  font-size: var(--size-caption);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  padding: 2px 8px;
+  white-space: nowrap;
+}
+.slash-item {
+  align-items: center;
+  border-radius: var(--radius-control);
+  cursor: pointer;
+  display: flex;
+  justify-content: space-between;
+  padding: 6px 8px;
+  width: 100%;
+}
+.slash-item:hover,
+.slash-item.selected {
+  background: var(--color-fill-hover);
+}
+.slash-item span {
+  color: var(--color-text-2);
+  font-size: var(--size-caption);
+}
 #wave {
   flex: none;
   height: 26px;

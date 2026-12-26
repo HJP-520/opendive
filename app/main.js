@@ -17,6 +17,13 @@ const {
 // The request must survive failed session detection. Exit before registering
 // provider handlers or loading saved auto-listen preferences on any fallback.
 const waylandOnly = process.env.OPENSKY_WAYLAND_LOCAL === "1";
+if (typeof app?.commandLine?.appendSwitch === "function") {
+  app.commandLine.appendSwitch(
+    "disable-features",
+    "HardwareMediaKeyHandling,MediaRouter,CalculateNativeWinOcclusion",
+  );
+  app.commandLine.appendSwitch("js-flags", "--max-old-space-size=256");
+}
 const linux = process.platform === "linux";
 const driver = linux ? require("./linux").linux() : require("./native");
 const { wayland } = driver;
@@ -106,6 +113,7 @@ const {
   mail,
   onTop,
   watchActiveWindow,
+  applyWin11Corners,
 } = require("./visibility");
 const { Guard, needsReview, mutates } = require("./controls/guard");
 const { scrollCheck } = require("./controls/outcome");
@@ -1306,6 +1314,8 @@ function stop(message = "", { cancelNote = false, preempted = false } = {}) {
     if (cancelNote && wasActive)
       ui("end", { kind: "note", text: tr("Task cancelled.") });
   }
+  ui("step", "");
+  setBarThrottling(true);
 }
 function listeningTip() {
   return liveModels[provider()] || provider() === "minicpm"
@@ -1337,6 +1347,8 @@ function finish(message, kind = "done") {
   busy = false;
   end(kind, message);
   ui("busy", false);
+  ui("step", "");
+  setBarThrottling(!voice);
   if (!voice) {
     clearWinHooksIdle();
     winHooksIdleTimer = setTimeout(() => {
@@ -1583,6 +1595,17 @@ function mark(s) {
   const ttl =
     Number.isFinite(s.ttlMs) && s.ttlMs > 0 ? Math.min(30000, s.ttlMs) : 7000;
   if (s.action !== "numbers") clearMarks = setTimeout(clearOverlay, ttl);
+}
+function flashOverlay(spec) {
+  if (!spec || driver.gnome || reviewing()) return;
+  try {
+    mark(spec);
+  } catch {}
+}
+function setBarThrottling(idle) {
+  try {
+    bar?.webContents?.setBackgroundThrottling?.(Boolean(idle));
+  } catch {}
 }
 async function openProgram(name) {
   if (folders.includes(name)) {
@@ -1940,6 +1963,14 @@ async function execute(
       if (!["label", "line", "box", "open", "record", "inspect"].includes(a))
         observed = await check();
       status(doing(s));
+      if (!localOnly && (steps.length > 1 || options.external)) {
+        ui(
+          "step",
+          options.external
+            ? `MCP ${index + 1}/${steps.length}`
+            : `${index + 1}/${steps.length}`,
+        );
+      }
       // Approval may move the pointer. Preserve the original destination for
       // model clicks that omitted a position. Explicit built-in commands keep
       // their existing behavior, including the local scroll shortcut.
@@ -2054,9 +2085,29 @@ async function execute(
         });
         if (timings) timings.settleMs += performance.now() - settleStarted;
         if (feedback) result = [result, feedback].filter(Boolean).join(" ");
+        const rect = guard.lastOutcome?.verification?.changedRect;
+        if (rect && (before.pressed || before.typed)) {
+          flashOverlay({ action: "changed", ...rect, ttlMs: 360 });
+        }
       };
       if (before.pressed) {
         if (before.hands) Object.assign(hand, before.hands);
+        const targetBox = before.target?.control;
+        if (
+          !localOnly &&
+          targetBox &&
+          bounds?.width > 0 &&
+          bounds?.height > 0
+        ) {
+          flashOverlay({
+            action: "ring",
+            x: ((targetBox.x - bounds.x) * 1000) / bounds.width,
+            y: ((targetBox.y - bounds.y) * 1000) / bounds.height,
+            w: (targetBox.width * 1000) / bounds.width,
+            h: (targetBox.height * 1000) / bounds.height,
+            ttlMs: 380,
+          });
+        }
         const nextStep = steps[index + 1];
         const deferPressed =
           !localOnly &&
@@ -2085,6 +2136,16 @@ async function execute(
         if (before.hands) Object.assign(hand, before.hands);
         guard.wrote(s.text);
         batchMutated = true;
+        if (!localOnly && before.box) {
+          flashOverlay({
+            action: "ring",
+            x: before.box.x,
+            y: before.box.y,
+            w: before.box.w,
+            h: before.box.h,
+            ttlMs: 380,
+          });
+        }
         if (!localOnly && steps[index + 1]?.action === "wait") {
           pendingVerify = { step: s, arrived, pressed: true, box: before.box };
         } else {
@@ -2543,10 +2604,11 @@ function connect() {
   let settled;
   // Only when a request is on its way. While somebody is still talking, the
   // bar stays, with Stop in reach.
+  const pictureLag = 120;
   function prepare() {
     if (!reviewing() && visibility.park()) {
       presence?.setToolTip(voice ? listeningTip() : tr("Opensky · Working"));
-      settled = delay(55);
+      settled = delay(process.platform === "win32" ? pictureLag : 55);
     }
   }
   async function lookLate(token) {
@@ -3272,6 +3334,8 @@ else
       ...compact,
       ...(mac ? { type: "panel" } : type),
     });
+    applyWin11Corners(bar);
+    setBarThrottling(true);
     toBar = mail(bar.webContents);
     visibility = new Visibility(bar);
     if (waylandOnly)
@@ -3614,6 +3678,7 @@ else
                 act(s, false, checkCapture, {
                   resolvedByIndex: resolved.resolvedByIndex,
                   timings,
+                  external: true,
                 }),
               { allowMultiClick: true },
             );
@@ -4101,7 +4166,14 @@ else
         refreshSettings();
         presence.refresh();
       });
-    presence = new Presence({ state: presenceState, choose, tr });
+    presence = new Presence({
+      state: presenceState,
+      choose,
+      tr,
+      setTaskbar: (on) => {
+        if (bar && !bar.isDestroyed?.()) bar.setSkipTaskbar?.(!on);
+      },
+    });
     applyPresence();
     if (!waylandOnly) updates.schedule(config.automaticUpdates);
     // macOS activates the app on its first launch. That must not reveal a

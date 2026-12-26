@@ -142,3 +142,15 @@ test("scrollMoved handles repeating-prefix numbered lines for integer and fracti
     false,
   );
 });
+
+test("scrollMoved gives up within its 250ms patience budget so Stop stays responsive", (t) => {
+  const before = makeFrame(240, 240, (x, y) =>
+    x % 7 < 3 && y % 11 < 4 ? [20, 20, 20] : [255, 255, 255],
+  );
+  const after = makeFrame(240, 240, (x, y) =>
+    x % 7 < 3 && (y + 30) % 11 < 4 ? [20, 20, 20] : [255, 255, 255],
+  );
+  let now = 0;
+  t.mock.method(performance, "now", () => (now += 300));
+  assert.equal(scrollMoved(before, after, { x: 500, y: 500, dy: 240 }), false);
+});
