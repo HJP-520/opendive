@@ -4,10 +4,10 @@ contact_links:
     url: https://github.com/HJP-520/opendive/security/advisories/new
     about: Send security concerns directly to the maintainer.
   - name: OpenDive README & build guide
-    url: https://github.com/HJP-520/opendive/blob/local-custom/README.md
+    url: https://github.com/HJP-520/opendive/blob/main/README.md
     about: Feature overview, build-from-source steps, MCP setup, and platform status.
   - name: Security and privacy model
-    url: https://github.com/HJP-520/opendive/blob/local-custom/SECURITY.md
+    url: https://github.com/HJP-520/opendive/blob/main/SECURITY.md
     about: Learn how OpenDive handles approvals, local MCP bridge, WinRT OCR, and the Rust daemon.
   - name: Upstream Opensky project
     url: https://github.com/saadkamal/opensky

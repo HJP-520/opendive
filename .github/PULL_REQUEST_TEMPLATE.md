@@ -13,5 +13,5 @@
 <!-- State "No" or describe changes to permissions, data destinations, local storage, dependencies, approvals, CI or releases. Explain the failure case and link updated docs. Report vulnerabilities privately through SECURITY.md. -->
 
 - [ ] I reviewed the full diff, including any generated or assistant-written changes.
-- [ ] I checked the relevant cases in [SECURITY.md](https://github.com/HJP-520/opendive/blob/local-custom/SECURITY.md#reviewing-contributions) and listed anything still untested.
-- [ ] Anything people see or hear follows [DESIGN.md](https://github.com/HJP-520/opendive/blob/local-custom/DESIGN.md), with before and after pictures above.
+- [ ] I checked the relevant cases in [SECURITY.md](https://github.com/HJP-520/opendive/blob/main/SECURITY.md#reviewing-contributions) and listed anything still untested.
+- [ ] Anything people see or hear follows [DESIGN.md](https://github.com/HJP-520/opendive/blob/main/DESIGN.md), with before and after pictures above.
