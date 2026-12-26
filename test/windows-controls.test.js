@@ -1079,3 +1079,51 @@ test("Windows persistent worker keeps pipe healthy after pointerOnly reply for s
   assert.equal(spawns.length, 1);
   assert.equal(child.killed, undefined);
 });
+
+test("Windows adapter trim skips cold spawn and sends trim request to warm worker", async (t) => {
+  let spawns = 0;
+  const child = new EventEmitter();
+  child.exitCode = null;
+  child.stdin = new PassThrough();
+  child.stdout = new PassThrough();
+  child.lines = [];
+  child.stdin.on("data", (chunk) => child.lines.push(chunk.toString().trim()));
+  child.kill = () => {
+    child.killed = true;
+    child.exitCode = 1;
+    child.emit("close", 1);
+  };
+  const adapter = createAdapter(
+    () => {
+      spawns++;
+      return child;
+    },
+    {
+      persistent: true,
+      helperPath: "C:\\fake\\helper\\OpenskyHelper.exe",
+    },
+  );
+  t.after(() => adapter.dispose());
+
+  // Cold worker: trim does nothing and does not spawn a process.
+  assert.equal(await adapter.trim(), false);
+  assert.equal(spawns, 0);
+
+  // Warm worker first.
+  const wp = adapter.warm();
+  await new Promise(setImmediate);
+  child.stdout.write("true\n");
+  assert.equal(await wp, true);
+  assert.equal(spawns, 1);
+
+  // Now trim sends { self, trim: true } to the live worker.
+  const tp = adapter.trim();
+  await new Promise(setImmediate);
+  assert.deepEqual(JSON.parse(child.lines[1]), {
+    self: process.pid,
+    trim: true,
+  });
+  child.stdout.write("true\n");
+  assert.equal(await tp, true);
+  assert.equal(spawns, 1);
+});

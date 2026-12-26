@@ -113,3 +113,9 @@ test("patchesDiffer detects subtle local UI changes and ignores identical frames
   assert.equal(patchesDiffer(a, d), true);
   assert.equal(patchesDiffer(a, { ...a, width: 8 }), true);
 });
+
+test("createWinCapture exposes releaseSurface safely even before init", () => {
+  const cap = createWinCapture({ platform: "linux" });
+  assert.equal(typeof cap.releaseSurface, "function");
+  assert.doesNotThrow(() => cap.releaseSurface());
+});

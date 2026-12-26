@@ -312,6 +312,7 @@ function createWinCapture({
     captureFrame,
     captureCrop,
     capturePatchBgra,
+    releaseSurface,
     dispose,
   };
 }

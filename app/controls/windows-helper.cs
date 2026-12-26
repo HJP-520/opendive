@@ -138,6 +138,26 @@ public sealed class ActiveWindow {
     IntPtr process, out long creation, out long exit, out long kernel, out long user);
   [DllImport("kernel32.dll", SetLastError = true)]
   static extern bool CloseHandle(IntPtr handle);
+  [DllImport("kernel32.dll")]
+  static extern IntPtr GetCurrentProcess();
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool SetProcessWorkingSetSize(IntPtr process, IntPtr min, IntPtr max);
+  const int MAX_READBACK_CHARS = 65536;
+
+  static string ReadBoundedName(AutomationElement element) {
+    string raw = element.Current.Name;
+    if (String.IsNullOrEmpty(raw)) return raw;
+    return raw.Length > MAX_READBACK_CHARS ? raw.Substring(0, MAX_READBACK_CHARS) : raw;
+  }
+
+  public static bool TrimMemory() {
+    retainedElements.Clear();
+    GC.Collect(2, GCCollectionMode.Optimized, false);
+    try {
+      SetProcessWorkingSetSize(GetCurrentProcess(), new IntPtr(-1), new IntPtr(-1));
+    } catch {}
+    return true;
+  }
   struct WindowRect {
     public int left, top, right, bottom;
     public Place Box() {
@@ -482,7 +502,7 @@ public sealed class ActiveWindow {
         Object.Equals(element.GetCachedPropertyValue(AutomationElement.IsTogglePatternAvailableProperty), true))
       role = "switch";
     // Never cache Name across the tree or inspect text/value patterns.
-    string name = element.Current.Name;
+    string name = ReadBoundedName(element);
     if (String.IsNullOrWhiteSpace(name) || name.Length > 96) return null;
     var result = new ControlInfo {
       id = Identity(element, info.ProcessId.ToString()), role = role, name = name,
@@ -518,7 +538,7 @@ public sealed class ActiveWindow {
     string role = ContainerRole(info.ControlType);
     var place = Place.From(info.BoundingRectangle);
     if (role == null || place == null || place.width < 8 || place.height < 8) return null;
-    string name = element.Current.Name;
+    string name = ReadBoundedName(element);
     if (String.IsNullOrWhiteSpace(name) || name.Length > 96) return null;
     int count = 0;
     try {
@@ -1229,6 +1249,10 @@ public static class OpenskyHelperMain {
       try {
         if (ReadBool(request, "warm")) {
           writer.WriteLine("true");
+          continue;
+        }
+        if (ReadBool(request, "trim")) {
+          writer.WriteLine(ActiveWindow.TrimMemory() ? "true" : "false");
           continue;
         }
         int self = ReadInt(request, "self");

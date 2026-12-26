@@ -168,6 +168,14 @@ const {
   foreground,
   typeWindowsText,
 } = require("./input-guard");
+const { createActionRegistry } = require("./runtime/action-registry");
+const { createProviderRegistry } = require("./runtime/provider-registry");
+const { createSessionBus } = require("./runtime/session-bus");
+const { createResourceGuard } = require("./runtime/resource-guard");
+const { createMcpController } = require("./runtime/mcp-controller");
+const actionRegistry = createActionRegistry();
+const providerRegistry = createProviderRegistry();
+const sessionBus = createSessionBus({ maxHistory: 50 });
 const { language, translate } = require("./i18n");
 let locale = "en";
 const tr = (text, values) => translate(locale, text, values);
@@ -1273,6 +1281,17 @@ function clearWinHooksIdle() {
   clearTimeout(winHooksIdleTimer);
   winHooksIdleTimer = null;
 }
+const resourceGuard = createResourceGuard({
+  idleMs: 30_000,
+  rssSoftMb: 360,
+  onTrim: ({ reason, rssMb }) => {
+    clearFrameCache?.();
+    winCapture.releaseSurface?.();
+    guard?.access?.adapter?.trim?.();
+    setBarThrottling(true);
+    sessionBus.emit("resource:trim", { reason, rssMb });
+  },
+});
 function stop(message = "", { cancelNote = false, preempted = false } = {}) {
   if (
     preempted ||
@@ -1316,6 +1335,8 @@ function stop(message = "", { cancelNote = false, preempted = false } = {}) {
   }
   ui("step", "");
   setBarThrottling(true);
+  resourceGuard.markIdle();
+  sessionBus.emit("task:paused", { reason: message || "stopped" });
 }
 function listeningTip() {
   return liveModels[provider()] || provider() === "minicpm"
@@ -1349,6 +1370,8 @@ function finish(message, kind = "done") {
   ui("busy", false);
   ui("step", "");
   setBarThrottling(!voice);
+  if (!voice) resourceGuard.markIdle();
+  sessionBus.emit("task:end", { kind });
   if (!voice) {
     clearWinHooksIdle();
     winHooksIdleTimer = setTimeout(() => {
@@ -1652,29 +1675,8 @@ async function openProgram(name) {
   else await shell.openExternal(target);
 }
 // What the bar says while something happens. Never the words being typed.
-function doing({ action, text }) {
-  if (action === "open")
-    return tr("Opening {name}", {
-      name: text.replace(/^\w/, (c) => c.toUpperCase()),
-    });
-  return tr(
-    {
-      move: "Moving the mouse",
-      click: "Clicking",
-      double_click: "Clicking",
-      right_click: "Clicking",
-      middle_click: "Clicking",
-      drag: "Dragging",
-      hold: "Holding input",
-      release: "Releasing input",
-      type: "Typing",
-      press: "Pressing keys",
-      scroll: "Scrolling",
-      copy_region: "Taking a screenshot",
-      inspect: "Looking at your screen",
-      record: "Recording",
-    }[action] || "Working",
-  );
+function doing(step) {
+  return actionRegistry.describe(step, tr);
 }
 // Connections report these steps in English. Anything else is a reply that
 // is still being written.
@@ -1694,12 +1696,7 @@ function progress(text) {
 let executing;
 async function act(steps, localOnly = false, checkCapture, options) {
   validate(steps);
-  if (
-    !steps.every((s) =>
-      ["label", "line", "box", "wait", "inspect"].includes(s.action),
-    )
-  )
-    acted = true;
+  if (!steps.every((s) => actionRegistry.isOverlayOnly(s))) acted = true;
   const current = lesson;
   const token = epoch;
   const out = await runBatch(
@@ -1954,14 +1951,9 @@ async function execute(
       }
       const a = s.action;
       if (token !== epoch) throw Error("Cancelled");
-      const pointerInput =
-        a.includes("click") ||
-        a === "scroll" ||
-        a === "drag" ||
-        ((a === "hold" || a === "release") && s.text?.startsWith("mouse_"));
+      const pointerInput = actionRegistry.isPointerInput(s);
       let observed;
-      if (!["label", "line", "box", "open", "record", "inspect"].includes(a))
-        observed = await check();
+      if (!actionRegistry.skipsInitialCheck(s)) observed = await check();
       status(doing(s));
       if (!localOnly && (steps.length > 1 || options.external)) {
         ui(
@@ -2580,27 +2572,7 @@ function connect() {
   const key = apiKey();
   if (slots[mode] && mode !== "custom" && !key)
     throw Error("Check your " + serviceName(mode) + " API key.");
-  const Client = {
-    chatgpt: () => require("./codex").Subscription,
-    openai: () => require("./openai").OpenAI,
-    google: () => require("./openai").Google,
-    api: () => require("./realtime"),
-    gemini: () => require("./gemini").Gemini,
-    routerlive: () => require("./gemini").Gemini,
-    here: () => require("./local-vision"),
-    ollama: () => require("./local-vision"),
-    studio: () => require("./local-vision"),
-    minicpm: () => require("./minicpm"),
-    openrouter: () =>
-      config.routerAudio
-        ? require("./openrouter").OpenRouter
-        : require("./openrouter").OpenRouterText,
-    trustedrouter: () => require("./trustedrouter").TrustedRouter,
-    opencode: () => require("./opencode").OpenCodeGo,
-    vercel: () => require("./vercel").Vercel,
-    deepseek: () => require("./deepseek").DeepSeek,
-    custom: () => require("./vercel").CustomGateway,
-  }[mode]();
+  const Client = providerRegistry.resolve(mode, config);
   let settled;
   // Only when a request is on its way. While somebody is still talking, the
   // bar stays, with Stop in reach.
@@ -3251,6 +3223,7 @@ function cleanup() {
   clearTimeout(overlayIdleTimer);
   clearWinHooksIdle();
   clearFrameCache?.();
+  resourceGuard.dispose();
   winCapture.dispose();
   overlayIdleTimer = null;
   pendingMark = null;
@@ -3269,6 +3242,7 @@ function cleanup() {
   whisper?.close();
   onDevice?.close();
   setup?.close();
+  presence?.dispose?.();
   mcpBridge?.close();
   mcpBridge = null;
 }
@@ -3385,154 +3359,39 @@ else
         showBar: show,
         remember,
       });
-      function resolveControlSteps(rawSteps, { sourceFrameId = null } = {}) {
-        const resolvedByIndex = new Map();
-        const leasedItems = [];
-        const seenControls = new Set();
-        const resolvedSteps = rawSteps.map((raw, index) => {
-          const s = raw && typeof raw === "object" ? { ...raw } : raw;
-          if (!s || s.controlId == null) return s;
-          const res = controlLeases.resolve(s.controlId, { sourceFrameId });
-          if (!res.ok) {
-            throw Error(
-              "Paused · The referenced control is no longer available. Observe the screen again.",
-            );
-          }
-          const { item, lease } = res;
-          if (s.x != null || s.y != null) {
-            if (
-              !Number.isFinite(s.x) ||
-              !Number.isFinite(s.y) ||
-              s.x < item.left - 2 ||
-              s.x > item.left + item.w + 2 ||
-              s.y < item.top - 2 ||
-              s.y > item.top + item.h + 2
-            ) {
-              throw Error(
-                "Paused · Coordinates do not match the referenced control.",
-              );
-            }
-          }
-          s.x = item.x;
-          s.y = item.y;
-          resolvedByIndex.set(index, { controlId: s.controlId, item });
-          for (const candidate of lease.items) {
-            const key = candidate?.target?.control?.id ?? candidate;
-            if (!seenControls.has(key)) {
-              seenControls.add(key);
-              leasedItems.push(candidate);
-            }
-          }
-          return s;
-        });
-        return { steps: resolvedSteps, resolvedByIndex, leasedItems };
-      }
-      async function previewSteps(rawSteps, { sourceFrameId = null } = {}) {
-        const cloned = Array.isArray(rawSteps)
-          ? rawSteps.map((s) => (s && typeof s === "object" ? { ...s } : s))
-          : rawSteps;
-        const validated = validate(cloned, { requireEffect: true });
-        const resolved = resolveControlSteps(validated, { sourceFrameId });
-        const steps = resolved.steps;
-        const appInfo = await Promise.resolve(frontApp?.()).catch(() => null);
-        const display = compositor ? null : shared();
-        const bounds = compositor
-          ? await driver.monitor().catch(() => null)
-          : display?.bounds || null;
-        let physicalBounds = null;
-        if (!mac && !compositor && display) {
-          try {
-            physicalBounds = displayPixels(screen, driver, display);
-          } catch {}
-        }
-        const scaleFactor = display?.scaleFactor ?? 1;
-        const elevated =
-          driver.isElevated?.() ??
-          (typeof process.geteuid === "function"
-            ? process.geteuid() === 0
-            : null);
-        const mapPoint = (nx, ny) =>
-          normalizedToPoint(nx, ny, {
-            bounds,
-            physicalBounds,
-            scaleFactor,
-            useDip: mac || compositor,
-            dipToScreenPoint: (dip) => {
-              try {
-                return screen.dipToScreenPoint(dip);
-              } catch {
-                return dip;
-              }
-            },
-          });
-        const analyzed = steps.map((step, index) => {
-          const bound = resolved.resolvedByIndex.get(index) || null;
-          const item = bound?.item ?? null;
-          const review = needsReview(step);
-          const kind = review ? cost(step, { item, app: appInfo }) : null;
-          const wouldAsk = review ? guard.asks(step, item, kind) : false;
-          const unsupported =
-            driver.gnome && step.action === "scroll" && Boolean(step.dx)
-              ? "Horizontal scroll is not supported on GNOME."
-              : null;
-          const coordinates = mapPoint(step.x, step.y);
-          const endCoordinates =
-            step.action === "drag" ? mapPoint(step.x2, step.y2) : null;
-          const warnings = [];
-          if (step.action.includes("click") || step.action === "drag") {
-            warnings.push(
-              item
-                ? "Control handle resolved from cached UIA lease; live UIA re-verification still runs at execution."
-                : "Live UIA control lookup and target pixel checks only run during real execution.",
-            );
-          }
-          if (step.action === "inspect") {
-            warnings.push(
-              "inspect queues a zoom only for internal AI turns; use opensky_observe with region for MCP.",
-            );
-          }
-          return {
-            index,
-            step,
-            ...(bound
-              ? {
-                  control: {
-                    controlId: bound.controlId,
-                    role: item.role,
-                    name: item.name,
-                    ...(typeof item.target?.control?.state === "boolean"
-                      ? { state: item.target.control.state }
-                      : {}),
-                  },
-                }
-              : {}),
-            needsReview: review,
-            cost: kind,
-            wouldAsk,
-            ...(unsupported ? { unsupported } : {}),
-            ...(coordinates ? { coordinates } : {}),
-            ...(endCoordinates ? { endCoordinates } : {}),
-            ...(warnings.length ? { warnings } : {}),
-          };
-        });
-        return {
-          ok: true,
-          kind: "dry_run",
-          dryRun: true,
-          executed: false,
-          preApproved: false,
-          text: `Dry run validated ${analyzed.length} step(s).`,
-          reviewMode: reviewMode(),
-          activeApp: appInfo?.name || "",
-          elevated,
-          bounds,
-          scaleFactor,
-          steps: analyzed,
-        };
-      }
-      mcpBridge = createMcpBridge({
-        userDataDir: app.getPath("userData"),
-        state: () => ({
+      const mcpController = createMcpController({
+        app,
+        screen,
+        driver,
+        guard,
+        frameRing,
+        controlLeases,
+        winCapture,
+        winHooks,
+        visibility,
+        notes: appNotes,
+        mac,
+        compositor,
+        waylandOnly,
+        config,
+        whisper,
+        tr,
+        shared,
+        frontApp,
+        listWindows,
+        followActiveScreen,
+        desktopState,
+        captureStill: media,
+        releaseScreen,
+        cacheDecodedImage,
+        permissionState,
+        reviewMode,
+        reviewing,
+        formatOcrLines,
+        roundMs,
+        delay,
+        unsure,
+        getState: () => ({
           busy,
           paused: pausedTask,
           configured: configured(),
@@ -3546,606 +3405,46 @@ else
               ? process.geteuid() === 0
               : null),
         }),
-        submit: (text) => {
+        runTask: (text) => {
           request = text;
           requestExternal = true;
           return run(text, { external: true });
         },
-        act: async (
-          steps,
-          { includeImage = false, dryRun = false, sourceFrameId = null } = {},
-        ) => {
-          if (dryRun) return previewSteps(steps, { sourceFrameId });
-          const validatedSteps = validate(steps, { requireEffect: true });
-          const resolved = resolveControlSteps(validatedSteps, {
-            sourceFrameId,
-          });
-          if (Date.now() < cooldownUntil) {
-            throw Error(
-              "Paused · You just took control. Wait a moment and try again.",
-            );
-          }
-          if (busy || reviewing() || executing === epoch)
-            throw Error("Paused · Another action is pending.");
-          let priorObservation = null;
-          if (sourceFrameId != null) {
-            const ref = frameRing.get(sourceFrameId);
-            if (!ref) {
-              throw Error(
-                "Paused · The referenced frame is no longer available. Observe the screen again.",
-              );
-            }
-            if (Date.now() - ref.capturedAt > 15000) {
-              throw Error(
-                "Paused · The referenced frame expired. Observe the screen again.",
-              );
-            }
-            priorObservation = {
-              frame: ref.frame,
-              at: ref.observedAt ?? 0,
-            };
-          } else if (
-            guard.observation?.frame &&
-            guard.now() - (guard.observation.at ?? 0) <= 15000
-          ) {
-            priorObservation = {
-              frame: guard.observation.frame,
-              at: guard.observation.at,
-            };
-          }
-          cancel();
-          watchEscape();
-          clearTimeout(idleTimer);
-          const token = epoch;
-          const actStarted = performance.now();
-          const timings = {
-            parkMs: 0,
-            baselineMs: 0,
-            beforeMs: 0,
-            inputMs: 0,
-            settleMs: 0,
-            postImageMs: 0,
-            totalMs: 0,
-            steps: resolved.steps.length,
-          };
+        stopTask: stop,
+        cancelTask: cancel,
+        watchEscape,
+        clearIdleTimer: () => clearTimeout(idleTimer),
+        beginDirect: () => {
           request = "Direct actions";
           acted = false;
           busy = true;
           ui("busy", true);
-          try {
-            await release();
-            if (token !== epoch) throw Error("Cancelled");
-            const parkStarted = performance.now();
-            const needsPark = (() => {
-              if (
-                reviewing() ||
-                !bar ||
-                bar.isDestroyed?.() ||
-                !bar.isVisible?.()
-              )
-                return false;
-              if (!priorObservation) return true;
-              if (resolved.steps.some((st) => st.action === "copy_region"))
-                return true;
-              const display = compositor ? null : shared();
-              const bounds = display?.bounds;
-              const barBounds = bar.getBounds?.();
-              if (!bounds || !barBounds) return true;
-              const pad = 16;
-              return resolved.steps.some((st) => {
-                if (st.headless === true && st.controlId != null) return false;
-                if (
-                  !st.action?.includes("click") &&
-                  st.action !== "drag" &&
-                  st.action !== "scroll"
-                )
-                  return false;
-                if (!Number.isFinite(st.x) || !Number.isFinite(st.y))
-                  return true;
-                const px = bounds.x + (st.x * bounds.width) / 1000;
-                const py = bounds.y + (st.y * bounds.height) / 1000;
-                return (
-                  px >= barBounds.x - pad &&
-                  px <= barBounds.x + barBounds.width + pad &&
-                  py >= barBounds.y - pad &&
-                  py <= barBounds.y + barBounds.height + pad
-                );
-              });
-            })();
-            if (needsPark && visibility?.park()) await delay(20);
-            timings.parkMs = performance.now() - parkStarted;
-            if (token !== epoch) throw Error("Cancelled");
-            const baselineStarted = performance.now();
-            let baselineFrame;
-            if (priorObservation) {
-              baselineFrame = priorObservation.frame;
-              await guard.observe(baselineFrame, false);
-              if (token !== epoch) throw Error("Cancelled");
-              if (guard.observation) guard.observation.at = priorObservation.at;
-            } else {
-              baselineFrame = await media("frame");
-              if (token !== epoch) throw Error("Cancelled");
-              await guard.observe(baselineFrame, false);
-              if (token !== epoch) throw Error("Cancelled");
-            }
-            timings.baselineMs = performance.now() - baselineStarted;
-            if (resolved.leasedItems.length > 0 && guard.observation) {
-              guard.observation.map = Promise.resolve(resolved.leasedItems);
-            }
-            const dispatch = guard.bind(
-              baselineFrame,
-              (s, checkCapture) =>
-                act(s, false, checkCapture, {
-                  resolvedByIndex: resolved.resolvedByIndex,
-                  timings,
-                  external: true,
-                }),
-              { allowMultiClick: true },
-            );
-            const result = await dispatch(resolved.steps);
-            if (token !== epoch)
-              return { ok: false, kind: "stopped", text: "Stopped" };
-            let snapshotPayload = {};
-            if (includeImage) {
-              const postStarted = performance.now();
-              const snap = await desktopState();
-              if (token !== epoch)
-                return { ok: false, kind: "stopped", text: "Stopped" };
-              let imageDataUrl = guard.takeFrame();
-              if (!imageDataUrl) {
-                imageDataUrl = await media("frame");
-                if (token !== epoch)
-                  return { ok: false, kind: "stopped", text: "Stopped" };
-              }
-              const display = compositor ? null : shared();
-              const entry = frameRing.push({
-                frame: imageDataUrl,
-                capturedAt: Date.now(),
-                observedAt: guard.now(),
-                windowId: driver.active?.() ?? "",
-                activeApp: snap.activeApp,
-                displayId: display?.id ?? null,
-                bounds: snap.bounds,
-                scaleFactor: display?.scaleFactor ?? 1,
-              });
-              timings.postImageMs = performance.now() - postStarted;
-              snapshotPayload = {
-                ...snap,
-                imageDataUrl,
-                frameId: entry.frameId,
-                capturedAt: entry.capturedAt,
-                scaleFactor: entry.scaleFactor,
-                displayId: entry.displayId,
-              };
-            }
-            if (token !== epoch)
-              return { ok: false, kind: "stopped", text: "Stopped" };
-            const halted = guard.unverified;
-            const notice = halted ? unsure(tr, guard.reason) : null;
-            const outcome = halted
-              ? "unverified"
-              : guard.lastOutcome?.status || "confirmed";
-            const verification = guard.lastOutcome?.verification ?? null;
-            if (token !== epoch)
-              return { ok: false, kind: "stopped", text: "Stopped" };
-            timings.totalMs = performance.now() - actStarted;
-            const roundedTimings = {
-              parkMs: roundMs(timings.parkMs),
-              baselineMs: roundMs(timings.baselineMs),
-              beforeMs: roundMs(timings.beforeMs),
-              inputMs: roundMs(timings.inputMs),
-              settleMs: roundMs(timings.settleMs),
-              postImageMs: roundMs(timings.postImageMs),
-              totalMs: roundMs(timings.totalMs),
-              steps: timings.steps,
-            };
-            finish(result || tr("Done"), acted ? "done" : "reply");
-            return {
-              ok: !halted,
-              kind: halted ? "notice" : "done",
-              outcome,
-              ...(verification ? { verification } : {}),
-              timings: roundedTimings,
-              text: notice
-                ? [notice.title, notice.text].filter(Boolean).join(": ")
-                : result || "Executed",
-              ...(notice ? { notice } : {}),
-              ...snapshotPayload,
-            };
-          } catch (e) {
-            if (token === epoch) stop(e.message);
-            const msg = e?.message || "Failed";
-            return {
-              ok: false,
-              kind: msg.startsWith("Paused")
-                ? "paused"
-                : msg === "Cancelled" || msg === "Action cancelled"
-                  ? "stopped"
-                  : "error",
-              outcome: "failed",
-              ...(e?.blockingModal ? { blockingModal: e.blockingModal } : {}),
-              text: msg,
-            };
-          }
-        },
-        halt: () => stop("", { cancelNote: true }),
-        diagnostics: () => {
-          const current = compositor ? null : shared();
-          const allDisplays = compositor
-            ? []
-            : (screen.getAllDisplays?.() ?? [current].filter(Boolean));
-          return machineDiagnostics({
-            platform: process.platform,
-            version: app.getVersion(),
-            elevated:
-              driver.isElevated?.() ??
-              (typeof process.geteuid === "function"
-                ? process.geteuid() === 0
-                : null),
-            displays: allDisplays.map((d) => {
-              let physicalBounds = null;
-              if (!mac && d) {
-                try {
-                  physicalBounds = displayPixels(screen, driver, d);
-                } catch {}
-              }
-              return {
-                id: d?.id ?? null,
-                primary: d?.id === screen.getPrimaryDisplay?.()?.id,
-                bounds: d?.bounds ?? null,
-                physicalBounds,
-                scaleFactor: d?.scaleFactor ?? 1,
-              };
-            }),
-            selectedDisplayId: current?.id ?? null,
-            uia: guard.access?.adapter?.stats?.() ?? null,
-            inputMonitor: {
-              enabled: process.platform === "win32" && !waylandOnly,
-              failed: Boolean(winHooks.failed?.()),
-            },
-            permissions: permissionState(),
-            voice: {
-              enabled: config.voice !== false,
-              packaged: Boolean(whisper),
-              active: voice,
-            },
-            workflows: listWorkflows(app.getPath("userData")),
-          });
-        },
-        workflows: () => listWorkflows(app.getPath("userData")),
-        observe: async ({
-          includeImage = true,
-          region = null,
-          includeControls = false,
-          includeOcrText = false,
-          includeWindows = false,
-          controlsMode = "interactive",
-          controlRootId = null,
-        } = {}) => {
-          const observeStarted = performance.now();
-          let parkMs = 0,
-            captureMs = 0,
-            controlsMs = 0,
-            ocrMs = 0;
-          followActiveScreen();
-          const snapshot = await desktopState();
-          const windowsList = includeWindows ? listWindows() : undefined;
-          const display = compositor ? null : shared();
-          const displayId = display?.id ?? null;
-          const scaleFactor = display?.scaleFactor ?? 1;
-          const capturedAt = Date.now();
-          const includeContainers = controlsMode === "skeleton";
-          const runOcr = async (shot, activeRegion) => {
-            if (!includeOcrText || !guard.access?.can?.("ocr")) return null;
-            const t0 = performance.now();
-            try {
-              let bitmap = shot?.bitmap ?? null;
-              let width = shot?.width ?? 0;
-              let height = shot?.height ?? 0;
-              if (
-                !bitmap &&
-                process.platform === "win32" &&
-                !compositor &&
-                display
-              ) {
-                if (winCapture.available()) {
-                  const phys = displayPixels(screen, driver, display);
-                  const grab = activeRegion
-                    ? winCapture.captureCrop(phys, activeRegion)
-                    : winCapture.captureFrame(phys, {
-                        maxDim: 1440,
-                        quality: 78,
-                      });
-                  if (grab) {
-                    bitmap = grab.bitmap;
-                    width = grab.width;
-                    height = grab.height;
-                  }
-                }
-              }
-              if (!bitmap || !width || !height)
-                return { items: [], truncated: false };
-              const words = await guard.access.ocr({
-                width,
-                height,
-                bgra: bitmap.toString("base64"),
-              });
-              return formatOcrLines(words, width, height, activeRegion);
-            } catch {
-              return { items: [], truncated: false };
-            } finally {
-              ocrMs = performance.now() - t0;
-            }
+          setBarThrottling(false);
+          return {
+            visible: () =>
+              Boolean(bar && !bar.isDestroyed?.() && bar.isVisible?.()),
+            bounds: () => bar?.getBounds?.() ?? null,
           };
-          const captureControls = async () => {
-            if (!includeControls) return null;
-            const t0 = performance.now();
-            let rootId = null;
-            if (controlRootId != null) {
-              const resolved = controlLeases.resolve(controlRootId);
-              if (!resolved.ok) {
-                throw Object.assign(
-                  Error(
-                    "The referenced controlRootId is no longer available. Observe the screen again.",
-                  ),
-                  { status: 400 },
-                );
-              }
-              rootId = resolved.item?.target?.control?.id ?? null;
-              if (!rootId) {
-                throw Object.assign(
-                  Error("The referenced controlRootId cannot be expanded."),
-                  { status: 400 },
-                );
-              }
-            }
-            try {
-              const bounds = guard.bounds();
-              const snapOpts = {
-                ...(controlsMode !== "interactive"
-                  ? { mode: controlsMode }
-                  : {}),
-                ...(rootId ? { rootId } : {}),
-              };
-              const raw = bounds
-                ? await guard.access.run(
-                    "snapshot",
-                    Object.keys(snapOpts).length ? snapOpts : undefined,
-                  )
-                : null;
-              const items =
-                raw && bounds
-                  ? controlMap(raw, bounds, false, { includeContainers })
-                  : [];
-              return {
-                items,
-                truncated: Boolean(raw?.truncated),
-                windowId: raw?.window || (driver.active?.() ?? ""),
-              };
-            } catch {
-              return {
-                items: [],
-                truncated: false,
-                windowId: driver.active?.() ?? "",
-              };
-            } finally {
-              controlsMs = performance.now() - t0;
-            }
-          };
-          const buildTimings = () => ({
-            parkMs: roundMs(parkMs),
-            captureMs: roundMs(captureMs),
-            controlsMs: roundMs(controlsMs),
-            ...(includeOcrText ? { ocrMs: roundMs(ocrMs) } : {}),
-            totalMs: roundMs(performance.now() - observeStarted),
-          });
-          if (!includeImage) {
-            const [ctrl, ocr] = await Promise.all([
-              captureControls(),
-              includeOcrText ? runOcr(null, region) : Promise.resolve(null),
-            ]);
-            const lease = ctrl
-              ? controlLeases.save({
-                  frameId: null,
-                  lastImageFrameId: frameRing.latest()?.frameId ?? null,
-                  items: ctrl.items,
-                  truncated: ctrl.truncated,
-                  windowId: ctrl.windowId,
-                  activeApp: snapshot.activeApp,
-                  capturedAt,
-                  mode: controlsMode,
-                  rootControlId: controlRootId,
-                  includeContainers,
-                })
-              : null;
-            return {
-              ...snapshot,
-              capturedAt,
-              displayId,
-              scaleFactor,
-              latestFrameId: frameRing.latest()?.frameId ?? null,
-              controlsFrameId: lease?.frameId ?? null,
-              timings: buildTimings(),
-              ...(windowsList ? { windows: windowsList } : {}),
-              ...(ocr
-                ? {
-                    ocrText: ocr.items,
-                    ...(ocr.truncated ? { ocrTruncated: true } : {}),
-                  }
-                : {}),
-              ...(lease
-                ? {
-                    controls: lease.list,
-                    controlsTruncated: lease.truncated,
-                    controlsLeaseId: lease.leaseId,
-                    controlsMode,
-                    ...(controlRootId ? { controlRootId } : {}),
-                  }
-                : {}),
-            };
-          }
-          const parkStarted = performance.now();
-          const shouldRestore = visibility?.park();
-          if (shouldRestore) await delay(20);
-          parkMs = performance.now() - parkStarted;
-          const grabShot = async (activeRegion) => {
-            const t0 = performance.now();
-            try {
-              if (
-                process.platform === "win32" &&
-                !compositor &&
-                display &&
-                winCapture.available()
-              ) {
-                try {
-                  const phys = displayPixels(screen, driver, display);
-                  const shot = activeRegion
-                    ? winCapture.captureCrop(phys, activeRegion)
-                    : winCapture.captureFrame(phys, {
-                        maxDim: 1440,
-                        quality: 78,
-                      });
-                  if (shot?.dataUrl) {
-                    if (!activeRegion)
-                      cacheDecodedImage?.(
-                        shot.dataUrl,
-                        shot.image,
-                        shot.bitmap,
-                      );
-                    return shot;
-                  }
-                } catch {}
-              }
-              const dataUrl = await media(
-                activeRegion ? "crop" : "frame",
-                activeRegion,
-              );
-              return { dataUrl, bitmap: null, width: 0, height: 0 };
-            } finally {
-              captureMs = performance.now() - t0;
-            }
-          };
-          try {
-            if (region) {
-              const [shot, ctrl] = await Promise.all([
-                grabShot(region),
-                captureControls(),
-              ]);
-              const imageDataUrl = shot.dataUrl;
-              const ocr = includeOcrText ? await runOcr(shot, region) : null;
-              const lease = ctrl
-                ? controlLeases.save({
-                    frameId: null,
-                    lastImageFrameId: frameRing.latest()?.frameId ?? null,
-                    items: ctrl.items,
-                    truncated: ctrl.truncated,
-                    windowId: ctrl.windowId,
-                    activeApp: snapshot.activeApp,
-                    capturedAt,
-                    mode: controlsMode,
-                    rootControlId: controlRootId,
-                    includeContainers,
-                  })
-                : null;
-              return {
-                ...snapshot,
-                region,
-                imageDataUrl,
-                capturedAt,
-                displayId,
-                scaleFactor,
-                latestFrameId: frameRing.latest()?.frameId ?? null,
-                controlsFrameId: lease?.frameId ?? null,
-                timings: buildTimings(),
-                ...(windowsList ? { windows: windowsList } : {}),
-                ...(ocr
-                  ? {
-                      ocrText: ocr.items,
-                      ...(ocr.truncated ? { ocrTruncated: true } : {}),
-                    }
-                  : {}),
-                ...(lease
-                  ? {
-                      controls: lease.list,
-                      controlsTruncated: lease.truncated,
-                      controlsLeaseId: lease.leaseId,
-                      controlsMode,
-                      ...(controlRootId ? { controlRootId } : {}),
-                    }
-                  : {}),
-              };
-            }
-            const sinceScroll = Date.now() - lastScrollAt;
-            if (lastScrollAt > 0 && sinceScroll >= 0 && sinceScroll < 250) {
-              await delay(Math.min(120, 250 - sinceScroll));
-            }
-            const canParallelControls = includeControls && !controlRootId;
-            const [shot, parallelCtrl] = canParallelControls
-              ? await Promise.all([grabShot(null), captureControls()])
-              : [await grabShot(null), null];
-            const imageDataUrl = shot.dataUrl;
-            if (!busy && !reviewing()) {
-              await guard.observe(imageDataUrl, false).catch(() => {});
-            }
-            const entry = frameRing.push({
-              frame: imageDataUrl,
-              capturedAt,
-              observedAt: guard.now(),
-              windowId: driver.active?.() ?? "",
-              activeApp: snapshot.activeApp,
-              displayId,
-              bounds: snapshot.bounds,
-              scaleFactor,
-            });
-            const [ctrl, ocr] = await Promise.all([
-              parallelCtrl ? Promise.resolve(parallelCtrl) : captureControls(),
-              includeOcrText ? runOcr(shot, null) : Promise.resolve(null),
-            ]);
-            const lease = ctrl
-              ? controlLeases.save({
-                  frameId: entry.frameId,
-                  items: ctrl.items,
-                  truncated: ctrl.truncated,
-                  windowId: ctrl.windowId,
-                  activeApp: snapshot.activeApp,
-                  capturedAt: entry.capturedAt,
-                  mode: controlsMode,
-                  rootControlId: controlRootId,
-                  includeContainers,
-                })
-              : null;
-            if (!busy && !voice && !compositor) releaseScreen();
-            return {
-              ...snapshot,
-              imageDataUrl,
-              frameId: entry.frameId,
-              capturedAt: entry.capturedAt,
-              displayId,
-              scaleFactor,
-              timings: buildTimings(),
-              ...(windowsList ? { windows: windowsList } : {}),
-              ...(ocr
-                ? {
-                    ocrText: ocr.items,
-                    ...(ocr.truncated ? { ocrTruncated: true } : {}),
-                  }
-                : {}),
-              ...(lease
-                ? {
-                    controls: lease.list,
-                    controlsTruncated: lease.truncated,
-                    controlsLeaseId: lease.leaseId,
-                    controlsFrameId: lease.frameId,
-                    controlsMode,
-                    ...(controlRootId ? { controlRootId } : {}),
-                  }
-                : {}),
-            };
-          } finally {
-            if (shouldRestore) visibility.restore();
-          }
         },
-        notes: appNotes,
+        endDirect: () => acted,
+        getEpoch: () => epoch,
+        releaseKeys: release,
+        executeDirect: (s, checkCapture, opts) =>
+          act(s, false, checkCapture, opts),
+        finishDirect: finish,
+        getLastScrollAt: () => lastScrollAt,
+        getCooldownUntil: () => cooldownUntil,
+        isBusy: () => busy,
+        isVoice: () => voice,
+        isExecuting: () => executing,
+        sessionBus,
+        resourceGuard,
+        userDataDir: app.getPath("userData"),
+        busStats: () => sessionBus.stats(),
+      });
+      mcpBridge = createMcpBridge({
+        userDataDir: app.getPath("userData"),
+        ...mcpController,
       });
       mcpBridge.start().catch(() => {});
     }

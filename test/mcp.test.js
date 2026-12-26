@@ -1227,13 +1227,13 @@ test("trouble.unsure tailors scroll/type/click messages and main.js passes contr
   assert.match(clickMsg, /clicked/);
   assert.equal(new Set([scrollMsg, typeMsg, clickMsg]).size, 3);
 
-  const mainSrc = fs.readFileSync(
-    path.join(__dirname, "../app/main.js"),
+  const mcpCtrlSrc = fs.readFileSync(
+    path.join(__dirname, "../app/runtime/mcp-controller.js"),
     "utf8",
   );
-  assert.equal(/\brootControlId\s*,/.test(mainSrc), false);
+  assert.equal(/\brootControlId\s*,/.test(mcpCtrlSrc), false);
   assert.equal(
-    (mainSrc.match(/rootControlId:\s*controlRootId,/g) || []).length,
+    (mcpCtrlSrc.match(/rootControlId:\s*controlRootId,/g) || []).length,
     3,
   );
 

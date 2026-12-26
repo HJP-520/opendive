@@ -106,6 +106,11 @@ while ($true) {
       $writer.WriteLine('true')
       continue
     }
+    if ($request.trim) {
+      try { [void][ActiveWindow]::TrimMemory() } catch {}
+      $writer.WriteLine('true')
+      continue
+    }
     if ($request.ime) {
       $composing = $false
       if ($request.self) { try { $composing = [ImeProbe]::IsComposing([int]$request.self) } catch {} }
@@ -412,6 +417,7 @@ function createAdapter(
       bgra,
     } = options ?? {};
     const warming = method === "warm";
+    const trimming = method === "trim";
     const ime = method === "ime";
     const capturing = method === "capture";
     const ocring = method === "ocr";
@@ -427,6 +433,8 @@ function createAdapter(
     let includeContainers = false;
     if (warming) {
       request.warm = true;
+    } else if (trimming) {
+      request.trim = true;
     } else if (ime) {
       request.ime = true;
     } else if (ocring) {
@@ -524,6 +532,7 @@ function createAdapter(
       ok: true,
       method,
       warming,
+      trimming,
       ime,
       capturing,
       ocring,
@@ -607,6 +616,7 @@ function createAdapter(
     const {
       method,
       warming,
+      trimming,
       ime,
       capturing,
       ocring,
@@ -672,7 +682,22 @@ function createAdapter(
             dropWorker(true);
           } else if (worker === child && worker.exitCode === null) {
             workerActivity(child, false);
-            idleTimer = setTimeout(() => dropWorker(true), 60_000);
+            if (trimming) {
+              idleTimer = setTimeout(() => dropWorker(true), 45_000);
+            } else {
+              idleTimer = setTimeout(() => {
+                idleTimer = null;
+                if (
+                  worker === child &&
+                  workerReady &&
+                  worker.exitCode === null
+                ) {
+                  trim();
+                } else {
+                  dropWorker(true);
+                }
+              }, 15_000);
+            }
             idleTimer.unref?.();
           }
           resolve(value);
@@ -694,6 +719,7 @@ function createAdapter(
                 const reply = JSON.parse(raw);
                 workerReady = true;
                 if (warming) return finish(reply === true);
+                if (trimming) return finish(reply === true);
                 if (ime) return finish(reply === true);
                 if (ocring) return finish(ocrData(reply));
                 if (capturing) return finish(captureData(reply));
@@ -879,6 +905,17 @@ function createAdapter(
     if (!spec.ok) return;
     return runPersistent(spec).then(Boolean);
   }
+  function trim(signal) {
+    if (!start || !persistent) return Promise.resolve(false);
+    if (!worker || !workerReady || worker.exitCode !== null || worker.killed)
+      return Promise.resolve(false);
+    const deadline = signal
+      ? AbortSignal.any([signal, AbortSignal.timeout(500)])
+      : AbortSignal.timeout(500);
+    const spec = prepareRequest("trim", { signal: deadline, timeoutMs: 500 });
+    if (!spec.ok) return Promise.resolve(false);
+    return runPersistent(spec).then(Boolean);
+  }
   return {
     snapshot: (options) => run("snapshot", options),
     probe: (options) => run("probe", options),
@@ -890,6 +927,7 @@ function createAdapter(
     press: (options) => run("press", options),
     setValue: (options) => run("setValue", options),
     warm,
+    trim,
     close: ({ keepWarm } = {}) => {
       if (!keepWarm) dropWorker(true);
     },

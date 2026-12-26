@@ -74,6 +74,11 @@ module.exports = async ({
     "/app/workflow-learning.js",
     "/app/coordinates.js",
     "/app/frame-ring.js",
+    "/app/runtime/action-registry.js",
+    "/app/runtime/provider-registry.js",
+    "/app/runtime/session-bus.js",
+    "/app/runtime/resource-guard.js",
+    "/app/runtime/mcp-controller.js",
   ]) {
     if (!entries.includes(file))
       throw Error("Missing application file: " + file);
