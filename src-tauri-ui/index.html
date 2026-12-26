@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Opensky Native</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <main class="sheet">
+      <header class="head">
+        <div class="brand">
+          <span class="dot" id="status-dot"></span>
+          <strong>Opensky Native</strong>
+          <span class="tag" id="mem-pill">-- MB</span>
+        </div>
+        <div class="head-actions">
+          <button
+            id="btn-stop"
+            class="icon-btn stop"
+            type="button"
+            title="停止任务"
+            aria-label="停止任务"
+          >
+            ■
+          </button>
+          <button
+            id="btn-close"
+            class="icon-btn"
+            type="button"
+            title="关闭面板"
+            aria-label="关闭面板"
+          >
+            ×
+          </button>
+        </div>
+      </header>
+
+      <form id="prompt-form" class="prompt-row">
+        <input
+          id="prompt-input"
+          type="text"
+          placeholder="Ask Opensky…"
+          autocomplete="off"
+          spellcheck="false"
+        />
+        <button id="btn-send" class="btn pri" type="submit">发送</button>
+      </form>
+
+      <section class="metrics" aria-label="原生遥测">
+        <div class="metric">
+          <span class="label">前台应用</span>
+          <span class="val" id="m-app">--</span>
+        </div>
+        <div class="metric">
+          <span class="label">可见窗口</span>
+          <span class="val" id="m-wins">--</span>
+        </div>
+        <div class="metric">
+          <span class="label">Rust UIA</span>
+          <span class="val" id="m-uia">--</span>
+        </div>
+        <div class="metric">
+          <span class="label">桥接状态</span>
+          <span class="val" id="m-bridge">--</span>
+        </div>
+      </section>
+
+      <div class="actions">
+        <button id="btn-observe" class="btn sec" type="button">
+          Inspect Desktop (Rust UIA)
+        </button>
+        <button id="btn-pill" class="btn sec" type="button">
+          Toggle Native Pill
+        </button>
+      </div>
+
+      <pre id="output" class="output" aria-live="polite">就绪。点击上方按钮执行原生 COM UIA 检测，或输入指令发送给 Opensky 桥接服务。</pre>
+    </main>
+    <script src="app.js"></script>
+  </body>
+</html>

@@ -1,0 +1,287 @@
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::fs;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::path::PathBuf;
+use std::time::Duration;
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct BridgeConfig {
+    pub port: u16,
+    pub token: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BridgeStatus {
+    pub reachable: bool,
+    pub busy: bool,
+    pub paused: bool,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub pid: Option<u64>,
+    pub error: Option<String>,
+}
+
+fn bridge_config_path() -> Option<PathBuf> {
+    let appdata = std::env::var_os("APPDATA")?;
+    Some(PathBuf::from(appdata).join("Opensky").join("mcp-bridge.json"))
+}
+
+pub fn load_bridge_config() -> Result<BridgeConfig, String> {
+    let path = bridge_config_path().ok_or_else(|| "APPDATA is not set".to_string())?;
+    load_bridge_config_from(&path)
+}
+
+pub fn load_bridge_config_from(path: &std::path::Path) -> Result<BridgeConfig, String> {
+    let raw = fs::read_to_string(path)
+        .map_err(|e| format!("Cannot read bridge config {}: {e}", path.display()))?;
+    let cfg: BridgeConfig =
+        serde_json::from_str(&raw).map_err(|e| format!("Invalid bridge config JSON: {e}"))?;
+    if cfg.port == 0 || cfg.token.trim().is_empty() {
+        return Err("Bridge config missing valid port or token".to_string());
+    }
+    Ok(cfg)
+}
+
+fn decode_chunked(mut body: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    while !body.is_empty() {
+        let Some(pos) = body.windows(2).position(|w| w == b"\r\n") else {
+            break;
+        };
+        let Ok(size_str) = std::str::from_utf8(&body[..pos]) else {
+            break;
+        };
+        let size_hex = size_str.split(';').next().unwrap_or("").trim();
+        let Ok(size) = usize::from_str_radix(size_hex, 16) else {
+            break;
+        };
+        if size == 0 {
+            break;
+        }
+        let start = pos + 2;
+        if body.len() < start + size {
+            out.extend_from_slice(&body[start..]);
+            break;
+        }
+        out.extend_from_slice(&body[start..start + size]);
+        let next = start + size;
+        body = if body.len() >= next + 2 && &body[next..next + 2] == b"\r\n" {
+            &body[next + 2..]
+        } else {
+            &body[next..]
+        };
+    }
+    out
+}
+
+pub fn http_json_at(
+    port: u16,
+    token: &str,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+    read_timeout: Duration,
+) -> Result<(u16, Value), String> {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2))
+        .map_err(|e| format!("Bridge connect failed: {e}"))?;
+    let _ = stream.set_read_timeout(Some(read_timeout));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+
+    let payload = body.map(|v| serde_json::to_vec(v).unwrap_or_default());
+    let mut req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\nAccept: application/json\r\n"
+    );
+    if let Some(ref bytes) = payload {
+        req.push_str("Content-Type: application/json\r\n");
+        req.push_str(&format!("Content-Length: {}\r\n", bytes.len()));
+    }
+    req.push_str("\r\n");
+
+    stream
+        .write_all(req.as_bytes())
+        .map_err(|e| format!("Bridge write header failed: {e}"))?;
+    if let Some(ref bytes) = payload {
+        stream
+            .write_all(bytes)
+            .map_err(|e| format!("Bridge write body failed: {e}"))?;
+    }
+    let _ = stream.flush();
+
+    let mut raw = Vec::new();
+    stream
+        .read_to_end(&mut raw)
+        .map_err(|e| format!("Bridge read failed: {e}"))?;
+
+    let split = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or_else(|| "Malformed HTTP response from bridge".to_string())?;
+    let header_text = String::from_utf8_lossy(&raw[..split]);
+    let mut lines = header_text.lines();
+    let status_line = lines.next().unwrap_or("");
+    let status: u16 = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let is_chunked = lines.any(|l| {
+        let lower = l.to_ascii_lowercase();
+        lower.starts_with("transfer-encoding:") && lower.contains("chunked")
+    });
+    let raw_body = &raw[split + 4..];
+    let body_bytes = if is_chunked {
+        decode_chunked(raw_body)
+    } else {
+        raw_body.to_vec()
+    };
+    let parsed: Value = if body_bytes.is_empty() {
+        json!({})
+    } else {
+        serde_json::from_slice(&body_bytes)
+            .unwrap_or_else(|_| json!({ "raw": String::from_utf8_lossy(&body_bytes).to_string() }))
+    };
+    Ok((status, parsed))
+}
+
+pub fn bridge_status() -> BridgeStatus {
+    let cfg = match load_bridge_config() {
+        Ok(c) => c,
+        Err(err) => {
+            return BridgeStatus {
+                reachable: false,
+                busy: false,
+                paused: false,
+                provider: None,
+                model: None,
+                pid: None,
+                error: Some(err),
+            }
+        }
+    };
+    match http_json_at(
+        cfg.port,
+        &cfg.token,
+        "GET",
+        "/status",
+        None,
+        Duration::from_secs(2),
+    ) {
+        Ok((200, val)) => BridgeStatus {
+            reachable: val.get("ok").and_then(|v| v.as_bool()).unwrap_or(true),
+            busy: val.get("busy").and_then(|v| v.as_bool()).unwrap_or(false),
+            paused: val.get("paused").and_then(|v| v.as_bool()).unwrap_or(false),
+            provider: val.get("provider").and_then(|v| v.as_str()).map(String::from),
+            model: val.get("model").and_then(|v| v.as_str()).map(String::from),
+            pid: val.get("pid").and_then(|v| v.as_u64()),
+            error: None,
+        },
+        Ok((code, val)) => BridgeStatus {
+            reachable: false,
+            busy: false,
+            paused: false,
+            provider: None,
+            model: None,
+            pid: None,
+            error: Some(format!("HTTP {code}: {val}")),
+        },
+        Err(err) => BridgeStatus {
+            reachable: false,
+            busy: false,
+            paused: false,
+            provider: None,
+            model: None,
+            pid: None,
+            error: Some(err),
+        },
+    }
+}
+
+pub fn bridge_submit(text: &str) -> Result<Value, String> {
+    let cfg = load_bridge_config()?;
+    let body = json!({ "text": text, "waitMs": 15000 });
+    let (_, val) = http_json_at(
+        cfg.port,
+        &cfg.token,
+        "POST",
+        "/commands",
+        Some(&body),
+        Duration::from_secs(20),
+    )?;
+    Ok(val)
+}
+
+pub fn bridge_stop() -> Result<Value, String> {
+    let cfg = load_bridge_config()?;
+    let body = json!({});
+    let (_, val) = http_json_at(
+        cfg.port,
+        &cfg.token,
+        "POST",
+        "/stop",
+        Some(&body),
+        Duration::from_secs(5),
+    )?;
+    Ok(val)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+    use std::thread;
+
+    #[test]
+    fn http_json_sends_bearer_and_parses_json_roundtrip() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().unwrap().port();
+        let handle = thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut req_bytes = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = sock.read(&mut buf).unwrap();
+                if n == 0 {
+                    break;
+                }
+                req_bytes.extend_from_slice(&buf[..n]);
+                if req_bytes.windows(14).any(|w| w == br#""text":"hello""#) {
+                    break;
+                }
+            }
+            let req = String::from_utf8_lossy(&req_bytes).to_string();
+            assert!(req.contains("POST /commands HTTP/1.1"));
+            assert!(req.contains("Authorization: Bearer secret-tok"));
+            assert!(req.contains("\"text\":\"hello\""));
+            let body = r#"{"ok":true,"echo":"hello"}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            sock.write_all(resp.as_bytes()).unwrap();
+        });
+
+        let (status, val) = http_json_at(
+            port,
+            "secret-tok",
+            "POST",
+            "/commands",
+            Some(&json!({ "text": "hello" })),
+            Duration::from_secs(3),
+        )
+        .expect("roundtrip ok");
+        assert_eq!(status, 200);
+        assert_eq!(val["ok"], true);
+        assert_eq!(val["echo"], "hello");
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn load_bridge_config_rejects_missing_file() {
+        let err = load_bridge_config_from(std::path::Path::new("D:/nonexistent_opensky_bridge.json"));
+        assert!(err.is_err());
+    }
+}

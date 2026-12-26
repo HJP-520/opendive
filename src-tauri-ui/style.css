@@ -1,0 +1,235 @@
+:root {
+  --text: #ffffff;
+  --text-2: rgba(211, 227, 250, 0.85);
+  --text-3: rgba(201, 220, 248, 0.72);
+  --surface-top: rgba(34, 54, 95, 0.97);
+  --surface-bottom: rgba(16, 28, 58, 0.98);
+  --surface-solid: #1a2a4d;
+  --well: rgba(4, 16, 44, 0.65);
+  --line: rgba(255, 255, 255, 0.14);
+  --fill: rgba(255, 255, 255, 0.11);
+  --fill-hover: rgba(255, 255, 255, 0.2);
+  --accent: #1763e6;
+  --sky: #268bff;
+  --ice: #66d7ff;
+  --ok: #4fe0b0;
+  --warn: #ffc861;
+  --stop: #ff8d85;
+  --on-light: #0a2350;
+  --radius-sheet: 12px;
+  --radius-card: 8px;
+  --radius-control: 6px;
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  :root {
+    --surface-top: var(--surface-solid);
+    --surface-bottom: var(--surface-solid);
+  }
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+}
+
+html,
+body {
+  background: transparent;
+  color: var(--text);
+  font: 14px/1.4 "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  height: 100%;
+  overflow: hidden;
+  user-select: none;
+}
+
+.sheet {
+  background: linear-gradient(var(--surface-top), var(--surface-bottom));
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sheet);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  height: 100%;
+  padding: 12px;
+}
+
+.head {
+  align-items: center;
+  display: flex;
+  justify-content: space-between;
+}
+
+.brand {
+  align-items: center;
+  display: flex;
+  gap: 8px;
+}
+
+.brand strong {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.dot {
+  background: var(--ok);
+  border-radius: 50%;
+  display: inline-block;
+  height: 8px;
+  width: 8px;
+}
+
+.dot.warn {
+  background: var(--warn);
+}
+
+.dot.busy {
+  background: var(--ice);
+}
+
+.tag {
+  background: var(--well);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--ice);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  padding: 1px 8px;
+}
+
+.head-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.icon-btn {
+  background: var(--fill);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  color: var(--text);
+  cursor: pointer;
+  font-size: 14px;
+  height: 28px;
+  line-height: 1;
+  width: 28px;
+}
+
+.icon-btn:hover {
+  background: var(--fill-hover);
+}
+
+.icon-btn.stop {
+  color: var(--stop);
+}
+
+.prompt-row {
+  display: flex;
+  gap: 8px;
+}
+
+.prompt-row input {
+  background: var(--well);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  color: var(--text);
+  flex: 1;
+  font-size: 14px;
+  min-width: 0;
+  outline: none;
+  padding: 8px 10px;
+  user-select: text;
+}
+
+.prompt-row input:focus {
+  border-color: var(--ice);
+}
+
+.prompt-row input::placeholder {
+  color: var(--text-3);
+}
+
+.btn {
+  border: 0;
+  border-radius: var(--radius-control);
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  min-height: 34px;
+  padding: 0 12px;
+  transition: background 160ms ease-out;
+}
+
+.btn.pri {
+  background: #ffffff;
+  color: var(--on-light);
+}
+
+.btn.pri:hover {
+  background: #d7e7fa;
+}
+
+.btn.sec {
+  background: var(--fill);
+  border: 1px solid var(--line);
+  color: var(--text);
+  flex: 1;
+}
+
+.btn.sec:hover {
+  background: var(--fill-hover);
+}
+
+.metrics {
+  background: var(--well);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  display: grid;
+  gap: 8px;
+  grid-template-columns: 1fr 1fr;
+  padding: 10px;
+}
+
+.metric {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.metric .label {
+  color: var(--text-3);
+  font-size: 13px;
+}
+
+.metric .val {
+  color: var(--text);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+}
+
+.output {
+  background: var(--well);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  color: var(--text-2);
+  flex: 1;
+  font: 13px/1.45 ui-monospace, "Cascadia Mono", Consolas, monospace;
+  min-height: 0;
+  overflow: auto;
+  padding: 10px;
+  user-select: text;
+  white-space: pre-wrap;
+  word-break: break-word;
+}

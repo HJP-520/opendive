@@ -1,0 +1,80 @@
+const invoke = (...args) => window.__TAURI__.core.invoke(...args);
+const $ = (id) => document.getElementById(id);
+
+function setOutput(value) {
+  $("output").textContent =
+    typeof value === "string" ? value : JSON.stringify(value, null, 2);
+}
+
+async function refreshStatus() {
+  try {
+    const s = await invoke("get_shell_status");
+    $("mem-pill").textContent = `${s.workingSetMb.toFixed(1)} MB`;
+    $("m-app").textContent = s.activeApp || "--";
+    $("m-bridge").textContent = s.bridgeReachable ? "已连接" : "离线";
+    const dot = $("status-dot");
+    dot.classList.toggle("warn", !s.bridgeReachable);
+    dot.classList.toggle("busy", Boolean(s.bridgeBusy));
+  } catch (err) {
+    setOutput(`读取状态失败：${err}`);
+  }
+}
+
+$("btn-observe").addEventListener("click", async () => {
+  setOutput("正在执行原生 Rust COM UIA 扫描…");
+  try {
+    const data = await invoke("observe_native");
+    $("mem-pill").textContent = `${data.workingSetMb.toFixed(1)} MB`;
+    $("m-app").textContent = data.activeApp || "--";
+    $("m-wins").textContent = `${data.windows.length}`;
+    $("m-uia").textContent = `${data.controlsMs.toFixed(1)} ms (${data.controls.length})`;
+    setOutput(data);
+  } catch (err) {
+    setOutput(`UIA 扫描失败：${err}`);
+  }
+});
+
+$("btn-pill").addEventListener("click", async () => {
+  try {
+    const visible = await invoke("toggle_pill");
+    setOutput(`原生 Direct2D 胶囊可见状态：${visible}`);
+  } catch (err) {
+    setOutput(`切换胶囊失败：${err}`);
+  }
+});
+
+$("btn-stop").addEventListener("click", async () => {
+  try {
+    const res = await invoke("bridge_stop");
+    setOutput(res);
+  } catch (err) {
+    setOutput(`停止任务失败：${err}`);
+  }
+  refreshStatus();
+});
+
+$("btn-close").addEventListener("click", () => {
+  invoke("close_sheet").catch(() => {});
+});
+
+$("prompt-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const text = $("prompt-input").value.trim();
+  if (!text) return;
+  $("prompt-input").value = "";
+  setOutput(`已发送至桥接服务：${text}`);
+  try {
+    const res = await invoke("bridge_submit", { text });
+    setOutput(res);
+  } catch (err) {
+    setOutput(`发送失败：${err}`);
+  }
+  refreshStatus();
+});
+
+window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") invoke("close_sheet").catch(() => {});
+});
+
+refreshStatus();
+setInterval(refreshStatus, 2500);
