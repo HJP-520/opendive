@@ -353,6 +353,15 @@ function analyzePatchDiff(
   const bufB = b.bitmap;
   const w = a.width;
   const h = a.height;
+  const pixels = w * h;
+  const u32A =
+    bufA.byteOffset % 4 === 0 && bufA.length >= pixels * 4
+      ? new Uint32Array(bufA.buffer, bufA.byteOffset, pixels)
+      : null;
+  const u32B =
+    bufB.byteOffset % 4 === 0 && bufB.length >= pixels * 4
+      ? new Uint32Array(bufB.buffer, bufB.byteOffset, pixels)
+      : null;
   const stride = w * 4;
   let changedPixels = 0;
   let minX = w,
@@ -360,8 +369,10 @@ function analyzePatchDiff(
     maxX = -1,
     maxY = -1;
   for (let y = 0; y < h; y++) {
+    const rowPx = y * w;
     const row = y * stride;
     for (let x = 0; x < w; x++) {
+      if (u32A && u32B && u32A[rowPx + x] === u32B[rowPx + x]) continue;
       const i = row + x * 4;
       if (i + 3 >= bufA.length || i + 3 >= bufB.length) break;
       const diff =

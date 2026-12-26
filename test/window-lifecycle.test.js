@@ -159,6 +159,40 @@ test("watchActiveWindow cleanup stops polling immediately", async () => {
   assert.equal(reads, 0);
 });
 
+test("watchActiveWindow pauses polling while hidden and resumes on show", async () => {
+  const listeners = new Map();
+  let visible = false;
+  let reads = 0;
+  const win = {
+    ...fakeWindow(),
+    isVisible: () => visible,
+    on: (ev, fn) => listeners.set(ev, fn),
+    off: (ev, fn) => {
+      if (listeners.get(ev) === fn) listeners.delete(ev);
+    },
+  };
+  const stop = watchActiveWindow(
+    win,
+    () => {
+      reads++;
+    },
+    10,
+  );
+  await delay(30);
+  assert.equal(reads, 0);
+  visible = true;
+  listeners.get("show")?.();
+  await delay(35);
+  assert.ok(reads >= 1);
+  visible = false;
+  listeners.get("hide")?.();
+  const afterHide = reads;
+  await delay(35);
+  assert.equal(reads, afterHide);
+  stop();
+  assert.equal(listeners.size, 0);
+});
+
 test("letGo cycles hide/showInactive and re-focuses only when win32 keeps focus", () => {
   const win = fakeWindow();
   win.setFocused(true);

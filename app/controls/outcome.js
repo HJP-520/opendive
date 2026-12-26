@@ -145,8 +145,9 @@ function scrollMoved(a, b, { x, y, dy, mouse }) {
       : raw;
   return evaluate(wideSamples);
 }
-function scrollCheck(nativeImage) {
+function scrollCheck(nativeImage, decodeFrame = null) {
   function decode(frame) {
+    if (typeof decodeFrame === "function") return decodeFrame(frame);
     const image = nativeImage.createFromDataURL(frame);
     if (image.isEmpty()) return null;
     return { ...image.getSize(), bytes: image.toBitmap() };

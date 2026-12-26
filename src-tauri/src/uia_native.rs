@@ -1,4 +1,6 @@
 use serde::Serialize;
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::time::Instant;
 use windows::core::{BSTR, PWSTR};
@@ -7,10 +9,11 @@ use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
 };
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
-    COINIT_MULTITHREADED,
+    CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
 };
-use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+use windows::Win32::System::ProcessStatus::{
+    K32EmptyWorkingSet, K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+};
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW,
     PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -73,6 +76,20 @@ pub struct NativeSnapshot {
     pub truncated: bool,
 }
 
+// Null-terminated UTF-16 "Windows.UI.Core.CoreWindow\0" to avoid per-call Vec allocation.
+const CORE_WINDOW_CLASS_UTF16: &[u16] = &[
+    b'W' as u16, b'i' as u16, b'n' as u16, b'd' as u16, b'o' as u16, b'w' as u16, b's' as u16,
+    b'.' as u16, b'U' as u16, b'I' as u16, b'.' as u16, b'C' as u16, b'o' as u16, b'r' as u16,
+    b'e' as u16, b'.' as u16, b'C' as u16, b'o' as u16, b'r' as u16, b'e' as u16, b'W' as u16,
+    b'i' as u16, b'n' as u16, b'd' as u16, b'o' as u16, b'w' as u16, 0,
+];
+
+pub fn trim_working_set() {
+    unsafe {
+        let _ = K32EmptyWorkingSet(GetCurrentProcess());
+    }
+}
+
 pub fn process_memory_mb() -> f64 {
     unsafe {
         let mut pmc = PROCESS_MEMORY_COUNTERS {
@@ -130,13 +147,19 @@ fn class_name(hwnd: HWND) -> String {
     }
 }
 
-fn resolve_real_pid(hwnd: HWND) -> u32 {
-    let mut pid = 0u32;
+fn resolve_real_pid(hwnd: HWND, known_pid: u32) -> u32 {
+    let mut pid = known_pid;
     unsafe {
-        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 {
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        }
         if class_name(hwnd) == "ApplicationFrameWindow" {
-            let core_class: Vec<u16> = "Windows.UI.Core.CoreWindow\0".encode_utf16().collect();
-            let child = FindWindowExW(hwnd, HWND::default(), windows::core::PCWSTR(core_class.as_ptr()), None);
+            let child = FindWindowExW(
+                hwnd,
+                HWND::default(),
+                windows::core::PCWSTR(CORE_WINDOW_CLASS_UTF16.as_ptr()),
+                None,
+            );
             if let Ok(ch) = child {
                 if !ch.0.is_null() {
                     let mut cpid = 0u32;
@@ -173,7 +196,7 @@ pub fn front_app() -> String {
         if fg.0.is_null() {
             return String::new();
         }
-        let pid = resolve_real_pid(fg);
+        let pid = resolve_real_pid(fg, 0);
         process_name_for_pid(pid).unwrap_or_default()
     }
 }
@@ -182,6 +205,7 @@ struct EnumCtx {
     self_pid: u32,
     fg: HWND,
     rows: Vec<VisibleWindow>,
+    pid_cache: HashMap<u32, Option<String>>,
 }
 
 unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
@@ -222,8 +246,16 @@ unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
     if w < 24 || h < 24 {
         return BOOL(1);
     }
-    let pid = resolve_real_pid(hwnd);
-    let Some(app) = process_name_for_pid(pid) else {
+    let pid = resolve_real_pid(hwnd, raw_pid);
+    let app = match ctx.pid_cache.get(&pid) {
+        Some(cached) => cached.clone(),
+        None => {
+            let resolved = process_name_for_pid(pid);
+            ctx.pid_cache.insert(pid, resolved.clone());
+            resolved
+        }
+    };
+    let Some(app) = app else {
         return BOOL(1);
     };
     let lower_app = app.to_ascii_lowercase();
@@ -257,6 +289,7 @@ pub fn list_visible_windows() -> (Vec<VisibleWindow>, f64) {
         self_pid: unsafe { GetCurrentProcessId() },
         fg: unsafe { GetForegroundWindow() },
         rows: Vec::new(),
+        pid_cache: HashMap::new(),
     };
     unsafe {
         let _ = EnumWindows(Some(enum_proc), LPARAM(&mut ctx as *mut EnumCtx as isize));
@@ -311,21 +344,46 @@ pub fn sanitize_label(raw: &str) -> String {
         .to_string()
 }
 
-struct ComGuard;
-impl ComGuard {
-    fn init() -> Self {
-        unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        }
-        Self
-    }
+struct UiaSession {
+    uia: IUIAutomation,
+    walker: windows::Win32::UI::Accessibility::IUIAutomationTreeWalker,
+    cache: IUIAutomationCacheRequest,
 }
-impl Drop for ComGuard {
-    fn drop(&mut self) {
-        unsafe {
-            CoUninitialize();
+
+thread_local! {
+    static UIA_SESSION: RefCell<Option<UiaSession>> = const { RefCell::new(None) };
+}
+
+unsafe fn get_uia_session() -> Option<(
+    IUIAutomation,
+    windows::Win32::UI::Accessibility::IUIAutomationTreeWalker,
+    IUIAutomationCacheRequest,
+)> {
+    UIA_SESSION.with(|slot| {
+        if let Some(ref s) = *slot.borrow() {
+            return Some((s.uia.clone(), s.walker.clone(), s.cache.clone()));
         }
-    }
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let uia: IUIAutomation =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+        let cache = uia.CreateCacheRequest().ok()?;
+        for prop in [
+            UIA_ControlTypePropertyId,
+            UIA_NamePropertyId,
+            UIA_BoundingRectanglePropertyId,
+            UIA_IsEnabledPropertyId,
+            UIA_IsOffscreenPropertyId,
+            UIA_IsPasswordPropertyId,
+            UIA_ProcessIdPropertyId,
+            UIA_ClassNamePropertyId,
+        ] {
+            let _ = cache.AddProperty(prop);
+        }
+        let walker = uia.ControlViewWalker().ok()?;
+        let result = (uia.clone(), walker.clone(), cache.clone());
+        *slot.borrow_mut() = Some(UiaSession { uia, walker, cache });
+        Some(result)
+    })
 }
 
 unsafe fn walk_controls(
@@ -360,11 +418,15 @@ unsafe fn walk_controls(
         let offscreen = el.CachedIsOffscreen().map(|b| b.as_bool()).unwrap_or(true);
         let is_pw = el.CachedIsPassword().map(|b| b.as_bool()).unwrap_or(true);
         let ctype = el.CachedControlType().map(|c| c.0).unwrap_or(0);
-        let cls = el
-            .CachedClassName()
-            .unwrap_or_else(|_| BSTR::new())
-            .to_string();
-        let is_core = ctype == UIA_WindowControlTypeId.0 && cls == "Windows.UI.Core.CoreWindow";
+        let is_core = if ctype == UIA_WindowControlTypeId.0 {
+            let cls = el
+                .CachedClassName()
+                .unwrap_or_else(|_| BSTR::new())
+                .to_string();
+            cls == "Windows.UI.Core.CoreWindow"
+        } else {
+            false
+        };
 
         if pid > 0 && pid != self_pid && enabled && !offscreen && !is_pw {
             if let Some(role) = role_for_control_type(ctype) {
@@ -410,7 +472,6 @@ unsafe fn walk_controls(
 
 pub fn snapshot_controls(limit: usize) -> (Vec<NativeControl>, f64, bool) {
     let start = Instant::now();
-    let _com = ComGuard::init();
     let mut out = Vec::new();
     let mut truncated = false;
     unsafe {
@@ -419,27 +480,7 @@ pub fn snapshot_controls(limit: usize) -> (Vec<NativeControl>, f64, bool) {
             return (out, 0.0, false);
         }
         let self_pid = GetCurrentProcessId() as i32;
-        let Ok(uia): Result<IUIAutomation, _> =
-            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
-        else {
-            return (out, 0.0, false);
-        };
-        let Ok(cache) = uia.CreateCacheRequest() else {
-            return (out, 0.0, false);
-        };
-        for prop in [
-            UIA_ControlTypePropertyId,
-            UIA_NamePropertyId,
-            UIA_BoundingRectanglePropertyId,
-            UIA_IsEnabledPropertyId,
-            UIA_IsOffscreenPropertyId,
-            UIA_IsPasswordPropertyId,
-            UIA_ProcessIdPropertyId,
-            UIA_ClassNamePropertyId,
-        ] {
-            let _ = cache.AddProperty(prop);
-        }
-        let Ok(walker) = uia.ControlViewWalker() else {
+        let Some((uia, walker, cache)) = get_uia_session() else {
             return (out, 0.0, false);
         };
         let Ok(root) = uia.ElementFromHandleBuildCache(fg, &cache) else {

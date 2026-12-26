@@ -21,7 +21,11 @@ function ridge(x, seed) {
   }
   return value;
 }
-function drawWave(canvas, level, time) {
+const WAVE_LAYERS = [
+  ["--color-ice", 0.35, 1.7, 1.12],
+  ["--color-text", 0.95, 1, 0.85],
+];
+function drawWave(canvas, level, time, cache) {
   const ratio = Math.min(2, devicePixelRatio) || 1;
   const { clientWidth: width, clientHeight: height } = canvas;
   if (!width) return;
@@ -29,29 +33,41 @@ function drawWave(canvas, level, time) {
     canvas.width = Math.round(width * ratio);
     canvas.height = Math.round(height * ratio);
   }
-  const context = canvas.getContext("2d");
-  const style = getComputedStyle(canvas);
+  const context = (cache && cache.ctx) || canvas.getContext("2d");
+  if (cache) cache.ctx = context;
+  if (!cache || !cache.colors) {
+    const style = getComputedStyle(canvas);
+    const colors = WAVE_LAYERS.map(([name]) => style.getPropertyValue(name));
+    if (cache) cache.colors = colors;
+    else cache = { colors };
+  }
+  if (!cache.edge || cache.edgeWidth !== width) {
+    const count = Math.floor(width / 2) + 1;
+    const edge = new Float32Array(count);
+    for (let i = 0; i < count; i++) {
+      edge[i] = Math.sin((Math.PI * (i * 2)) / width);
+    }
+    cache.edge = edge;
+    cache.edgeWidth = width;
+  }
+  const edgeArr = cache.edge;
+  const colors = cache.colors;
   context.setTransform(ratio, 0, 0, ratio, 0, 0);
   context.clearRect(0, 0, width, height);
   const base = height - 1.5;
-  for (const [name, alpha, pace, stretch] of [
-    ["--color-ice", 0.35, 1.7, 1.12],
-    ["--color-text", 0.95, 1, 0.85],
-  ]) {
+  const amp = (4 + level * 19) * (height / 26);
+  for (let l = 0; l < WAVE_LAYERS.length; l++) {
+    const [, alpha, pace, stretch] = WAVE_LAYERS[l];
     context.beginPath();
     context.moveTo(0, base);
-    for (let x = 0; x <= width; x += 2) {
-      const edge = Math.sin((Math.PI * x) / width);
+    for (let i = 0, x = 0; x <= width; i++, x += 2) {
       const peak = ridge((x / width) * 4.5 + time / (900 * pace), 5 + pace * 9);
-      context.lineTo(
-        x,
-        base - edge * (2 + peak * (4 + level * 19) * (height / 26)) * stretch,
-      );
+      context.lineTo(x, base - edgeArr[i] * (2 + peak * amp) * stretch);
     }
     context.lineTo(width, base);
     context.closePath();
     context.globalAlpha = alpha;
-    context.fillStyle = style.getPropertyValue(name);
+    context.fillStyle = colors[l];
     context.fill();
   }
   context.globalAlpha = 1;
@@ -62,15 +78,35 @@ class Wave {
     this.canvas = canvas;
     this.level = this.target = 0;
     this.still = matchMedia("(prefers-reduced-motion: reduce)");
+    this.cache = { ctx: null, colors: null, edge: null, edgeWidth: 0 };
+    this.drawn = false;
   }
   set(level) {
     this.target = Math.max(0, Math.min(1, level));
   }
   start() {
     if (this.frame) return;
+    this.cache.colors = null;
+    this.drawn = false;
     const step = (time) => {
+      if (typeof document !== "undefined" && document.hidden) {
+        this.frame = requestAnimationFrame(step);
+        return;
+      }
       this.level += (this.target - this.level) * 0.22;
-      drawWave(this.canvas, this.level, this.still.matches ? 0 : time);
+      if (
+        !this.still.matches ||
+        !this.drawn ||
+        Math.abs(this.target - this.level) >= 0.002
+      ) {
+        drawWave(
+          this.canvas,
+          this.level,
+          this.still.matches ? 0 : time,
+          this.cache,
+        );
+        this.drawn = true;
+      }
       this.frame = requestAnimationFrame(step);
     };
     this.frame = requestAnimationFrame(step);
@@ -79,6 +115,7 @@ class Wave {
     cancelAnimationFrame(this.frame);
     this.frame = null;
     this.level = this.target = 0;
+    this.drawn = false;
   }
 }
 // Speech sits between about -50 and -15 dB. Map that range to the ridge.

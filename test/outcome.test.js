@@ -154,3 +154,25 @@ test("scrollMoved gives up within its 250ms patience budget so Stop stays respon
   t.mock.method(performance, "now", () => (now += 300));
   assert.equal(scrollMoved(before, after, { x: 500, y: 500, dy: 240 }), false);
 });
+
+test("scrollCheck uses custom decodeFrame callback without calling createFromDataURL", () => {
+  const before = makeFrame(120, 200, (_x, y) => stripeBand(y, 0));
+  const down = makeFrame(120, 200, (_x, y) => stripeBand(y, 24));
+  let nativeCalls = 0;
+  let customCalls = 0;
+  const check = scrollCheck(
+    {
+      createFromDataURL: () => {
+        nativeCalls++;
+        throw Error("should not decode via createFromDataURL");
+      },
+    },
+    (key) => {
+      customCalls++;
+      return key === "a" ? before : down;
+    },
+  );
+  assert.equal(check("a", "b", { x: 500, y: 500, dy: 240 }), true);
+  assert.equal(nativeCalls, 0);
+  assert.equal(customCalls, 2);
+});

@@ -33,6 +33,7 @@ struct ShellStatus {
 fn toggle_sheet(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("sheet") {
         let _ = win.close();
+        uia_native::trim_working_set();
         return;
     }
     let _ = WebviewWindowBuilder::new(app, "sheet", WebviewUrl::App("index.html".into()))
@@ -101,6 +102,7 @@ fn toggle_pill(state: State<'_, ShellState>) -> bool {
 fn close_sheet(app: AppHandle) {
     if let Some(win) = app.get_webview_window("sheet") {
         let _ = win.close();
+        uia_native::trim_working_set();
     }
 }
 

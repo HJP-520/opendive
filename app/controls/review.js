@@ -85,6 +85,7 @@ function cacheDecodedImage(frame, image, bitmap = null) {
     size,
     bitmap:
       bitmap && bitmap.length === size.width * size.height * 4 ? bitmap : null,
+    u32: null,
   });
 }
 
@@ -99,7 +100,7 @@ function getCachedEntry(frame) {
   }
   const image = nativeImage.createFromDataURL(frame);
   const size = image.getSize();
-  const entry = { image, size, bitmap: null };
+  const entry = { image, size, bitmap: null, u32: null };
   if (cacheable && !image.isEmpty() && size.width && size.height) {
     touchCache(frame, entry);
   }
@@ -117,6 +118,24 @@ function getEntryBitmap(entry) {
     }
   }
   return entry.bitmap;
+}
+
+function getEntryU32(entry) {
+  if (!entry) return null;
+  if (entry.u32) return entry.u32;
+  const buf = getEntryBitmap(entry);
+  if (!buf || buf.byteOffset % 4 !== 0) return null;
+  const pixels = entry.size.width * entry.size.height;
+  if (buf.length < pixels * 4) return null;
+  return (entry.u32 = new Uint32Array(buf.buffer, buf.byteOffset, pixels));
+}
+
+function decodeBitmap(frame) {
+  const entry = getCachedEntry(frame);
+  if (!entry?.image || entry.image.isEmpty?.()) return null;
+  const bytes = getEntryBitmap(entry);
+  if (!bytes || !entry.size.width || !entry.size.height) return null;
+  return { width: entry.size.width, height: entry.size.height, bytes };
 }
 
 // Cache decoded NativeImages for real screen DataURLs so repeated pixel checks
@@ -253,29 +272,74 @@ function leftText(old, current, area, text) {
   const thin = !/[\p{L}\p{N}]/u.test(text);
   if (thin && !patchMatches(old, current, step, area)) return true;
   const pad = {};
-  const a = region(old, step, pad, area),
-    b = region(current, step, null, area);
-  const { width, height } = a.getSize(),
-    other = b.getSize();
-  if (width !== other.width || height !== other.height) return false;
-  const first = a.toBitmap(),
+  let first,
+    second,
+    width,
+    height,
+    u32A = null,
+    u32B = null,
+    stride,
+    ox = 0,
+    oy = 0;
+  if (isCacheableFrame(old) && isCacheableFrame(current)) {
+    const entryA = getCachedEntry(old);
+    const entryB = getCachedEntry(current);
+    const sizeA = entryA.size;
+    const sizeB = entryB.size;
+    if (sizeA.width !== sizeB.width || sizeA.height !== sizeB.height)
+      return false;
+    first = getEntryBitmap(entryA);
+    second = getEntryBitmap(entryB);
+    const place = first && second ? placeOf(sizeA, step, area, pad) : null;
+    if (
+      place &&
+      first.length === sizeA.width * sizeA.height * 4 &&
+      second.length === first.length
+    ) {
+      u32A = getEntryU32(entryA);
+      u32B = getEntryU32(entryB);
+      width = place.width;
+      height = place.height;
+      stride = sizeA.width;
+      ox = place.x;
+      oy = place.y;
+    }
+  }
+  if (!width || !height) {
+    const a = region(old, step, pad, area),
+      b = region(current, step, null, area);
+    const sizeA = a.getSize(),
+      other = b.getSize();
+    if (sizeA.width !== other.width || sizeA.height !== other.height)
+      return false;
+    width = sizeA.width;
+    height = sizeA.height;
+    stride = width;
+    first = a.toBitmap();
     second = b.toBitmap();
+    u32A = null;
+    u32B = null;
+    ox = 0;
+    oy = 0;
+  }
   const letters = [...text.replace(/\s/g, "")].length;
   const wide = Math.max(
     letters <= 2 ? 2 : 4,
     Math.min(40, letters * 1.5, width / 2),
   );
-  const minX = thin ? 0 : pad.left + 1,
-    maxX = thin ? width - 1 : width - pad.right - 2,
-    minY = thin ? 0 : pad.top + 1,
-    maxY = thin ? height - 1 : height - pad.bottom - 2;
+  const minX = thin ? 0 : (pad.left || 0) + 1,
+    maxX = thin ? width - 1 : width - (pad.right || 0) - 2,
+    minY = thin ? 0 : (pad.top || 0) + 1,
+    maxY = thin ? height - 1 : height - (pad.bottom || 0) - 2;
   if (minX > maxX || minY > maxY) return false;
   const firstRow = new Map();
   const columns = new Set();
   for (let y = minY; y <= maxY; y++) {
+    const rowPx = (oy + y) * stride;
     for (let x = minX; x <= maxX; x++) {
-      const i = (y * width + x) * 4;
-      if (!differs(first, second, i)) continue;
+      const px = rowPx + ox + x;
+      if (u32A && u32B && u32A[px] === u32B[px]) continue;
+      if (!differs(first, second, px * 4)) continue;
       if (columns.has(x)) continue;
       if (thin) {
         columns.add(x);
@@ -333,6 +397,8 @@ function patchMatches(old, current, step, options) {
         ? Math.min(320, Math.max(area ? 78 : 0, Math.ceil(pixels * 0.003)))
         : Math.ceil(pixels * 0.025);
       const channelThreshold = strict ? 84 : 100;
+      const u32A = getEntryU32(entryA);
+      const u32B = getEntryU32(entryB);
       const stride = size.width * 4;
       const startX = place.x;
       const endX = place.x + place.width;
@@ -343,8 +409,10 @@ function patchMatches(old, current, step, options) {
         maxX = -1,
         maxY = -1;
       for (let y = place.y; y < endY; y++) {
+        const rowPx = y * size.width;
         const row = y * stride;
         for (let x = startX; x < endX; x++) {
+          if (u32A && u32B && u32A[rowPx + x] === u32B[rowPx + x]) continue;
           const i = row + x * 4;
           if (
             Math.abs(first[i] - second[i]) +
@@ -677,6 +745,8 @@ function diffRect(old, current, step = { action: "wait" }, options) {
     width: size.width,
     height: size.height,
   };
+  const u32A = getEntryU32(entryA);
+  const u32B = getEntryU32(entryB);
   const threshold = 48;
   const stride = size.width * 4;
   let changedPixels = 0;
@@ -687,8 +757,10 @@ function diffRect(old, current, step = { action: "wait" }, options) {
   const endX = place.x + place.width;
   const endY = place.y + place.height;
   for (let y = place.y; y < endY; y++) {
+    const rowPx = y * size.width;
     const row = y * stride;
     for (let x = place.x; x < endX; x++) {
+      if (u32A && u32B && u32A[rowPx + x] === u32B[rowPx + x]) continue;
       const i = row + x * 4;
       if (
         Math.abs(first[i] - second[i]) +
@@ -720,6 +792,7 @@ function diffRect(old, current, step = { action: "wait" }, options) {
 module.exports = {
   approve,
   decodeImage,
+  decodeBitmap,
   cacheDecodedImage,
   clearFrameCache,
   patchMatches,

@@ -183,8 +183,43 @@ public sealed class ActiveWindow {
   readonly IntPtr handle;
   readonly int owner, self;
   readonly AutomationElement root;
-  readonly CacheRequest cache = new CacheRequest();
+  static readonly CacheRequest SharedCache = BuildCacheRequest();
+  readonly CacheRequest cache = SharedCache;
   readonly TreeWalker walker = TreeWalker.ControlViewWalker;
+  static SHA256 sharedSha;
+  static readonly char[] HexChars = "0123456789abcdef".ToCharArray();
+
+  static string ToHexLower(byte[] bytes) {
+    var chars = new char[bytes.Length * 2];
+    for (int i = 0; i < bytes.Length; i++) {
+      int b = bytes[i];
+      chars[i * 2] = HexChars[b >> 4];
+      chars[i * 2 + 1] = HexChars[b & 0x0f];
+    }
+    return new string(chars);
+  }
+
+  static CacheRequest BuildCacheRequest() {
+    var req = new CacheRequest();
+    req.Add(AutomationElement.RuntimeIdProperty);
+    req.Add(AutomationElement.ControlTypeProperty);
+    req.Add(AutomationElement.ClassNameProperty);
+    req.Add(AutomationElement.ProcessIdProperty);
+    req.Add(AutomationElement.IsPasswordProperty);
+    req.Add(AutomationElement.IsOffscreenProperty);
+    req.Add(AutomationElement.IsEnabledProperty);
+    req.Add(AutomationElement.BoundingRectangleProperty);
+    req.Add(AutomationElement.IsTogglePatternAvailableProperty);
+    req.Add(AutomationElement.IsSelectionItemPatternAvailableProperty);
+    req.Add(AutomationElement.IsInvokePatternAvailableProperty);
+    req.Add(AutomationElement.IsValuePatternAvailableProperty);
+    req.Add(AutomationElement.NativeWindowHandleProperty);
+    req.Add(TogglePattern.ToggleStateProperty);
+    req.Add(SelectionItemPattern.IsSelectedProperty);
+    req.Add(ExpandCollapsePattern.ExpandCollapseStateProperty);
+    req.Add(ValuePattern.IsReadOnlyProperty);
+    return req;
+  }
   readonly Stopwatch timer = Stopwatch.StartNew();
   int remaining = 320;
   AutomationElement target;
@@ -232,10 +267,9 @@ public sealed class ActiveWindow {
     } catch {}
     if (id == null || id.Length == 0) id = element.GetRuntimeId();
     if (id == null || id.Length == 0) throw new InvalidOperationException();
-    using (var sha = SHA256.Create()) {
-      var bytes = Encoding.UTF8.GetBytes(prefix + ":" + String.Join(".", id));
-      return BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();
-    }
+    var sha = sharedSha ?? (sharedSha = SHA256.Create());
+    var bytes = Encoding.UTF8.GetBytes(prefix + ":" + String.Join(".", id));
+    return ToHexLower(sha.ComputeHash(bytes));
   }
 
   public ActiveWindow(int self) : this(self, null) {}
@@ -290,23 +324,6 @@ public sealed class ActiveWindow {
         cachedRoot = root;
       }
     }
-    cache.Add(AutomationElement.RuntimeIdProperty);
-    cache.Add(AutomationElement.ControlTypeProperty);
-    cache.Add(AutomationElement.ClassNameProperty);
-    cache.Add(AutomationElement.ProcessIdProperty);
-    cache.Add(AutomationElement.IsPasswordProperty);
-    cache.Add(AutomationElement.IsOffscreenProperty);
-    cache.Add(AutomationElement.IsEnabledProperty);
-    cache.Add(AutomationElement.BoundingRectangleProperty);
-    cache.Add(AutomationElement.IsTogglePatternAvailableProperty);
-    cache.Add(AutomationElement.IsSelectionItemPatternAvailableProperty);
-    cache.Add(AutomationElement.IsInvokePatternAvailableProperty);
-    cache.Add(AutomationElement.IsValuePatternAvailableProperty);
-    cache.Add(AutomationElement.NativeWindowHandleProperty);
-    cache.Add(TogglePattern.ToggleStateProperty);
-    cache.Add(SelectionItemPattern.IsSelectedProperty);
-    cache.Add(ExpandCollapsePattern.ExpandCollapseStateProperty);
-    cache.Add(ValuePattern.IsReadOnlyProperty);
   }
 
   static bool MatchWindowToken(

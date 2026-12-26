@@ -81,15 +81,29 @@ function sanitizeNote(text) {
 
 function createAppNotes(userDataDir) {
   const file = path.join(userDataDir, "app-notes.json");
+  let cache = null;
 
   function load() {
-    if (!fs.existsSync(file)) return {};
+    let stat;
+    try {
+      stat = fs.statSync(file);
+    } catch {
+      cache = { mtimeMs: -1, size: -1, data: {} };
+      return {};
+    }
+    if (cache && cache.mtimeMs === stat.mtimeMs && cache.size === stat.size) {
+      return { ...cache.data };
+    }
     try {
       const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
-      return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-        ? parsed
-        : {};
+      const data =
+        parsed && typeof parsed === "object" && !Array.isArray(parsed)
+          ? parsed
+          : {};
+      cache = { mtimeMs: stat.mtimeMs, size: stat.size, data };
+      return { ...data };
     } catch {
+      cache = { mtimeMs: stat.mtimeMs, size: stat.size, data: {} };
       return {};
     }
   }
@@ -102,6 +116,12 @@ function createAppNotes(userDataDir) {
       mode: 0o600,
     });
     fs.renameSync(tmp, file);
+    try {
+      const stat = fs.statSync(file);
+      cache = { mtimeMs: stat.mtimeMs, size: stat.size, data: { ...data } };
+    } catch {
+      cache = null;
+    }
   }
 
   function list(app) {

@@ -619,7 +619,7 @@ test("Windows UIA script penetrates UWP CoreWindow hosts and skips stale nodes",
     path.join(__dirname, "../app/controls/windows-helper.cs"),
     "utf8",
   );
-  assert.match(csharp, /cache\.Add\(AutomationElement\.ClassNameProperty\)/);
+  assert.match(csharp, /req\.Add\(AutomationElement\.ClassNameProperty\)/);
   assert.match(csharp, /Windows\.UI\.Core\.CoreWindow/);
   assert.match(csharp, /bool CoreHost\(AutomationElement element\)/);
   assert.match(csharp, /!Allowed\(ancestor\) && !CoreHost\(ancestor\)/);
@@ -867,7 +867,7 @@ test("windows-helper.cs guards elevated PIDs, invalid rects, non-maximized DWM b
   );
   assert.match(csharp, /public static bool VisibleBounds\(/);
   assert.doesNotMatch(csharp, /IsZoomed\(/);
-  assert.match(csharp, /cache\.Add\(AutomationElement\.RuntimeIdProperty\)/);
+  assert.match(csharp, /req\.Add\(AutomationElement\.RuntimeIdProperty\)/);
   assert.match(
     csharp,
     /GetCachedPropertyValue\(AutomationElement\.RuntimeIdProperty, true\)/,
@@ -875,6 +875,12 @@ test("windows-helper.cs guards elevated PIDs, invalid rects, non-maximized DWM b
   assert.match(csharp, /LargeObjectHeapCompactionMode\.CompactOnce/);
   assert.match(csharp, /static byte\[\] CropBgra\(/);
   assert.match(csharp, /static void MergeTileWords\(/);
+  assert.match(csharp, /static SHA256 sharedSha;/);
+  assert.match(csharp, /static string ToHexLower\(/);
+  assert.match(
+    csharp,
+    /static readonly CacheRequest SharedCache = BuildCacheRequest\(\);/,
+  );
 });
 
 test("adapter.ocr validates WinRT OCR word boxes cleanly", async (t) => {

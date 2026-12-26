@@ -52,16 +52,18 @@ function windows() {
   const image = kernel.func(
     "int QueryFullProcessImageNameW(void *, uint32_t, void *, _Inout_ uint32_t *)",
   );
+  const exeBuf = Buffer.alloc(2048);
+  const pidArr = [0];
+  const sizeArr = [1024];
   const processExe = (pid) => {
     if (!pid) return "";
     const proc = open(0x1000, 0, pid);
     if (!proc) return "";
     try {
-      const buf = Buffer.alloc(2048);
-      const size = [1024];
-      if (!image(proc, 0, buf, size)) return "";
-      return buf
-        .toString("utf16le", 0, size[0] * 2)
+      sizeArr[0] = 1024;
+      if (!image(proc, 0, exeBuf, sizeArr)) return "";
+      return exeBuf
+        .toString("utf16le", 0, sizeArr[0] * 2)
         .split("\\")
         .at(-1);
     } finally {
@@ -69,9 +71,9 @@ function windows() {
     }
   };
   const resolvePid = (window) => {
-    const pid = [0];
-    if (!window || !owner(window, pid) || !pid[0]) return 0;
-    return pid[0];
+    pidArr[0] = 0;
+    if (!window || !owner(window, pidArr) || !pidArr[0]) return 0;
+    return pidArr[0];
   };
   const resolveAppInfo = (window) => {
     const pid = resolvePid(window);
@@ -127,91 +129,112 @@ function windowsList() {
   const image = kernel.func(
     "int QueryFullProcessImageNameW(void *, uint32_t, void *, _Inout_ uint32_t *)",
   );
-  const processExe = (pid) => {
+  const exeBuf = Buffer.alloc(2048);
+  const cloakedBuf = Buffer.alloc(4);
+  const rectBuf = Buffer.alloc(16);
+  const pidArr = [0];
+  const sizeArr = [1024];
+  const processExe = (pid, pidCache) => {
     if (!pid) return "";
+    if (pidCache && pidCache.has(pid)) return pidCache.get(pid);
     const proc = open(0x1000, 0, pid);
-    if (!proc) return "";
+    if (!proc) {
+      pidCache?.set(pid, "");
+      return "";
+    }
     try {
-      const buf = Buffer.alloc(2048);
-      const size = [1024];
-      if (!image(proc, 0, buf, size)) return "";
-      return buf
-        .toString("utf16le", 0, size[0] * 2)
+      sizeArr[0] = 1024;
+      if (!image(proc, 0, exeBuf, sizeArr)) {
+        pidCache?.set(pid, "");
+        return "";
+      }
+      const name = exeBuf
+        .toString("utf16le", 0, sizeArr[0] * 2)
         .split("\\")
         .at(-1);
+      pidCache?.set(pid, name);
+      return name;
     } finally {
       close(proc);
     }
   };
   const pidOf = (hwnd) => {
-    const pid = [0];
-    return hwnd && owner(hwnd, pid) && pid[0] ? pid[0] : 0;
+    pidArr[0] = 0;
+    return hwnd && owner(hwnd, pidArr) && pidArr[0] ? pidArr[0] : 0;
   };
   const isCloaked = (hwnd) => {
     if (!dwm) return false;
-    const buf = Buffer.alloc(4);
-    if (dwm(hwnd, 14 /* DWMWA_CLOAKED */, buf, 4) !== 0) return false;
-    return buf.readUInt32LE(0) !== 0;
+    cloakedBuf.fill(0);
+    if (dwm(hwnd, 14 /* DWMWA_CLOAKED */, cloakedBuf, 4) !== 0) return false;
+    return cloakedBuf.readUInt32LE(0) !== 0;
   };
   const rectOf = (hwnd) => {
-    const buf = Buffer.alloc(16);
+    rectBuf.fill(0);
     const ok =
-      (dwm && dwm(hwnd, 9 /* DWMWA_EXTENDED_FRAME_BOUNDS */, buf, 16) === 0) ||
-      Boolean(getRect(hwnd, buf));
+      (dwm &&
+        dwm(hwnd, 9 /* DWMWA_EXTENDED_FRAME_BOUNDS */, rectBuf, 16) === 0) ||
+      Boolean(getRect(hwnd, rectBuf));
     if (!ok) return null;
-    const left = buf.readInt32LE(0),
-      top = buf.readInt32LE(4),
-      right = buf.readInt32LE(8),
-      bottom = buf.readInt32LE(12);
+    const left = rectBuf.readInt32LE(0),
+      top = rectBuf.readInt32LE(4),
+      right = rectBuf.readInt32LE(8),
+      bottom = rectBuf.readInt32LE(12);
     const width = right - left,
       height = bottom - top;
     return width > 0 && height > 0 ? { x: left, y: top, width, height } : null;
   };
   const titleBuf = Buffer.alloc(512);
-  return ({ ownPid = process.pid, maxWindows = 24 } = {}) => {
-    const fg = active();
-    const fgAddr = fg ? String(ffi.address(fg)) : "";
-    const collected = [];
-    const cb = ffi.register((hwnd) => {
-      if (!hwnd || !isVisible(hwnd)) return 1;
-      if (isCloaked(hwnd)) return 1;
-      const pid = pidOf(hwnd);
-      if (!pid || pid === ownPid) return 1;
-      const bounds = rectOf(hwnd);
-      if (!bounds || bounds.width < 40 || bounds.height < 40) return 1;
-      let exe = processExe(pid);
-      if (!exe) return 1;
-      if (/^ApplicationFrameHost\.exe$/i.test(exe)) {
-        let child = null;
-        for (let i = 0; i < 8; i++) {
-          child = findChild(hwnd, child, "Windows.UI.Core.CoreWindow", null);
-          if (!child) break;
-          const childPid = pidOf(child);
-          if (childPid && childPid !== pid) {
-            const childExe = processExe(childPid);
-            if (childExe) {
-              exe = childExe;
-              break;
-            }
+  let activeCtx = null;
+  const cb = ffi.register((hwnd) => {
+    const ctx = activeCtx;
+    if (!ctx) return 0;
+    if (!hwnd || !isVisible(hwnd)) return 1;
+    if (isCloaked(hwnd)) return 1;
+    const pid = pidOf(hwnd);
+    if (!pid || pid === ctx.ownPid) return 1;
+    const bounds = rectOf(hwnd);
+    if (!bounds || bounds.width < 40 || bounds.height < 40) return 1;
+    let exe = processExe(pid, ctx.pidCache);
+    if (!exe) return 1;
+    if (/^ApplicationFrameHost\.exe$/i.test(exe)) {
+      let child = null;
+      for (let i = 0; i < 8; i++) {
+        child = findChild(hwnd, child, "Windows.UI.Core.CoreWindow", null);
+        if (!child) break;
+        const childPid = pidOf(child);
+        if (childPid && childPid !== pid) {
+          const childExe = processExe(childPid, ctx.pidCache);
+          if (childExe) {
+            exe = childExe;
+            break;
           }
         }
       }
-      const len = getText(hwnd, titleBuf, 256);
-      const rawTitle =
-        len > 0 ? titleBuf.toString("utf16le", 0, len * 2).trim() : "";
-      const appName = exe.replace(/\.exe$/i, "");
-      const title = PASSWORD_MANAGER_RE.test(appName)
-        ? ""
-        : cleanName(rawTitle);
-      const minimized = Boolean(isIconic(hwnd));
-      const foreground = fgAddr && String(ffi.address(hwnd)) === fgAddr;
-      collected.push({ app: appName, title, foreground, minimized, bounds });
-      return collected.length < maxWindows ? 1 : 0;
-    }, ffi.pointer(enumProc));
+    }
+    const len = getText(hwnd, titleBuf, 256);
+    const rawTitle =
+      len > 0 ? titleBuf.toString("utf16le", 0, len * 2).trim() : "";
+    const appName = exe.replace(/\.exe$/i, "");
+    const title = PASSWORD_MANAGER_RE.test(appName) ? "" : cleanName(rawTitle);
+    const minimized = Boolean(isIconic(hwnd));
+    const foreground = ctx.fgAddr && String(ffi.address(hwnd)) === ctx.fgAddr;
+    ctx.collected.push({ app: appName, title, foreground, minimized, bounds });
+    return ctx.collected.length < ctx.maxWindows ? 1 : 0;
+  }, ffi.pointer(enumProc));
+  return ({ ownPid = process.pid, maxWindows = 24 } = {}) => {
+    const fg = active();
+    const collected = [];
+    activeCtx = {
+      ownPid,
+      maxWindows,
+      fgAddr: fg ? String(ffi.address(fg)) : "",
+      collected,
+      pidCache: new Map(),
+    };
     try {
       enumWindows(cb, 0);
     } finally {
-      ffi.unregister(cb);
+      activeCtx = null;
     }
     const n = collected.length;
     return collected.map((entry, idx) => ({ ...entry, zIndex: n - idx }));

@@ -48,15 +48,42 @@ function onTop(win, platform = process.platform) {
 }
 
 function watchActiveWindow(win, onActive, intervalMs = 200) {
-  const timer = setInterval(() => {
-    if (win.isDestroyed()) {
-      clearInterval(timer);
-      return;
+  const canWatchVisibility =
+    typeof win.isVisible === "function" && typeof win.on === "function";
+  let timer = null;
+  let stopped = false;
+  const pause = () => {
+    clearInterval(timer);
+    timer = null;
+  };
+  const cleanup = () => {
+    if (stopped) return;
+    stopped = true;
+    pause();
+    if (canWatchVisibility) {
+      win.off?.("show", start);
+      win.off?.("hide", pause);
+      win.removeListener?.("show", start);
+      win.removeListener?.("hide", pause);
     }
-    if (!win.isFocused()) onActive();
-  }, intervalMs);
-  timer.unref?.();
-  return () => clearInterval(timer);
+  };
+  const start = () => {
+    if (stopped || timer) return;
+    if (win.isDestroyed()) return cleanup();
+    if (canWatchVisibility && !win.isVisible()) return;
+    timer = setInterval(() => {
+      if (win.isDestroyed()) return cleanup();
+      if (canWatchVisibility && !win.isVisible()) return pause();
+      if (!win.isFocused()) onActive();
+    }, intervalMs);
+    timer.unref?.();
+  };
+  if (canWatchVisibility) {
+    win.on("show", start);
+    win.on("hide", pause);
+  }
+  start();
+  return cleanup;
 }
 
 // Give the keyboard back to the window people came from. Windows can leave the

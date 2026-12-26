@@ -242,6 +242,15 @@ function windows() {
       "int GetTokenInformation(void *, int, void *, uint32_t, void *)",
     );
   } catch {}
+  const tokenLabelBuf = Buffer.alloc(96);
+  const tokenSizeBuf = Buffer.alloc(4);
+  const elevBuf = Buffer.alloc(4);
+  const elevLenBuf = Buffer.alloc(4);
+  const monitorRectBuf = Buffer.alloc(16);
+  const monitorInfoBuf = Buffer.alloc(40);
+  const monitorExtBuf = Buffer.alloc(104);
+  const displayDevBuf = Buffer.alloc(840);
+  const popupTitleBuf = Buffer.alloc(256);
   const rights = (pid) => {
     if (!openProcess || !openProcessToken || !getTokenInfo || !closeHandle)
       return null;
@@ -252,12 +261,22 @@ function windows() {
     try {
       if (!openProcessToken(program, 8 /* QUERY */, token) || !token[0])
         return null;
-      const label = Buffer.alloc(96);
-      const size = Buffer.alloc(4);
-      if (!getTokenInfo(token[0], 25 /* IntegrityLevel */, label, 96, size))
+      tokenLabelBuf.fill(0);
+      tokenSizeBuf.fill(0);
+      if (
+        !getTokenInfo(
+          token[0],
+          25 /* IntegrityLevel */,
+          tokenLabelBuf,
+          96,
+          tokenSizeBuf,
+        )
+      )
         return null;
-      const end = size.readUInt32LE();
-      return end >= 12 && end <= 96 ? label.readUInt32LE(end - 4) : null;
+      const end = tokenSizeBuf.readUInt32LE();
+      return end >= 12 && end <= 96
+        ? tokenLabelBuf.readUInt32LE(end - 4)
+        : null;
     } catch {
       return null;
     } finally {
@@ -312,12 +331,12 @@ function windows() {
     return { x: left, y: top, width: right - left, height: bottom - top };
   };
   function readMonitorInfo({ x, y, width, height }, extended = false) {
-    const rect = Buffer.alloc(16);
     [x, y, x + width, y + height].forEach((n, i) =>
-      rect.writeInt32LE(n, 4 * i),
+      monitorRectBuf.writeInt32LE(n, 4 * i),
     );
-    const handle = monitorFrom(rect, 0);
-    const data = Buffer.alloc(extended ? 104 : 40);
+    const handle = monitorFrom(monitorRectBuf, 0);
+    const data = extended ? monitorExtBuf : monitorInfoBuf;
+    data.fill(0);
     data.writeUInt32LE(data.length);
     if (handle && monitorInfo(handle, data)) return data;
   }
@@ -337,12 +356,12 @@ function windows() {
         return (cachedElevated = null);
       }
       token = outToken[0];
-      const elevation = Buffer.alloc(4);
-      const retLen = Buffer.alloc(4);
-      if (!getTokenInfo(token, 20, elevation, 4, retLen)) {
+      elevBuf.fill(0);
+      elevLenBuf.fill(0);
+      if (!getTokenInfo(token, 20, elevBuf, 4, elevLenBuf)) {
         return (cachedElevated = null);
       }
-      return (cachedElevated = elevation.readUInt32LE(0) !== 0);
+      return (cachedElevated = elevBuf.readUInt32LE(0) !== 0);
     } catch {
       return (cachedElevated = null);
     } finally {
@@ -421,21 +440,20 @@ function windows() {
     enterHeld: () => held(13) < 0,
     heldKeys: () => [...windowsKeys(held)],
     monitorPixels({ x, y, width, height }) {
-      const box = Buffer.alloc(16);
       [x, y, x + width, y + height].forEach((v, i) =>
-        box.writeInt32LE(v, i * 4),
+        monitorRectBuf.writeInt32LE(v, i * 4),
       );
-      const handle = monitorFrom(box, 0);
-      const info = Buffer.alloc(40);
-      info.writeUInt32LE(info.length);
-      if (!handle || !monitorInfo(handle, info)) return null;
-      const left = info.readInt32LE(4),
-        top = info.readInt32LE(8);
+      const handle = monitorFrom(monitorRectBuf, 0);
+      monitorInfoBuf.fill(0);
+      monitorInfoBuf.writeUInt32LE(monitorInfoBuf.length);
+      if (!handle || !monitorInfo(handle, monitorInfoBuf)) return null;
+      const left = monitorInfoBuf.readInt32LE(4),
+        top = monitorInfoBuf.readInt32LE(8);
       return {
         x: left,
         y: top,
-        width: info.readInt32LE(12) - left,
-        height: info.readInt32LE(16) - top,
+        width: monitorInfoBuf.readInt32LE(12) - left,
+        height: monitorInfoBuf.readInt32LE(16) - top,
       };
     },
     cursorPixels() {
@@ -461,9 +479,9 @@ function windows() {
         if (winEnabled(root)) return null;
         const popup = getWindow(root, 6);
         if (!popup || popup === root) return null;
-        const buf = Buffer.alloc(256);
-        const len = getWindowText(popup, buf, 128);
-        const title = len > 0 ? buf.toString("utf16le", 0, len * 2).trim() : "";
+        const len = getWindowText(popup, popupTitleBuf, 128);
+        const title =
+          len > 0 ? popupTitleBuf.toString("utf16le", 0, len * 2).trim() : "";
         return { blocked: true, title: title || "Modal dialog" };
       } catch {
         return null;
@@ -474,11 +492,11 @@ function windows() {
     primaryScreen() {
       const main = [];
       for (let i = 0; i < 64; i++) {
-        const info = Buffer.alloc(840); // DISPLAY_DEVICEW
-        info.writeUInt32LE(info.length);
-        if (!device(null, i, info, 0)) break;
+        displayDevBuf.fill(0); // DISPLAY_DEVICEW
+        displayDevBuf.writeUInt32LE(displayDevBuf.length);
+        if (!device(null, i, displayDevBuf, 0)) break;
         // Switched on (1) and main (4).
-        if ((info.readUInt32LE(324) & 5) === 5) main.push(i);
+        if ((displayDevBuf.readUInt32LE(324) & 5) === 5) main.push(i);
       }
       return main.length === 1 ? main[0] : null;
     },
@@ -501,10 +519,13 @@ function windows() {
       if (!name) return null;
       let found = null;
       for (let i = 0; i < 64; i++) {
-        const output = Buffer.alloc(840);
-        output.writeUInt32LE(output.length);
-        if (!device(null, i, output, 0)) return found;
-        if (!(output.readUInt32LE(324) & 1) || nameAt(output, 4) !== name)
+        displayDevBuf.fill(0);
+        displayDevBuf.writeUInt32LE(displayDevBuf.length);
+        if (!device(null, i, displayDevBuf, 0)) return found;
+        if (
+          !(displayDevBuf.readUInt32LE(324) & 1) ||
+          nameAt(displayDevBuf, 4) !== name
+        )
           continue;
         if (found !== null) return null;
         found = i;

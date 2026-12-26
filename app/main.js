@@ -144,6 +144,7 @@ const {
   approve,
   cacheDecodedImage,
   clearFrameCache,
+  decodeBitmap,
   patchMatches,
   diffRect,
   leftText,
@@ -406,7 +407,7 @@ const apiKey = () => readKey(provider(), config, safeStorage, providerEnv);
 const guard = new Guard({
   access: platformAccess(),
   scrollChanged: nativeImage?.createFromDataURL
-    ? scrollCheck(nativeImage)
+    ? scrollCheck(nativeImage, decodeBitmap)
     : null,
   bounds: () => {
     if (
@@ -3328,9 +3329,13 @@ else
     if (process.platform === "win32") bar.on("moved", trimBar);
     trimBar();
     if (process.platform === "win32")
-      stopActiveWatch = watchActiveWindow(bar, () => {
-        previous = driver.active();
-      });
+      stopActiveWatch = watchActiveWindow(
+        bar,
+        () => {
+          previous = driver.active();
+        },
+        350,
+      );
     if (!waylandOnly) {
       // Before the first connection, while the windows load.
       trustSystem();

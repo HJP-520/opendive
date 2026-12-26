@@ -106,3 +106,18 @@ test("appNotes.get resolves process aliases and UWP App suffix while list stays 
   assert.deepEqual(store.list("CalculatorApp"), []);
   assert.deepEqual(store.list("calculator"), ["Use scientific mode"]);
 });
+
+test("appNotes stat-cache reflects updates and external on-disk edits", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "opensky-notes-cache-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const store = createAppNotes(dir);
+  assert.deepEqual(store.get("notepad"), []);
+  store.add("notepad", "First note");
+  assert.deepEqual(store.get("notepad"), ["First note"]);
+  // Simulate an external edit with a different size and mtime.
+  const next = JSON.stringify({ notepad: ["External edit note"] }, null, 2);
+  fs.writeFileSync(store.file, next, "utf8");
+  const bumped = new Date(Date.now() + 2000);
+  fs.utimesSync(store.file, bumped, bumped);
+  assert.deepEqual(store.get("notepad"), ["External edit note"]);
+});
