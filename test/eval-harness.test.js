@@ -11,6 +11,12 @@ const { createLoopDetector } = require("../app/runtime/loop-detector");
 const { createSessionMemory } = require("../app/runtime/session-memory");
 const { resolveAppShortcut } = require("../app/runtime/app-shortcuts");
 const { createPlaybookLibrary } = require("../app/runtime/playbook-library");
+const {
+  median,
+  summarizeNativeRuns,
+  runOfflineMetrics,
+  formatMarkdownReport,
+} = require("../scripts/bench-c2");
 
 function resolveNativeExe() {
   const candidates = [
@@ -388,6 +394,32 @@ test(
       "approval_required",
     );
 
+    const costDry = await sendRpc(26, "tools/call", {
+      name: "opensky_act",
+      arguments: {
+        dryRun: true,
+        steps: [{ action: "press", text: "ctrl+enter", effect: "none" }],
+        sessionId: "stdio-e2e",
+      },
+    });
+    assert.equal(costDry.result.isError, false);
+    const costDryData = JSON.parse(costDry.result.content[0].text);
+    assert.equal(costDryData.steps[0].needsApproval, true);
+    assert.equal(costDryData.steps[0].approvalKind, "send");
+
+    const costLive = await sendRpc(27, "tools/call", {
+      name: "opensky_act",
+      arguments: {
+        dryRun: false,
+        steps: [{ action: "press", text: "ctrl+enter", effect: "none" }],
+        sessionId: "stdio-e2e",
+      },
+    });
+    assert.equal(costLive.result.isError, true);
+    const costLiveData = JSON.parse(costLive.result.content[0].text);
+    assert.equal(costLiveData.kind, "approval_required");
+    assert.equal(costLiveData.approvalKind, "send");
+
     const noteAdd = await sendRpc(6, "tools/call", {
       name: "opensky_app_notes",
       arguments: {
@@ -602,3 +634,107 @@ test(
     assert.equal(reloaded.confidence, rustConf);
   },
 );
+
+test("eval: bench-c2 helpers compute exact medians, offline savings, and markdown report", () => {
+  assert.equal(median([10.4, 2.8, 3.0]), 3);
+  assert.equal(median([2.0, 4.0]), 3);
+  assert.equal(median([]), null);
+
+  const summary = summarizeNativeRuns(
+    [
+      {
+        workingSetMb: 21.0,
+        captureBackend: "dxgi",
+        dxgiFallbackReason: null,
+        captureWidth: 1440,
+        captureHeight: 960,
+        roiWidth: 540,
+        roiHeight: 288,
+        windowsCount: 12,
+        windowsMs: 1.2,
+        controlsCount: 40,
+        controlsMs: 35.0,
+        captureMs: 130.0,
+        captureWarmMs: 4.0,
+        roiMs: 6.0,
+        somAnnotateMs: 1.4,
+        jpegEncodeMs: 9.0,
+        diffSameMs: 3.1,
+        ocrStatus: "ok",
+        ocrMs: 95.0,
+        ocrLinesCount: 8,
+      },
+      {
+        workingSetMb: 20.6,
+        captureBackend: "dxgi",
+        dxgiFallbackReason: null,
+        captureWidth: 1440,
+        captureHeight: 960,
+        roiWidth: 540,
+        roiHeight: 288,
+        windowsCount: 12,
+        windowsMs: 0.9,
+        controlsCount: 40,
+        controlsMs: 31.0,
+        captureMs: 120.0,
+        captureWarmMs: 2.8,
+        roiMs: 4.2,
+        somAnnotateMs: 1.1,
+        jpegEncodeMs: 8.2,
+        diffSameMs: 2.7,
+        ocrStatus: "ok",
+        ocrMs: 84.0,
+        ocrLinesCount: 8,
+      },
+      {
+        workingSetMb: 20.4,
+        captureBackend: "dxgi",
+        dxgiFallbackReason: null,
+        captureWidth: 1440,
+        captureHeight: 960,
+        roiWidth: 540,
+        roiHeight: 288,
+        windowsCount: 12,
+        windowsMs: 0.8,
+        controlsCount: 40,
+        controlsMs: 32.0,
+        captureMs: 124.0,
+        captureWarmMs: 3.0,
+        roiMs: 5.0,
+        somAnnotateMs: 1.2,
+        jpegEncodeMs: 8.5,
+        diffSameMs: 2.8,
+        ocrStatus: "ok",
+        ocrMs: 88.0,
+        ocrLinesCount: 8,
+      },
+    ],
+    3 * 1024 * 1024 + 512 * 1024,
+  );
+  assert.equal(summary.binaryMb, 3.5);
+  assert.equal(summary.workingSetMb, 20.6);
+  assert.equal(summary.captureWarmMs, 3);
+  assert.equal(summary.controlsMs, 32);
+  assert.equal(summary.ocrMs, 88);
+  assert.equal(summary.captureBackend, "dxgi");
+
+  const offline = runOfflineMetrics();
+  assert.ok(offline.compactUia.savingsPct >= 60);
+  assert.ok(offline.trajectory.savingsPct >= 70);
+  assert.equal(offline.trajectory.secretLeaked, false);
+  assert.equal(
+    offline.shortcuts.positivePassed,
+    offline.shortcuts.positiveTotal,
+  );
+  assert.equal(offline.shortcuts.falsePositives, 0);
+
+  const md = formatMarkdownReport({
+    generatedAt: "2026-12-27T12:00:00.000Z",
+    platform: "win32",
+    native: summary,
+    offline,
+  });
+  assert.ok(md.includes("Working Set"));
+  assert.ok(md.includes("Compact UIA"));
+  assert.ok(md.includes("DXGI"));
+});

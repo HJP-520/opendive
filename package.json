@@ -22,6 +22,7 @@
     "dist": "npm run servers && electron-builder",
     "servers": "node scripts/whisper.js && node scripts/llama.js && node scripts/build-win-helper.js",
     "build:helper": "node scripts/build-win-helper.js",
+    "bench:c2": "node scripts/bench-c2.js",
     "whisper": "node scripts/whisper.js",
     "test:whisper": "node scripts/check-whisper.js",
     "test:llama": "node scripts/check-llama.js",
