@@ -592,6 +592,11 @@ const TOOLS = [
           description:
             "Optional container/control handle (e.g. 'c2') from a previous skeleton/interactive observe to drill into its subtree. Requires includeControls=true.",
         },
+        controlQuery: {
+          type: "string",
+          description:
+            "Optional semantic filter (AND tokens, e.g. 'role:btn save' or 'role:chk state:checked') applied to returned controls without invalidating their leased controlId handles.",
+        },
         region: {
           type: "object",
           description:
@@ -1055,6 +1060,7 @@ function createHandlers({
       includeWindows = false,
       controlsMode = "interactive",
       controlRootId = null,
+      controlQuery = null,
       controlsLeaseId = null,
       compactControls = false,
       diffControls = false,
@@ -1169,6 +1175,9 @@ function createHandlers({
             includeWindows: Boolean(includeWindows),
             controlsMode,
             ...(controlRootId != null ? { controlRootId } : {}),
+            ...(typeof controlQuery === "string" && controlQuery.trim()
+              ? { controlQuery: controlQuery.trim() }
+              : {}),
             ...(controlsLeaseId != null ? { controlsLeaseId } : {}),
             compactControls: Boolean(compactControls),
             diffControls: Boolean(diffControls),
@@ -1195,6 +1204,8 @@ function createHandlers({
       if (controlsMode !== "interactive")
         query.set("controlsMode", controlsMode);
       if (controlRootId != null) query.set("controlRootId", controlRootId);
+      if (typeof controlQuery === "string" && controlQuery.trim())
+        query.set("controlQuery", controlQuery.trim());
       if (controlsLeaseId != null)
         query.set("controlsLeaseId", String(controlsLeaseId));
       if (compactControls) query.set("compactControls", "true");

@@ -16,6 +16,7 @@ use crate::capture_native::{
     compute_tile_dhashes, encode_jpeg_data_url, encode_png_data_url, hamming_distance,
     release_capture_surface, NormRegion, SomBox, TILE_COUNT,
 };
+use crate::cost_native;
 use crate::notes_native;
 use crate::ocr_native;
 use crate::playbooks_native;
@@ -1530,16 +1531,35 @@ pub(crate) fn exec_act(state: &DaemonState, raw_sid: &str, req: &ActRequest) -> 
         }
     };
 
+    let active_app_now = front_app();
+    let cost_hits: Vec<Option<cost_native::CostHit>> = validated
+        .iter()
+        .map(|v| {
+            cost_native::classify_step(
+                v.raw.action.as_str(),
+                v.raw.effect.as_str(),
+                v.raw.text.as_deref(),
+                &v.keys,
+                v.leased.as_ref().map(|c| c.role.as_str()),
+                v.leased.as_ref().map(|c| c.name.as_str()),
+                &active_app_now,
+            )
+        })
+        .collect();
+
     if req.dry_run {
         let analyzed: Vec<Value> = validated
             .iter()
+            .zip(cost_hits.iter())
             .enumerate()
-            .map(|(i, v)| {
+            .map(|(i, (v, hit))| {
                 json!({
                     "index": i,
                     "action": v.raw.action,
                     "effect": v.raw.effect,
-                    "needsApproval": v.raw.effect != "none",
+                    "needsApproval": hit.is_some(),
+                    "approvalKind": hit.as_ref().map(|h| h.kind),
+                    "approvalReason": hit.as_ref().map(|h| h.reason.as_str()),
                     "x": v.target_xy.map(|p| p.0),
                     "y": v.target_xy.map(|p| p.1),
                     "controlFound": v.leased.is_some(),
@@ -1562,13 +1582,19 @@ pub(crate) fn exec_act(state: &DaemonState, raw_sid: &str, req: &ActRequest) -> 
         );
     }
 
-    if let Some(risky) = validated.iter().find(|v| v.raw.effect != "none") {
+    if let Some((risky, hit)) = validated
+        .iter()
+        .zip(cost_hits.iter())
+        .find_map(|(v, h)| h.as_ref().map(|hit| (v, hit)))
+    {
         return (
             403,
             json!({
                 "ok": false,
                 "kind": "approval_required",
-                "error": format!("Step '{}' with effect '{}' requires interactive approval in the GUI.", risky.raw.action, risky.raw.effect),
+                "approvalKind": hit.kind,
+                "approvalReason": hit.reason,
+                "error": format!("Step '{}' requires interactive approval in the GUI ({}).", risky.raw.action, hit.reason),
             }),
         );
     }
@@ -2888,6 +2914,29 @@ mod tests {
         );
         assert_eq!(sp, 200);
         assert_eq!(bp["steps"][0]["paste"], true);
+
+        // Local cost classifier blocks dangerous chords even when effect="none"
+        let (sc_dry, bc_dry) = send_http(
+            port,
+            "POST",
+            "/act",
+            &[("Authorization", &auth)],
+            r#"{"dryRun":true,"steps":[{"action":"press","text":"ctrl+enter","effect":"none"}]}"#,
+        );
+        assert_eq!(sc_dry, 200);
+        assert_eq!(bc_dry["steps"][0]["needsApproval"], true);
+        assert_eq!(bc_dry["steps"][0]["approvalKind"], "send");
+
+        let (sc_live, bc_live) = send_http(
+            port,
+            "POST",
+            "/act",
+            &[("Authorization", &auth)],
+            r#"{"dryRun":false,"steps":[{"action":"press","text":"ctrl+enter","effect":"none"}]}"#,
+        );
+        assert_eq!(sc_live, 403);
+        assert_eq!(bc_live["kind"], "approval_required");
+        assert_eq!(bc_live["approvalKind"], "send");
 
         // Recovery hint unit matrix
         assert!(build_recovery_hint("confirmed", "done", false, None, false).is_none());

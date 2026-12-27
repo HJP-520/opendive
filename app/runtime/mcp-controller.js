@@ -5,7 +5,11 @@ const { machineDiagnostics } = require("../diagnostics");
 const { displayPixels, normalizedToPoint } = require("../coordinates");
 const { controlMap } = require("../controls/map");
 const { listWorkflows } = require("../workflows");
-const { formatCompactControls, diffControlLists } = require("../frame-ring");
+const {
+  formatCompactControls,
+  diffControlLists,
+  filterControls,
+} = require("../frame-ring");
 const {
   annotateSomBgra,
   parseControlIndex,
@@ -598,6 +602,7 @@ function createMcpController(deps) {
     includeWindows = false,
     controlsMode = "interactive",
     controlRootId = null,
+    controlQuery = null,
     controlsLeaseId = null,
     compactControls = false,
     diffControls = false,
@@ -784,25 +789,33 @@ function createMcpController(deps) {
         captureMs = performance.now() - t0;
       }
     };
-    const formatLease = (lease) =>
-      lease
-        ? {
-            controls: lease.list,
-            ...(compactControls
-              ? { controlsCompact: formatCompactControls(lease.list) }
-              : {}),
-            ...(diffControls && prevControlsList
-              ? {
-                  controlsDiff: diffControlLists(prevControlsList, lease.list),
-                }
-              : {}),
-            controlsReturned: lease.returnedCount ?? lease.list.length,
-            controlsTruncated: lease.truncated,
-            controlsLeaseId: lease.leaseId,
-            controlsMode,
-            ...(controlRootId ? { controlRootId } : {}),
-          }
-        : {};
+    const cleanQuery =
+      typeof controlQuery === "string" && controlQuery.trim()
+        ? controlQuery.trim()
+        : null;
+    const formatLease = (lease) => {
+      if (!lease) return {};
+      const visibleList = cleanQuery
+        ? filterControls(lease.list, cleanQuery)
+        : lease.list;
+      return {
+        controls: visibleList,
+        ...(cleanQuery ? { controlQuery: cleanQuery } : {}),
+        ...(compactControls
+          ? { controlsCompact: formatCompactControls(visibleList) }
+          : {}),
+        ...(diffControls && prevControlsList
+          ? {
+              controlsDiff: diffControlLists(prevControlsList, visibleList),
+            }
+          : {}),
+        controlsReturned: visibleList.length,
+        controlsTruncated: lease.truncated,
+        controlsLeaseId: lease.leaseId,
+        controlsMode,
+        ...(controlRootId ? { controlRootId } : {}),
+      };
+    };
     const formatOcr = (ocr) =>
       ocr
         ? {
@@ -935,16 +948,22 @@ function createMcpController(deps) {
           : null;
       let outputImageDataUrl = imageDataUrl;
       let annotated = false;
+      const somList =
+        annotate && includeControls && lease
+          ? cleanQuery
+            ? filterControls(lease.list, cleanQuery)
+            : lease.list
+          : [];
       if (
         annotate &&
         includeControls &&
         lease &&
-        lease.list.length > 0 &&
+        somList.length > 0 &&
         shot?.bitmap &&
         shot.width > 0 &&
         shot.height > 0
       ) {
-        const boxes = lease.list.slice(0, 64).map((c, i) => ({
+        const boxes = somList.slice(0, 64).map((c, i) => ({
           labelNum: parseControlIndex(c.controlId, i + 1),
           left: c.left,
           top: c.top,
@@ -1007,6 +1026,7 @@ function createMcpController(deps) {
     includeWindows = false,
     controlsMode = "interactive",
     controlRootId = null,
+    controlQuery = null,
     controlsLeaseId = null,
     compactControls = false,
     diffControls = false,
@@ -1091,6 +1111,7 @@ function createMcpController(deps) {
       includeWindows,
       controlsMode,
       controlRootId,
+      controlQuery,
       controlsLeaseId,
       compactControls,
       diffControls,

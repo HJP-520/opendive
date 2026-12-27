@@ -2,6 +2,7 @@
 
 mod bridge_client;
 mod capture_native;
+mod cost_native;
 mod daemon;
 mod dxgi_capture;
 mod input_native;

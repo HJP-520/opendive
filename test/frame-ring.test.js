@@ -298,3 +298,40 @@ test("diffControlLists reports added, removed, state-flipped, moved, and unchang
   assert.equal(diff.removed[0].name, "Gone");
   assert.equal(diff.changed.length, 2);
 });
+
+test("filterControls supports role aliases, state filters, AND keywords, and keeps controlId", () => {
+  const { filterControls } = require("../app/frame-ring");
+  const list = [
+    {
+      controlId: "c1",
+      role: "checkbox",
+      name: "Auto Save",
+      state: true,
+      x: 10,
+      y: 10,
+    },
+    {
+      controlId: "c2",
+      role: "checkbox",
+      name: "Word Wrap",
+      state: false,
+      x: 10,
+      y: 40,
+    },
+    {
+      controlId: "c3",
+      role: "button",
+      name: "保存工程 Save Project",
+      x: 80,
+      y: 20,
+    },
+  ];
+  assert.equal(filterControls(list, "").length, 3);
+  const chk = filterControls(list, "role:chk state:checked save");
+  assert.equal(chk.length, 1);
+  assert.equal(chk[0].controlId, "c1");
+  const btn = filterControls(list, "role:btn 保存工程");
+  assert.equal(btn.length, 1);
+  assert.equal(btn[0].controlId, "c3");
+  assert.equal(filterControls(list, "role:btn checked").length, 0);
+});

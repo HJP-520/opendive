@@ -1170,6 +1170,22 @@ test("MCP v0.9.9+ extensions: diagnostics, skeleton/subtree observe, headless ac
     controlRootId: "c1",
   });
 
+  const filtered = await server.handleMessage({
+    jsonrpc: "2.0",
+    id: 21,
+    method: "tools/call",
+    params: {
+      name: "opensky_observe",
+      arguments: {
+        includeImage: false,
+        includeControls: true,
+        controlQuery: "role:btn save",
+      },
+    },
+  });
+  assert.equal(filtered.result.isError, false);
+  assert.equal(observeCalls[1].controlQuery, "role:btn save");
+
   const actRes = await server.handleMessage({
     jsonrpc: "2.0",
     id: 3,

@@ -417,6 +417,17 @@ function createMcpBridge({
           });
         }
       }
+      const rawControlQuery = url.searchParams.get("controlQuery");
+      const controlQuery =
+        rawControlQuery == null || rawControlQuery.trim() === ""
+          ? null
+          : rawControlQuery.trim();
+      if (controlQuery !== null && controlQuery.length > 160) {
+        return sendJson(res, 400, {
+          ok: false,
+          error: "controlQuery must be at most 160 characters.",
+        });
+      }
       let region = null;
       try {
         region = parseObserveRegion(url.searchParams);
@@ -466,6 +477,7 @@ function createMcpBridge({
           ...(includeWindows ? { includeWindows: true } : {}),
           ...(controlsMode !== "interactive" ? { controlsMode } : {}),
           ...(controlRootId !== null ? { controlRootId } : {}),
+          ...(controlQuery !== null ? { controlQuery } : {}),
           ...(controlsLeaseId !== null ? { controlsLeaseId } : {}),
           ...(compactControls ? { compactControls: true } : {}),
           ...(diffControls ? { diffControls: true } : {}),
@@ -543,6 +555,19 @@ function createMcpBridge({
           error: "Invalid controlsLeaseId.",
         });
       }
+      let controlQuery = null;
+      if (body.controlQuery != null && body.controlQuery !== "") {
+        if (
+          typeof body.controlQuery !== "string" ||
+          body.controlQuery.trim().length > 160
+        ) {
+          return sendJson(res, 400, {
+            ok: false,
+            error: "Invalid controlQuery.",
+          });
+        }
+        controlQuery = body.controlQuery.trim() || null;
+      }
       let region = null;
       if (body.region != null) {
         if (
@@ -588,6 +613,7 @@ function createMcpBridge({
           ...(includeWindows ? { includeWindows: true } : {}),
           ...(controlsMode !== "interactive" ? { controlsMode } : {}),
           ...(controlRootId !== null ? { controlRootId } : {}),
+          ...(controlQuery !== null ? { controlQuery } : {}),
           ...(controlsLeaseId !== null ? { controlsLeaseId } : {}),
           ...(compactControls ? { compactControls: true } : {}),
           ...(diffControls ? { diffControls: true } : {}),

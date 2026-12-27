@@ -390,6 +390,47 @@ function diffControlLists(prevList, nextList) {
   return { added, removed, changed, unchangedCount };
 }
 
+const COMPACT_ROLE_ALIASES = {
+  btn: "button",
+  chk: "checkbox",
+  input: "field",
+  menu: "menuitem",
+  combo: "combobox",
+  item: "listitem",
+};
+
+function controlStateLabel(c) {
+  if (typeof c?.state === "boolean") return c.state ? "checked" : "unchecked";
+  if (typeof c?.state === "string" && c.state.trim())
+    return c.state.trim().toLowerCase();
+  return "";
+}
+
+function filterControls(list, query) {
+  if (!Array.isArray(list)) return [];
+  const raw = typeof query === "string" ? query.trim() : "";
+  if (!raw) return list.slice();
+  const tokens = raw.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!tokens.length) return list.slice();
+  return list.filter((c) => {
+    if (!c || typeof c !== "object") return false;
+    const roleL = String(c.role || "").toLowerCase();
+    const nameL = String(c.name || "").toLowerCase();
+    const stateL = controlStateLabel(c);
+    return tokens.every((tok) => {
+      if (tok.startsWith("role:")) {
+        const wanted = tok.slice(5);
+        const mapped = COMPACT_ROLE_ALIASES[wanted] || wanted;
+        return roleL === mapped || roleL.startsWith(mapped);
+      }
+      if (tok.startsWith("state:")) {
+        return stateL === tok.slice(6);
+      }
+      return nameL.includes(tok) || roleL.includes(tok) || stateL.includes(tok);
+    });
+  });
+}
+
 module.exports = {
   createFrameRing,
   createControlLeaseStore,
@@ -397,4 +438,5 @@ module.exports = {
   mergeAdjacentWordControls,
   formatCompactControls,
   diffControlLists,
+  filterControls,
 };
