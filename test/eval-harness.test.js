@@ -273,7 +273,61 @@ test(
     );
 
     const list = await sendRpc(2, "tools/list");
-    assert.equal(list.result.tools.length, 7);
+    assert.equal(list.result.tools.length, 9);
+
+    const sc = await sendRpc(20, "tools/call", {
+      name: "opensky_shortcuts",
+      arguments: { app: "vscode", query: "命令面板" },
+    });
+    assert.equal(sc.result.isError, false);
+    assert.equal(
+      JSON.parse(sc.result.content[0].text).matched.text,
+      "primary+shift+p",
+    );
+
+    const pbSave = await sendRpc(21, "tools/call", {
+      name: "opensky_playbooks",
+      arguments: {
+        action: "save",
+        app: "vscode",
+        title: "Stdio quick open",
+        steps: [
+          { action: "press", text: "primary+p", effect: "none" },
+          { action: "type", text: "{{file}}", effect: "none" },
+        ],
+      },
+    });
+    assert.equal(pbSave.result.isError, false);
+    const pbId = JSON.parse(pbSave.result.content[0].text).playbook.id;
+    const pbBind = await sendRpc(22, "tools/call", {
+      name: "opensky_playbooks",
+      arguments: { action: "bind", id: pbId, params: { file: "main.rs" } },
+    });
+    assert.equal(pbBind.result.isError, false);
+    assert.equal(
+      JSON.parse(pbBind.result.content[0].text).bound.steps[1].text,
+      "main.rs",
+    );
+    const pbList = await sendRpc(23, "tools/call", {
+      name: "opensky_playbooks",
+      arguments: { action: "list", app: "code" },
+    });
+    assert.equal(pbList.result.isError, false);
+    assert.equal(JSON.parse(pbList.result.content[0].text).playbooks.length, 1);
+
+    const filteredObs = await sendRpc(24, "tools/call", {
+      name: "opensky_observe",
+      arguments: {
+        includeImage: false,
+        includeControls: true,
+        controlQuery: "__impossible_control_xyz__",
+        sessionId: "stdio-filter",
+      },
+    });
+    assert.equal(filteredObs.result.isError, false);
+    const filteredMeta = JSON.parse(filteredObs.result.content[0].text);
+    assert.equal(filteredMeta.controlQuery, "__impossible_control_xyz__");
+    assert.equal(filteredMeta.controls.length, 0);
 
     const obs = await sendRpc(3, "tools/call", {
       name: "opensky_observe",

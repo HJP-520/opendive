@@ -8,10 +8,13 @@ use std::io::{self, BufRead, Write};
 
 use crate::capture_native::{release_capture_surface, NormRegion};
 use crate::daemon::{
-    exec_act, exec_notes, exec_observe, exec_status, exec_stop, exec_wait_for, valid_session_id,
-    ActRequest, DaemonState, ObserveParams, WaitForRequest,
+    exec_act, exec_notes, exec_observe, exec_playbooks_get_at, exec_playbooks_post_at,
+    exec_status, exec_stop, exec_wait_for, valid_session_id, ActRequest, DaemonState,
+    ObserveParams, WaitForRequest,
 };
 use crate::input_native::start_raw_input_monitor;
+use crate::playbooks_native;
+use crate::shortcuts_native;
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
 const MAX_RPC_LINE_BYTES: usize = 128 * 1024;
@@ -40,6 +43,7 @@ fn tool_definitions() -> Value {
                     "includeOcrText": { "type": "boolean" },
                     "includeWindows": { "type": "boolean" },
                     "controlsMode": { "type": "string", "enum": ["interactive", "skeleton"] },
+                    "controlQuery": { "type": "string" },
                     "compactControls": { "type": "boolean" },
                     "diffControls": { "type": "boolean" },
                     "annotate": { "type": "boolean" },
@@ -135,6 +139,39 @@ fn tool_definitions() -> Value {
                     "app": { "type": "string" },
                     "note": { "type": "string" },
                     "index": { "type": "integer", "minimum": 1 }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "opensky_shortcuts",
+            "description": "Look up bilingual UFO2-style deterministic keyboard shortcut adapters scoped to an application.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["app"],
+                "properties": {
+                    "app": { "type": "string" },
+                    "query": { "type": "string" }
+                },
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "opensky_playbooks",
+            "description": "Manage shared OS-Copilot parameterized playbooks in %APPDATA%/Opensky/playbooks.json.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["list", "match", "save", "remove", "recordOutcome", "bind"] },
+                    "app": { "type": "string" },
+                    "query": { "type": "string" },
+                    "id": { "type": "string" },
+                    "title": { "type": "string" },
+                    "description": { "type": "string" },
+                    "tags": { "type": "array", "items": { "type": "string" } },
+                    "steps": { "type": "array" },
+                    "ok": { "type": "boolean" },
+                    "params": { "type": "object" }
                 },
                 "additionalProperties": false
             }
@@ -256,6 +293,11 @@ fn call_tool(state: &DaemonState, name: &str, args: &Value) -> Result<Value, (i6
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false),
                 controls_mode,
+                control_query: args
+                    .get("controlQuery")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty()),
                 display_id: args.get("displayId").and_then(|v| v.as_i64()),
                 region,
             };
@@ -327,6 +369,52 @@ fn call_tool(state: &DaemonState, name: &str, args: &Value) -> Result<Value, (i6
             let note = args.get("note").and_then(|v| v.as_str());
             let index = args.get("index").and_then(|v| v.as_u64()).map(|n| n as usize);
             let (status, mut payload) = exec_notes(action, app, note, index);
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("httpStatus".to_string(), json!(status));
+            }
+            let (content, is_error) = split_image_content(payload, false);
+            Ok(json!({ "content": content, "isError": is_error }))
+        }
+        "opensky_shortcuts" => {
+            let app = args.get("app").and_then(|v| v.as_str()).unwrap_or("");
+            let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
+            let shortcuts = shortcuts_native::list_shortcuts_for_app(app);
+            let matched = if query.trim().is_empty() {
+                None
+            } else {
+                shortcuts_native::resolve_shortcut_for_app(query, app)
+            };
+            let payload = json!({
+                "ok": true,
+                "httpStatus": 200,
+                "app": app,
+                "matched": matched,
+                "shortcuts": shortcuts,
+            });
+            let (content, is_error) = split_image_content(payload, false);
+            Ok(json!({ "content": content, "isError": is_error }))
+        }
+        "opensky_playbooks" => {
+            let Some(pb_path) = playbooks_native::playbooks_file_path() else {
+                let payload = json!({
+                    "ok": false,
+                    "httpStatus": 500,
+                    "error": "APPDATA is not set.",
+                });
+                let (content, is_error) = split_image_content(payload, false);
+                return Ok(json!({ "content": content, "isError": is_error }));
+            };
+            let action = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .unwrap_or("list");
+            let (status, mut payload) = if action == "list" || action == "match" {
+                let app = args.get("app").and_then(|v| v.as_str());
+                let query = args.get("query").and_then(|v| v.as_str());
+                exec_playbooks_get_at(&pb_path, app, query)
+            } else {
+                exec_playbooks_post_at(&pb_path, args)
+            };
             if let Some(obj) = payload.as_object_mut() {
                 obj.insert("httpStatus".to_string(), json!(status));
             }
@@ -449,7 +537,25 @@ mod tests {
             &json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list" }),
         )
         .expect("tools/list reply");
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 7);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 9);
+
+        let sc = handle_rpc_message(
+            &state,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 30,
+                "method": "tools/call",
+                "params": {
+                    "name": "opensky_shortcuts",
+                    "arguments": { "app": "vscode", "query": "命令面板" }
+                }
+            }),
+        )
+        .expect("shortcuts reply");
+        assert_eq!(sc["result"]["isError"], false);
+        let sc_json: Value =
+            serde_json::from_str(sc["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(sc_json["matched"]["text"], "primary+shift+p");
 
         let status = handle_rpc_message(
             &state,

@@ -7,6 +7,7 @@ function adviseRecovery({
   kind = "done",
   loopWarning = null,
   blockingModal = null,
+  hadTypeStep = false,
   text = "",
 } = {}) {
   const msg = typeof text === "string" ? text : "";
@@ -55,6 +56,15 @@ function adviseRecovery({
       suggestedNext: isStagnation
         ? "Try a different control, keyboard shortcut, or scroll/focus step instead of repeating."
         : "Break the loop by re-observing with controls/OCR and choosing an alternative workflow.",
+    };
+  }
+  if (outcome === "unverified" && hadTypeStep) {
+    return {
+      strategy: "retry_type_with_paste",
+      reason:
+        "Typing produced no visible change; an active Windows IME or editor may have intercepted synthetic keystrokes.",
+      suggestedNext:
+        "Retry the type step with clipboard paste or headless UIA setValue, or confirm input focus first.",
     };
   }
   if (outcome === "unverified") {

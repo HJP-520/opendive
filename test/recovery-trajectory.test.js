@@ -45,6 +45,10 @@ test("adviseRecovery returns null when confirmed and maps every failure state", 
     "break_loop",
   );
   assert.equal(
+    adviseRecovery({ outcome: "unverified", hadTypeStep: true }).strategy,
+    "retry_type_with_paste",
+  );
+  assert.equal(
     adviseRecovery({ outcome: "unverified" }).strategy,
     "verify_or_fallback_uia",
   );

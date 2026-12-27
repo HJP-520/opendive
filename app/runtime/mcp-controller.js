@@ -492,6 +492,9 @@ function createMcpController(deps) {
         outcome,
         kind: halted ? "notice" : "done",
         loopWarning,
+        hadTypeStep:
+          Array.isArray(steps) &&
+          steps.some((s) => s?.action === "type" && !s?.headless),
       });
       return {
         ok: !halted,

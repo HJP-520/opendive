@@ -29,11 +29,11 @@ use crate::input_native::{
 };
 use crate::overlay_d2d;
 use crate::uia_native::{
-    active_lease_session_count, clear_all_leases, diff_controls, format_compact_controls,
-    front_app, headless_click, headless_set_value, invalidate_session_leases,
-    focus_window_by_query, latest_controls_for_session, list_visible_windows,
-    match_visible_windows, probe_controls, process_memory_mb, resolve_lease_checked,
-    snapshot_controls_for_session, HeadlessOutcome, LeasedControl,
+    active_lease_session_count, clear_all_leases, diff_controls, filter_controls,
+    format_compact_controls, front_app, headless_click, headless_set_value,
+    invalidate_session_leases, focus_window_by_query, latest_controls_for_session,
+    list_visible_windows, match_visible_windows, probe_controls, process_memory_mb,
+    resolve_lease_checked, snapshot_controls_for_session, HeadlessOutcome, LeasedControl,
 };
 
 const MAX_BODY_BYTES: usize = 64 * 1024;
@@ -580,6 +580,7 @@ pub(crate) struct ObserveParams {
     pub diff_controls_flag: bool,
     pub compact_controls: bool,
     pub controls_mode: &'static str,
+    pub control_query: Option<String>,
     pub display_id: Option<i64>,
     pub region: Option<NormRegion>,
 }
@@ -708,7 +709,7 @@ fn build_observe_response(
         } else {
             None
         };
-        let (controls, cms, truncated, lease_id) = snapshot_controls_for_session(
+        let (raw_controls, cms, truncated, lease_id) = snapshot_controls_for_session(
             raw_sid,
             96,
             epoch,
@@ -716,6 +717,18 @@ fn build_observe_response(
             params.controls_mode == "skeleton",
         );
         controls_ms = cms;
+        let query_trimmed = params
+            .control_query
+            .as_deref()
+            .map(str::trim)
+            .filter(|q| !q.is_empty());
+        let controls = match query_trimmed {
+            Some(q) => filter_controls(&raw_controls, q),
+            None => raw_controls,
+        };
+        if let Some(q) = query_trimmed {
+            resp["controlQuery"] = json!(q);
+        }
         if defer_encode {
             if let Some(ref f) = pending_raw_frame {
                 let t_enc = Instant::now();
@@ -1041,6 +1054,7 @@ fn build_recovery_hint(
     kind: &str,
     looping: bool,
     loop_kind: Option<&str>,
+    had_type_step: bool,
 ) -> Option<Value> {
     if kind == "uipi_blocked" {
         return Some(json!({
@@ -1077,6 +1091,13 @@ fn build_recovery_hint(
             } else {
                 "Break the loop by re-observing with controls/OCR and choosing an alternative workflow."
             },
+        }));
+    }
+    if outcome == "unverified" && had_type_step {
+        return Some(json!({
+            "strategy": "retry_type_with_paste",
+            "reason": "Typing produced no visible change; an active Windows IME or editor may have intercepted synthetic keystrokes.",
+            "suggestedNext": "Retry the type step with paste: true (CJK-safe clipboard paste) or headless: true with a leased controlId, or confirm input focus first.",
         }));
     }
     if outcome == "unverified" {
@@ -1245,6 +1266,7 @@ pub(crate) fn exec_wait_for(
         diff_controls_flag: req.diff_controls,
         compact_controls: req.compact_controls,
         controls_mode,
+        control_query: None,
         display_id: req.display_id,
         region: req.region,
     };
@@ -1569,7 +1591,7 @@ pub(crate) fn exec_act(state: &DaemonState, raw_sid: &str, req: &ActRequest) -> 
                     "ok": false,
                     "kind": "uipi_blocked",
                     "error": "Target window runs at a higher integrity level.",
-                    "recovery": build_recovery_hint("", "uipi_blocked", false, None),
+                    "recovery": build_recovery_hint("", "uipi_blocked", false, None, false),
                 }),
             );
         }
@@ -1626,7 +1648,7 @@ pub(crate) fn exec_act(state: &DaemonState, raw_sid: &str, req: &ActRequest) -> 
                                 "outcome": "visual_drift",
                                 "tileHamming": dist,
                                 "error": msg,
-                                "recovery": build_recovery_hint("visual_drift", "paused", false, None),
+                                "recovery": build_recovery_hint("visual_drift", "paused", false, None, false),
                             }),
                         );
                     }
@@ -1662,7 +1684,7 @@ pub(crate) fn exec_act(state: &DaemonState, raw_sid: &str, req: &ActRequest) -> 
                         "executedSteps": step_idx,
                         "results": results,
                         "error": "Active window changed mid-batch. Remaining steps aborted.",
-                        "recovery": build_recovery_hint("window_changed", "paused", false, None),
+                        "recovery": build_recovery_hint("window_changed", "paused", false, None, false),
                     }),
                 );
             }
@@ -1930,7 +1952,17 @@ pub(crate) fn exec_act(state: &DaemonState, raw_sid: &str, req: &ActRequest) -> 
             resp["loopWarning"] = li;
         }
     }
-    if let Some(rec) = build_recovery_hint(outcome_label, kind, is_looping, loop_kind_owned.as_deref()) {
+    let had_type_step = req
+        .steps
+        .iter()
+        .any(|s| s.action == "type" && !s.paste && !s.headless);
+    if let Some(rec) = build_recovery_hint(
+        outcome_label,
+        kind,
+        is_looping,
+        loop_kind_owned.as_deref(),
+        had_type_step,
+    ) {
         resp["recovery"] = rec;
     }
     (200, resp)
@@ -2188,6 +2220,10 @@ fn handle_client(mut stream: TcpStream, state: Arc<DaemonState>) {
                 diff_controls_flag: query.get("diffControls").map(|v| v == "true").unwrap_or(false),
                 compact_controls: query.get("compactControls").map(|v| v == "true").unwrap_or(false),
                 controls_mode,
+                control_query: query
+                    .get("controlQuery")
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty()),
                 display_id: query.get("displayId").and_then(|s| s.parse().ok()),
                 region,
             };
@@ -2854,13 +2890,14 @@ mod tests {
         assert_eq!(bp["steps"][0]["paste"], true);
 
         // Recovery hint unit matrix
-        assert!(build_recovery_hint("confirmed", "done", false, None).is_none());
-        assert_eq!(build_recovery_hint("", "uipi_blocked", false, None).unwrap()["strategy"], "elevate_or_handoff");
-        assert_eq!(build_recovery_hint("visual_drift", "paused", false, None).unwrap()["strategy"], "reobserve_fresh");
-        assert_eq!(build_recovery_hint("window_changed", "paused", false, None).unwrap()["strategy"], "refocus_or_reobserve");
-        assert_eq!(build_recovery_hint("confirmed", "done", true, Some("cycle")).unwrap()["strategy"], "break_loop");
-        assert_eq!(build_recovery_hint("unverified", "notice", false, None).unwrap()["strategy"], "verify_or_fallback_uia");
-        assert_eq!(build_recovery_hint("", "stopped", false, None).unwrap()["strategy"], "wait_for_user");
+        assert!(build_recovery_hint("confirmed", "done", false, None, false).is_none());
+        assert_eq!(build_recovery_hint("", "uipi_blocked", false, None, false).unwrap()["strategy"], "elevate_or_handoff");
+        assert_eq!(build_recovery_hint("visual_drift", "paused", false, None, false).unwrap()["strategy"], "reobserve_fresh");
+        assert_eq!(build_recovery_hint("window_changed", "paused", false, None, false).unwrap()["strategy"], "refocus_or_reobserve");
+        assert_eq!(build_recovery_hint("confirmed", "done", true, Some("cycle"), false).unwrap()["strategy"], "break_loop");
+        assert_eq!(build_recovery_hint("unverified", "notice", false, None, true).unwrap()["strategy"], "retry_type_with_paste");
+        assert_eq!(build_recovery_hint("unverified", "notice", false, None, false).unwrap()["strategy"], "verify_or_fallback_uia");
+        assert_eq!(build_recovery_hint("", "stopped", false, None, false).unwrap()["strategy"], "wait_for_user");
 
         // Shared playbooks endpoint helpers (isolated temp path, zero env race)
         let pb_file = dir.join("playbooks.json");

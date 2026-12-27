@@ -21,18 +21,21 @@ use windows::Win32::System::Threading::{
     PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, ExpandCollapseState_Collapsed, IUIAutomation, IUIAutomationCacheRequest,
-    IUIAutomationElement, IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern,
-    IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, IUIAutomationValuePattern,
+    CUIAutomation, ExpandCollapseState_Collapsed, ExpandCollapseState_Expanded, IUIAutomation,
+    IUIAutomationCacheRequest, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
+    IUIAutomationInvokePattern, IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern,
+    IUIAutomationValuePattern, ToggleState_Indeterminate, ToggleState_Off, ToggleState_On,
     UIA_BoundingRectanglePropertyId, UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId,
     UIA_ClassNamePropertyId, UIA_ComboBoxControlTypeId, UIA_ControlTypePropertyId,
-    UIA_EditControlTypeId, UIA_ExpandCollapsePatternId, UIA_GroupControlTypeId,
-    UIA_HyperlinkControlTypeId, UIA_ImageControlTypeId, UIA_InvokePatternId,
-    UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId,
-    UIA_ListControlTypeId, UIA_ListItemControlTypeId, UIA_MenuBarControlTypeId,
-    UIA_MenuItemControlTypeId, UIA_NamePropertyId, UIA_PaneControlTypeId,
-    UIA_ProcessIdPropertyId, UIA_RadioButtonControlTypeId, UIA_SelectionItemPatternId,
-    UIA_TabControlTypeId, UIA_TabItemControlTypeId, UIA_TextControlTypeId, UIA_TogglePatternId,
+    UIA_EditControlTypeId, UIA_ExpandCollapseExpandCollapseStatePropertyId,
+    UIA_ExpandCollapsePatternId, UIA_GroupControlTypeId, UIA_HyperlinkControlTypeId,
+    UIA_ImageControlTypeId, UIA_InvokePatternId, UIA_IsEnabledPropertyId,
+    UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_ListControlTypeId,
+    UIA_ListItemControlTypeId, UIA_MenuBarControlTypeId, UIA_MenuItemControlTypeId,
+    UIA_NamePropertyId, UIA_PaneControlTypeId, UIA_ProcessIdPropertyId,
+    UIA_RadioButtonControlTypeId, UIA_SelectionItemIsSelectedPropertyId,
+    UIA_SelectionItemPatternId, UIA_TabControlTypeId, UIA_TabItemControlTypeId,
+    UIA_TextControlTypeId, UIA_TogglePatternId, UIA_ToggleToggleStatePropertyId,
     UIA_ToolBarControlTypeId, UIA_TreeControlTypeId, UIA_TreeItemControlTypeId,
     UIA_ValuePatternId, UIA_WindowControlTypeId,
 };
@@ -80,6 +83,8 @@ pub struct NativeControl {
     pub top: f64,
     pub w: f64,
     pub h: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
 }
 
 #[allow(dead_code)]
@@ -819,14 +824,68 @@ unsafe fn get_uia_session() -> Option<(
             UIA_IsPasswordPropertyId,
             UIA_ProcessIdPropertyId,
             UIA_ClassNamePropertyId,
+            UIA_ToggleToggleStatePropertyId,
+            UIA_ExpandCollapseExpandCollapseStatePropertyId,
+            UIA_SelectionItemIsSelectedPropertyId,
         ] {
             let _ = cache.AddProperty(prop);
+        }
+        for pat in [
+            UIA_TogglePatternId,
+            UIA_ExpandCollapsePatternId,
+            UIA_SelectionItemPatternId,
+        ] {
+            let _ = cache.AddPattern(pat);
         }
         let walker = uia.ControlViewWalker().ok()?;
         let result = (uia.clone(), walker.clone(), cache.clone());
         *slot.borrow_mut() = Some(UiaSession { uia, walker, cache });
         Some(result)
     })
+}
+
+unsafe fn extract_cached_state(el: &IUIAutomationElement, role: &str) -> Option<String> {
+    if role == "checkbox" {
+        if let Ok(pat) = el.GetCachedPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId) {
+            if let Ok(ts) = pat.CachedToggleState() {
+                if ts == ToggleState_On {
+                    return Some("checked".to_string());
+                }
+                if ts == ToggleState_Off {
+                    return Some("unchecked".to_string());
+                }
+                if ts == ToggleState_Indeterminate {
+                    return Some("indeterminate".to_string());
+                }
+            }
+        }
+    }
+    if matches!(role, "tab" | "radio" | "listitem") {
+        if let Ok(pat) =
+            el.GetCachedPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)
+        {
+            if let Ok(sel) = pat.CachedIsSelected() {
+                if sel.as_bool() {
+                    return Some("selected".to_string());
+                }
+            }
+        }
+    }
+    if matches!(role, "combobox" | "menuitem" | "button") {
+        if let Ok(pat) =
+            el.GetCachedPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId)
+        {
+            if let Ok(es) = pat.CachedExpandCollapseState() {
+                if es == ExpandCollapseState_Expanded {
+                    return Some("expanded".to_string());
+                }
+                if es == ExpandCollapseState_Collapsed {
+                    return Some("collapsed".to_string());
+                }
+            }
+        }
+    }
+    None
 }
 
 unsafe fn walk_controls(
@@ -926,6 +985,7 @@ unsafe fn walk_controls(
                                 top,
                                 w: nw,
                                 h: nh,
+                                state: extract_cached_state(&el, role),
                             });
                         }
                     }
@@ -1014,6 +1074,44 @@ pub fn prioritize_controls(controls: &mut [NativeControl]) {
     controls.sort_by_key(|c| control_priority(&c.role));
 }
 
+pub fn filter_controls(controls: &[NativeControl], query: &str) -> Vec<NativeControl> {
+    let tokens: Vec<String> = query
+        .trim()
+        .split_whitespace()
+        .map(|s| s.to_ascii_lowercase())
+        .collect();
+    if tokens.is_empty() {
+        return controls.to_vec();
+    }
+    controls
+        .iter()
+        .filter(|c| {
+            let role_l = c.role.to_ascii_lowercase();
+            let name_l = c.name.to_lowercase();
+            let state_l = c.state.as_deref().unwrap_or("").to_ascii_lowercase();
+            tokens.iter().all(|tok| {
+                if let Some(raw_role) = tok.strip_prefix("role:") {
+                    let target = match raw_role {
+                        "btn" => "button",
+                        "chk" => "checkbox",
+                        "input" => "field",
+                        "menu" => "menuitem",
+                        "combo" => "combobox",
+                        "item" => "listitem",
+                        other => other,
+                    };
+                    role_l == target || role_l.starts_with(target)
+                } else if let Some(target_state) = tok.strip_prefix("state:") {
+                    state_l == target_state
+                } else {
+                    name_l.contains(tok) || role_l.contains(tok) || state_l.contains(tok)
+                }
+            })
+        })
+        .cloned()
+        .collect()
+}
+
 pub fn format_compact_controls(controls: &[NativeControl]) -> String {
     let mut lines = Vec::with_capacity(controls.len());
     for (i, c) in controls.iter().enumerate() {
@@ -1029,8 +1127,12 @@ pub fn format_compact_controls(controls: &[NativeControl]) -> String {
         let fallback_id = format!("c{}", i + 1);
         let id = c.control_id.as_deref().unwrap_or(&fallback_id);
         let label = c.name.replace('"', "'");
+        let state_part = match c.state.as_deref() {
+            Some(st) if !st.is_empty() => format!(" ({st})"),
+            _ => String::new(),
+        };
         lines.push(format!(
-            "{id} [{short_role}] \"{label}\" @({},{})",
+            "{id} [{short_role}] \"{label}\"{state_part} @({},{})",
             c.nx.round() as i32,
             c.ny.round() as i32
         ));
@@ -1468,6 +1570,7 @@ mod tests {
             top,
             w,
             h: 20.0,
+            state: None,
         };
         let merged = merge_adjacent_word_nodes(vec![
             mk("link", "Open", 10.0, 30.0, 40.0),
@@ -1509,6 +1612,7 @@ mod tests {
             top: ny - 10.0,
             w: 40.0,
             h: 20.0,
+            state: None,
         };
         let prev = vec![
             mk("button", "Stay", 100.0, 100.0),
@@ -1557,5 +1661,45 @@ mod tests {
         assert!(select_unique_window(&two_ambig, "chrome")
             .unwrap_err()
             .contains("Ambiguous"));
+    }
+
+    #[test]
+    fn filters_controls_by_role_state_and_keywords_and_formats_state_compactly() {
+        let mk = |id: &str, role: &str, name: &str, state: Option<&str>, nx: f64, ny: f64| {
+            NativeControl {
+                control_id: Some(id.to_string()),
+                role: role.to_string(),
+                name: name.to_string(),
+                x: 0,
+                y: 0,
+                width: 40,
+                height: 20,
+                nx,
+                ny,
+                left: nx - 20.0,
+                top: ny - 10.0,
+                w: 40.0,
+                h: 20.0,
+                state: state.map(String::from),
+            }
+        };
+        let list = vec![
+            mk("c1", "checkbox", "Auto Save", Some("checked"), 100.0, 50.0),
+            mk("c2", "checkbox", "Word Wrap", Some("unchecked"), 100.0, 80.0),
+            mk("c3", "button", "Save Project", None, 200.0, 50.0),
+            mk("c4", "tab", "Settings", Some("selected"), 300.0, 20.0),
+        ];
+        assert_eq!(filter_controls(&list, "").len(), 4);
+        let checked = filter_controls(&list, "role:chk state:checked save");
+        assert_eq!(checked.len(), 1);
+        assert_eq!(checked[0].control_id.as_deref(), Some("c1"));
+        assert_eq!(
+            format_compact_controls(&checked),
+            "c1 [chk] \"Auto Save\" (checked) @(100,50)"
+        );
+        let btns = filter_controls(&list, "role:btn project");
+        assert_eq!(btns.len(), 1);
+        assert_eq!(btns[0].control_id.as_deref(), Some("c3"));
+        assert!(filter_controls(&list, "role:btn checked").is_empty());
     }
 }
