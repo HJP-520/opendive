@@ -185,7 +185,7 @@ function publicControls(items, limit = 64, { includeContainers = false } = {}) {
     list.push({
       controlId,
       role: item.role,
-      name: item.name,
+      name: redactSecrets(item.name),
       x: item.x,
       y: item.y,
       left: round2(item.left),
@@ -438,8 +438,24 @@ const CJK_SPACE_RE = new RegExp(
   "gu",
 );
 const OCR_SECRET_TOKEN_RE =
-  /(?:^|(?<=[\s:=,;'"()[\]{}]))(?:sk-|oc_sk_|gh[pousr]_|xox[baprs]-)[A-Za-z0-9._-]{6,}/gi;
+  /(?:sk-|oc_sk_|gh[pousr]_|xox[baprs]-|gsk_|vck_)[A-Za-z0-9._-]{6,}|AIza[0-9A-Za-z_-]{20,}|AQ\.[0-9A-Za-z._-]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16}/gi;
 const OCR_BEARER_RE = /\bbearer\s+[A-Za-z0-9._~+/=-]{8,}/gi;
+const PEM_KEY_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/gi;
+const LABELED_SECRET_RE =
+  /(?:api[_-]?key|secret|token|password|passwd|密码|口令|密钥)\s*[:=：]\s*\S+/gi;
+const OTP_CONTEXT_RE =
+  /(?:验证码|verification\s+code|passcode|\botp\b|\b2fa\b)[^0-9]{0,12}\d{6}\b/gi;
+
+function redactSecrets(raw) {
+  if (typeof raw !== "string") return "";
+  if (!raw) return "";
+  return raw
+    .replace(PEM_KEY_RE, "[redacted]")
+    .replace(OCR_BEARER_RE, "[redacted]")
+    .replace(OCR_SECRET_TOKEN_RE, "[redacted]")
+    .replace(LABELED_SECRET_RE, "[redacted]")
+    .replace(OTP_CONTEXT_RE, "[redacted]");
+}
 
 function normalizeOcrText(raw, maxLen = 96) {
   if (typeof raw !== "string") return "";
@@ -448,10 +464,7 @@ function normalizeOcrText(raw, maxLen = 96) {
     .replace(/\s+/g, " ")
     .trim();
   if (!collapsed) return "";
-  return collapsed
-    .replace(CJK_SPACE_RE, "")
-    .replace(OCR_BEARER_RE, "[redacted]")
-    .replace(OCR_SECRET_TOKEN_RE, "[redacted]")
+  return redactSecrets(collapsed.replace(CJK_SPACE_RE, ""))
     .trim()
     .slice(0, maxLen);
 }
@@ -464,5 +477,6 @@ module.exports = {
   formatCompactControls,
   diffControlLists,
   filterControls,
+  redactSecrets,
   normalizeOcrText,
 };

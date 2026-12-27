@@ -1317,7 +1317,21 @@ const resourceGuard = createResourceGuard({
     sessionBus.emit("resource:trim", { reason, rssMb });
   },
 });
-function stop(message = "", { cancelNote = false, preempted = false } = {}) {
+function stop(
+  message = "",
+  {
+    cancelNote = false,
+    preempted = false,
+    sessionId = null,
+    scope = "all",
+  } = {},
+) {
+  if (scope === "session" && sessionId) {
+    sessionManager.clearSession(sessionId);
+    loopDetector.reset(sessionId);
+    sessionMemory.reset(sessionId);
+    return;
+  }
   queueToken++;
   activeQueueToken = 0;
   if (

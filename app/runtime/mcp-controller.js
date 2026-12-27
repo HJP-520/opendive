@@ -1401,7 +1401,12 @@ function createMcpController(deps) {
     state: getState,
     submit: (text) => runTask(text),
     act,
-    halt: () => stopTask("", { cancelNote: true }),
+    halt: (opts = {}) => stopTask("", { cancelNote: true, ...opts }),
+    clearSession: (sid) => {
+      sessionManager?.clearSession?.(sid);
+      loopDetector?.reset?.(sid);
+      sessionMemory?.reset?.(sid);
+    },
     diagnostics,
     workflows: () => listWorkflows(userDataDir),
     observe,

@@ -31,14 +31,17 @@ use crate::input_native::{
 use crate::overlay_d2d;
 use crate::uia_native::{
     active_lease_session_count, clear_all_leases, diff_controls, filter_controls,
-    format_compact_controls, front_app, headless_click_leased, headless_set_value_leased,
-    invalidate_session_leases, focus_window_by_query, latest_controls_for_session,
-    list_visible_windows, match_visible_windows, probe_control_at, probe_controls,
-    process_memory_mb, resolve_lease_checked, snapshot_controls_for_session, HeadlessOutcome,
-    LeasedControl,
+    focus_window_by_query, format_compact_controls, front_app, headless_click_leased,
+    headless_set_value_leased, invalidate_session_leases, invalidate_single_session_leases,
+    latest_controls_for_session, list_visible_windows, match_visible_windows, probe_control_at,
+    probe_controls, process_memory_mb, resolve_lease_checked, snapshot_controls_for_session,
+    HeadlessOutcome, LeasedControl,
 };
 
 const MAX_BODY_BYTES: usize = 64 * 1024;
+const MAX_HEADER_LINES: usize = 64;
+const MAX_HEADER_LINE_BYTES: usize = 8192;
+const MAX_CONCURRENT_CONNS: usize = 16;
 const MAX_SESSIONS: usize = 16;
 const MAX_FRAMES_PER_SESSION: usize = 8;
 const MAX_TOTAL_FRAMES: usize = 64;
@@ -192,6 +195,10 @@ impl LoopTracker {
             }
         }
         json!({ "looping": false, "period": 0, "kind": "none", "count": 0 })
+    }
+
+    fn clear_session(&mut self, session_id: &str) {
+        self.by_session.remove(session_id);
     }
 
     fn clear_all(&mut self) {
@@ -467,6 +474,18 @@ impl DaemonState {
             }
         }
         invalidate_session_leases(keep_session);
+    }
+
+    fn clear_session(&self, session_id: &str) {
+        if let Ok(mut map) = self.sessions.lock() {
+            if let Some(s) = map.get_mut(session_id) {
+                s.frames.clear();
+            }
+        }
+        invalidate_single_session_leases(session_id);
+        if let Ok(mut lt) = self.loops.lock() {
+            lt.clear_session(session_id);
+        }
     }
 
     fn clear_all(&self) {
@@ -1513,13 +1532,33 @@ pub(crate) fn exec_notes(
     }
 }
 
+pub(crate) fn exec_stop_scoped(
+    state: &DaemonState,
+    session_id: Option<&str>,
+    scope: &str,
+) -> Value {
+    if scope == "session" {
+        if let Some(sid) = session_id.filter(|s| valid_session_id(s)) {
+            state.clear_session(sid);
+            return json!({
+                "ok": true,
+                "stopped": true,
+                "scope": "session",
+                "sessionId": sid,
+                "epochSeq": epoch_seq(),
+            });
+        }
+    }
+    exec_stop(state)
+}
+
 pub(crate) fn exec_stop(state: &DaemonState) -> Value {
     let new_epoch = bump_epoch();
     release_all();
     overlay_d2d::hide_reticle();
     release_capture_surface();
     state.clear_all();
-    json!({ "ok": true, "stopped": true, "epochSeq": new_epoch })
+    json!({ "ok": true, "stopped": true, "scope": "all", "epochSeq": new_epoch })
 }
 
 pub(crate) fn exec_act(state: &DaemonState, raw_sid: &str, req: &ActRequest) -> (u16, Value) {
@@ -2201,8 +2240,32 @@ fn http_reason(status: u16) -> &'static str {
         404 => "Not Found",
         409 => "Conflict",
         413 => "Payload Too Large",
+        431 => "Request Header Fields Too Large",
+        503 => "Service Unavailable",
         _ => "Internal Server Error",
     }
+}
+
+fn read_line_bounded(
+    reader: &mut BufReader<TcpStream>,
+    max_bytes: usize,
+) -> Result<Option<String>, &'static str> {
+    let mut line = String::new();
+    let n = reader
+        .by_ref()
+        .take((max_bytes + 1) as u64)
+        .read_line(&mut line)
+        .map_err(|_| "io_error")?;
+    if n == 0 {
+        return Ok(None);
+    }
+    if line.len() > max_bytes && !line.ends_with('\n') {
+        return Err("header_too_large");
+    }
+    if line.len() > max_bytes {
+        return Err("header_too_large");
+    }
+    Ok(Some(line))
 }
 
 fn handle_client(mut stream: TcpStream, state: Arc<DaemonState>) {
@@ -2213,10 +2276,20 @@ fn handle_client(mut stream: TcpStream, state: Arc<DaemonState>) {
         Err(_) => return,
     };
     let mut reader = BufReader::new(cloned);
-    let mut req_line = String::new();
-    if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
-        return;
-    }
+    let req_line = match read_line_bounded(&mut reader, MAX_HEADER_LINE_BYTES) {
+        Ok(Some(l)) => l,
+        Ok(None) => return,
+        Err("header_too_large") => {
+            send_json(
+                &mut stream,
+                431,
+                http_reason(431),
+                &json!({ "ok": false, "error": "Request line too large." }),
+            );
+            return;
+        }
+        Err(_) => return,
+    };
     let parts: Vec<&str> = req_line.trim().split_whitespace().collect();
     if parts.len() < 2 {
         send_json(
@@ -2232,14 +2305,35 @@ fn handle_client(mut stream: TcpStream, state: Arc<DaemonState>) {
 
     let mut headers: HashMap<String, String> = HashMap::new();
     let mut content_length: usize = 0;
+    let mut header_count: usize = 0;
     loop {
-        let mut line = String::new();
-        if reader.read_line(&mut line).unwrap_or(0) == 0 {
-            break;
-        }
+        let line = match read_line_bounded(&mut reader, MAX_HEADER_LINE_BYTES) {
+            Ok(Some(l)) => l,
+            Ok(None) => break,
+            Err("header_too_large") => {
+                send_json(
+                    &mut stream,
+                    431,
+                    http_reason(431),
+                    &json!({ "ok": false, "error": "Header line too large." }),
+                );
+                return;
+            }
+            Err(_) => break,
+        };
         let trimmed = line.trim_end_matches(&['\r', '\n'][..]);
         if trimmed.is_empty() {
             break;
+        }
+        header_count += 1;
+        if header_count > MAX_HEADER_LINES {
+            send_json(
+                &mut stream,
+                431,
+                http_reason(431),
+                &json!({ "ok": false, "error": "Too many headers." }),
+            );
+            return;
         }
         if let Some((k, v)) = trimmed.split_once(':') {
             let key = k.trim().to_ascii_lowercase();
@@ -2561,7 +2655,15 @@ fn handle_client(mut stream: TcpStream, state: Arc<DaemonState>) {
             send_json(&mut stream, status, http_reason(status), &resp);
         }
         ("POST", "/stop") => {
-            let resp = exec_stop(&state);
+            let val: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+            let req_sid = header_session
+                .as_deref()
+                .or_else(|| val.get("sessionId").and_then(|v| v.as_str()));
+            let scope = val
+                .get("scope")
+                .and_then(|v| v.as_str())
+                .unwrap_or("all");
+            let resp = exec_stop_scoped(&state, req_sid, scope);
             send_json(&mut stream, 200, "OK", &resp);
         }
         ("POST", "/act") => {
@@ -2625,13 +2727,33 @@ fn write_daemon_info(path: &PathBuf, port: u16, token: &str) {
 }
 
 fn serve_loop(listener: TcpListener, state: Arc<DaemonState>, stop: Arc<AtomicBool>) {
+    use std::sync::atomic::AtomicUsize;
     let _ = listener.set_nonblocking(true);
+    let active_conns = Arc::new(AtomicUsize::new(0));
+    struct ConnGuard(Arc<AtomicUsize>);
+    impl Drop for ConnGuard {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
     while !stop.load(Ordering::Acquire) {
         match listener.accept() {
-            Ok((stream, _)) => {
+            Ok((mut stream, _)) => {
                 let _ = stream.set_nonblocking(false);
+                if active_conns.load(Ordering::Acquire) >= MAX_CONCURRENT_CONNS {
+                    send_json(
+                        &mut stream,
+                        503,
+                        http_reason(503),
+                        &json!({ "ok": false, "error": "Server busy." }),
+                    );
+                    continue;
+                }
+                active_conns.fetch_add(1, Ordering::AcqRel);
+                let guard = ConnGuard(Arc::clone(&active_conns));
                 let st = Arc::clone(&state);
                 thread::spawn(move || {
+                    let _g = guard;
                     handle_client(stream, st);
                 });
             }
@@ -3240,6 +3362,44 @@ mod tests {
             exec_playbooks_post_at(&pb_file, &json!({ "action": "remove", "id": pb_id }));
         assert_eq!(prm, 200);
         assert_eq!(prmb["removed"], true);
+
+        // HTTP header DoS caps: oversized header line and too many headers -> 431
+        let big_hdr = "X-Pad: ".to_string() + &"a".repeat(MAX_HEADER_LINE_BYTES + 64);
+        let mut s_big = TcpStream::connect(("127.0.0.1", port)).expect("connect big hdr");
+        let _ = write!(s_big, "GET /health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{big_hdr}\r\n\r\n");
+        let mut r_big = String::new();
+        let _ = s_big.read_to_string(&mut r_big);
+        assert!(r_big.starts_with("HTTP/1.1 431 "), "expected 431 got: {r_big}");
+
+        let mut many_hdrs = String::new();
+        for i in 0..(MAX_HEADER_LINES + 5) {
+            many_hdrs.push_str(&format!("X-H-{i}: v\r\n"));
+        }
+        let mut s_many = TcpStream::connect(("127.0.0.1", port)).expect("connect many hdrs");
+        let _ = write!(s_many, "GET /health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{many_hdrs}\r\n");
+        let mut r_many = String::new();
+        let _ = s_many.read_to_string(&mut r_many);
+        assert!(r_many.starts_with("HTTP/1.1 431 "), "expected 431 got: {r_many}");
+
+        // Scoped /stop clears only requested session
+        let (sa_s, _) = send_http(
+            port,
+            "GET",
+            "/observe?image=false",
+            &[("Authorization", &auth), ("X-Opensky-Session", "keep-me")],
+            "",
+        );
+        assert_eq!(sa_s, 200);
+        let (ss_s, bs_s) = send_http(
+            port,
+            "POST",
+            "/stop",
+            &[("Authorization", &auth), ("X-Opensky-Session", "drop-me")],
+            r#"{"scope":"session"}"#,
+        );
+        assert_eq!(ss_s, 200);
+        assert_eq!(bs_s["scope"], "session");
+        assert_eq!(bs_s["sessionId"], "drop-me");
 
         daemon.stop();
         assert!(!daemon.is_running());

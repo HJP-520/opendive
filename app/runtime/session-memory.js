@@ -5,7 +5,7 @@ const MAX_FIELD_CHARS = 120;
 const MAX_SUMMARY_CHARS = 600;
 
 const SECRET_RE =
-  /\b(?:sk-|oc_sk_|gh[pousr]_|xox[baprs]-)|\b(?:bearer|password|passcode|secret|token|api[ _-]?key)\b|:\/\//i;
+  /(?:sk-|oc_sk_|gh[pousr]_|xox[baprs]-|gsk_|vck_)|AIza[0-9A-Za-z_-]{20,}|AQ\.[0-9A-Za-z._-]{16,}|(?:AKIA|ASIA)[0-9A-Z]{16}|PRIVATE KEY|\b(?:bearer|password|passcode|secret|token|api[ _-]?key)\b|密码|验证码|密钥|:\/\//i;
 
 function sanitizeEntry(value) {
   if (value == null) return "";

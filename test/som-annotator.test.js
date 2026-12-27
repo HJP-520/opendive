@@ -385,3 +385,32 @@ test("POST /wait_for supports match, multi-poll, timeout, epoch stop, and valida
   assert.ok(qRes.waitFor.attempts >= 2);
   assert.equal(qRes.controls[0].state, true);
 });
+
+test("redactSecrets and publicControls scrub cloud keys, PEM headers, labeled secrets, and OTPs", () => {
+  const { redactSecrets, publicControls } = require("../app/frame-ring");
+  assert.equal(
+    redactSecrets("AIzaSyB1234567890abcdefghijklmnop"),
+    "[redacted]",
+  );
+  assert.equal(redactSecrets("AQ.1234567890abcdef1234"), "[redacted]");
+  assert.equal(redactSecrets("vck_1234567890abcdef1234"), "[redacted]");
+  assert.equal(redactSecrets("AKIAIOSFODNN7EXAMPLE"), "[redacted]");
+  assert.equal(redactSecrets("gsk_1234567890abcdef1234"), "[redacted]");
+  assert.equal(redactSecrets("-----BEGIN RSA PRIVATE KEY-----"), "[redacted]");
+  assert.equal(redactSecrets("密码：mySecret99"), "[redacted]");
+  assert.equal(redactSecrets("验证码 482910"), "[redacted]");
+
+  const pub = publicControls([
+    {
+      role: "button",
+      name: "Key AIzaSyB1234567890abcdefghijklmnop",
+      x: 100,
+      y: 100,
+      left: 80,
+      top: 90,
+      w: 40,
+      h: 20,
+    },
+  ]);
+  assert.equal(pub.list[0].name, "Key [redacted]");
+});

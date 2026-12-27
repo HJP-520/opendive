@@ -120,6 +120,16 @@ function createSessionManager({
     return invalidated;
   }
 
+  function clearSession(rawSessionId) {
+    const id = normalizeSessionId(rawSessionId) ?? DEFAULT_SESSION_ID;
+    const entry = sessions.get(id);
+    if (!entry) return false;
+    entry.frameRing?.clear?.();
+    entry.controlLeases?.clear?.();
+    entry.generation++;
+    return true;
+  }
+
   function clearAll() {
     for (const entry of sessions.values()) {
       entry.frameRing?.clear?.();
@@ -149,6 +159,7 @@ function createSessionManager({
     get,
     getGeneration,
     invalidateOthers,
+    clearSession,
     clearAll,
     stats,
     defaultSessionId: DEFAULT_SESSION_ID,

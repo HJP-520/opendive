@@ -1036,7 +1036,7 @@ public static class ScreenCapture {
     int quality,
     string format
   ) {
-    if (width <= 0 || height <= 0) return null;
+    if (width <= 0 || height <= 0 || width > 16384 || height > 16384) return null;
     int srcX = x, srcY = y, srcW = width, srcH = height;
     if (hasCrop) {
       int cx = (int)Math.Floor((width * cropX) / 1000.0);
@@ -1056,7 +1056,7 @@ public static class ScreenCapture {
     }
 
     bool usePng = hasCrop || String.Equals(format, "png", StringComparison.OrdinalIgnoreCase);
-    int limit = maxDim > 0 ? maxDim : 1440;
+    int limit = maxDim > 0 ? Math.Max(64, Math.Min(8192, maxDim)) : 1440;
     double scale = usePng ? 1.0 : Math.Min(1.0, (double)limit / Math.Max(srcW, srcH));
     int outW = Math.Max(1, (int)Math.Round(srcW * scale));
     int outH = Math.Max(1, (int)Math.Round(srcH * scale));
@@ -1398,6 +1398,27 @@ public static class OpenskyHelperMain {
     return v as string ?? "";
   }
 
+  const int MaxLineChars = 32 * 1024 * 1024;
+
+  static string ReadBoundedLine(System.IO.TextReader reader, int maxChars, out bool tooLong) {
+    tooLong = false;
+    var sb = new StringBuilder(256);
+    while (true) {
+      int ch = reader.Read();
+      if (ch == -1) return sb.Length == 0 ? null : sb.ToString();
+      if (ch == '\n') {
+        if (sb.Length > 0 && sb[sb.Length - 1] == '\r') sb.Length -= 1;
+        return sb.ToString();
+      }
+      if (sb.Length >= maxChars) {
+        tooLong = true;
+        while (ch != -1 && ch != '\n') ch = reader.Read();
+        return null;
+      }
+      sb.Append((char)ch);
+    }
+  }
+
   [MTAThread]
   public static void Main() {
     try {
@@ -1412,7 +1433,12 @@ public static class OpenskyHelperMain {
     json.MaxJsonLength = 32 * 1024 * 1024;
 
     while (true) {
-      string line = Console.ReadLine();
+      bool tooLong;
+      string line = ReadBoundedLine(Console.In, MaxLineChars, out tooLong);
+      if (tooLong) {
+        writer.WriteLine("null");
+        continue;
+      }
       if (line == null) return;
       Dictionary<string, object> request;
       try {

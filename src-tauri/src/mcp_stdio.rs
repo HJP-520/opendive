@@ -9,7 +9,7 @@ use std::io::{self, BufRead, Write};
 use crate::capture_native::{release_capture_surface, NormRegion};
 use crate::daemon::{
     exec_act, exec_notes, exec_observe, exec_playbooks_get_at, exec_playbooks_post_at,
-    exec_status, exec_stop, exec_wait_for, valid_session_id, ActRequest, DaemonState,
+    exec_status, exec_stop_scoped, exec_wait_for, valid_session_id, ActRequest, DaemonState,
     ObserveParams, WaitForRequest,
 };
 use crate::input_native::start_raw_input_monitor;
@@ -127,10 +127,13 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "opensky_stop",
-            "description": "Bump epoch, release held input, hide reticle, release capture surfaces, and clear frame/lease rings.",
+            "description": "Stop active work, release held input, hide reticle, and clear frame/lease rings. Pass scope='session' with sessionId to clear only that session.",
             "inputSchema": {
                 "type": "object",
-                "properties": {},
+                "properties": {
+                    "sessionId": { "type": "string" },
+                    "scope": { "type": "string", "enum": ["session", "all"] }
+                },
                 "additionalProperties": false
             }
         },
@@ -361,7 +364,12 @@ fn call_tool(state: &DaemonState, name: &str, args: &Value) -> Result<Value, (i6
             Ok(json!({ "content": content, "isError": is_error }))
         }
         "opensky_stop" => {
-            let payload = exec_stop(state);
+            let scope = args
+                .get("scope")
+                .and_then(|v| v.as_str())
+                .unwrap_or("all");
+            let req_sid = args.get("sessionId").and_then(|v| v.as_str());
+            let payload = exec_stop_scoped(state, req_sid, scope);
             let (content, is_error) = split_image_content(payload, false);
             Ok(json!({ "content": content, "isError": is_error }))
         }
@@ -484,19 +492,67 @@ pub(crate) fn handle_rpc_line(state: &DaemonState, line: &str) -> Option<Value> 
     handle_rpc_message(state, &parsed)
 }
 
+pub(crate) fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> io::Result<Option<Result<String, ()>>> {
+    let mut buf = Vec::new();
+    let mut oversized = false;
+    loop {
+        let avail = reader.fill_buf()?;
+        if avail.is_empty() {
+            if buf.is_empty() && !oversized {
+                return Ok(None);
+            }
+            break;
+        }
+        if let Some(pos) = avail.iter().position(|&b| b == b'\n') {
+            if !oversized {
+                if buf.len() + pos + 1 <= max_bytes {
+                    buf.extend_from_slice(&avail[..=pos]);
+                } else {
+                    oversized = true;
+                }
+            }
+            reader.consume(pos + 1);
+            break;
+        }
+        let len = avail.len();
+        if !oversized {
+            if buf.len() + len <= max_bytes {
+                buf.extend_from_slice(avail);
+            } else {
+                oversized = true;
+                buf.clear();
+            }
+        }
+        reader.consume(len);
+    }
+    if oversized {
+        return Ok(Some(Err(())));
+    }
+    match String::from_utf8(buf) {
+        Ok(s) => Ok(Some(Ok(s))),
+        Err(_) => Ok(Some(Err(()))),
+    }
+}
+
 pub fn run_mcp_stdio() -> Result<(), String> {
     let _ = start_raw_input_monitor();
     let state = DaemonState::new(String::new(), 0);
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut out = stdout.lock();
+    let mut reader = stdin.lock();
 
-    for line in stdin.lock().lines() {
-        let line = match line {
-            Ok(l) => l,
+    loop {
+        let reply = match read_bounded_line(&mut reader, MAX_RPC_LINE_BYTES) {
+            Ok(None) => break,
+            Ok(Some(Err(()))) => Some(rpc_err(Value::Null, -32600, "Request too large")),
+            Ok(Some(Ok(line))) => handle_rpc_line(&state, &line),
             Err(_) => break,
         };
-        if let Some(reply) = handle_rpc_line(&state, &line) {
+        if let Some(reply) = reply {
             if let Ok(text) = serde_json::to_string(&reply) {
                 let _ = writeln!(out, "{text}");
                 let _ = out.flush();
@@ -652,6 +708,13 @@ mod tests {
         )
         .expect("stop reply");
         assert_eq!(stopped["result"]["isError"], false);
+
+        // Oversized stdio line is rejected without exhausting memory, and next line still succeeds
+        let input = format!("{}\n{{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"ping\"}}\n", "x".repeat(64));
+        let mut cursor = io::Cursor::new(input.into_bytes());
+        assert_eq!(read_bounded_line(&mut cursor, 32).unwrap(), Some(Err(())));
+        let next = read_bounded_line(&mut cursor, 128).unwrap().unwrap().unwrap();
+        assert!(next.contains("\"id\":10"));
 
         // Oversized and malformed lines handled safely without panic
         let huge = "x".repeat(MAX_RPC_LINE_BYTES + 16);

@@ -1540,6 +1540,69 @@ test("opensky_gui_launch attaches error handler when spawn hits ENOENT", async (
   );
 });
 
+test("POST /stop scopes by sessionId and protects another active session", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "opensky-mcp-stop-scope-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const halted = [];
+  const cleared = [];
+  let releaseRun;
+  const bridge = createMcpBridge({
+    userDataDir: dir,
+    state: () => ({
+      busy: false,
+      configured: true,
+      provider: "opencode",
+      model: "hy4-flash",
+      version: "0.9.0",
+      pid: process.pid,
+    }),
+    submit: () => new Promise((r) => (releaseRun = r)),
+    halt: (opts) => halted.push(opts),
+    clearSession: (sid) => cleared.push(sid),
+  });
+  t.after(() => bridge.close());
+  const addr = await bridge.start();
+  const info = JSON.parse(
+    fs.readFileSync(path.join(dir, "mcp-bridge.json"), "utf8"),
+  );
+  const auth = {
+    Authorization: "Bearer " + info.token,
+    "Content-Type": "application/json",
+  };
+  const runRes = await fetch(`http://127.0.0.1:${addr.port}/run`, {
+    method: "POST",
+    headers: { ...auth, "X-Opensky-Session": "sess-owner" },
+    body: JSON.stringify({ text: "long task", waitMs: 0 }),
+  });
+  assert.equal(runRes.status, 202);
+
+  // Different session calling /stop does NOT abort sess-owner
+  const otherStop = await fetch(`http://127.0.0.1:${addr.port}/stop`, {
+    method: "POST",
+    headers: { ...auth, "X-Opensky-Session": "sess-other" },
+    body: JSON.stringify({}),
+  });
+  assert.equal(otherStop.status, 200);
+  const otherJson = await otherStop.json();
+  assert.equal(otherJson.stopped, false);
+  assert.equal(otherJson.reason, "other_session_active");
+  assert.deepEqual(cleared, ["sess-other"]);
+  assert.equal(halted.length, 0);
+
+  // Explicit scope: "all" stops globally
+  const allStop = await fetch(`http://127.0.0.1:${addr.port}/stop`, {
+    method: "POST",
+    headers: { ...auth, "X-Opensky-Session": "sess-other" },
+    body: JSON.stringify({ scope: "all" }),
+  });
+  assert.equal(allStop.status, 200);
+  const allJson = await allStop.json();
+  assert.equal(allJson.stopped, true);
+  assert.equal(allJson.scope, "all");
+  assert.equal(halted.length, 1);
+  releaseRun?.();
+});
+
 test("package.json metadata points exclusively to HJP-520/opendive", () => {
   const pkg = require("../package.json");
   assert.match(String(pkg.repository?.url || ""), /HJP-520\/opendive/);

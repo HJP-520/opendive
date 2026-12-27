@@ -1,5 +1,6 @@
 use serde::Serialize;
-use std::time::Instant;
+use std::sync::{mpsc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
 use windows::Media::Ocr::OcrEngine;
 use windows::Storage::Streams::DataWriter;
@@ -45,13 +46,67 @@ fn is_secret_token(tok: &str) -> bool {
     let lower = clean.to_ascii_lowercase();
     [
         "sk-", "oc_sk_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "xoxb-", "xoxp-", "xoxa-",
-        "xoxr-", "xoxs-",
+        "xoxr-", "xoxs-", "aiza", "aq.", "vck_", "akia", "asia", "gsk_",
     ]
     .iter()
     .any(|p| lower.starts_with(p))
 }
 
+fn contains_secret_substring(s: &str) -> bool {
+    let lower = s.to_ascii_lowercase();
+    for pat in [
+        "sk-", "oc_sk_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "xoxb-", "xoxp-", "xoxa-",
+        "xoxr-", "xoxs-", "aiza", "aq.", "vck_", "akia", "asia", "gsk_",
+    ] {
+        let mut from = 0usize;
+        while let Some(rel) = lower[from..].find(pat) {
+            let start = from + rel;
+            let tail: String = lower[start..]
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+                .collect();
+            if tail.len() >= pat.len() + 6 {
+                return true;
+            }
+            from = start + pat.len();
+        }
+    }
+    false
+}
+
+fn has_otp_context(lower: &str) -> bool {
+    lower.contains("验证码")
+        || lower.contains("verification code")
+        || lower.contains("passcode")
+        || lower.contains("otp")
+        || lower.contains("2fa")
+}
+
+fn has_six_digit_code(s: &str) -> bool {
+    let chars: Vec<char> = s.chars().collect();
+    let mut run = 0usize;
+    for (i, &c) in chars.iter().enumerate() {
+        if c.is_ascii_digit() {
+            run += 1;
+            let next_is_digit = chars.get(i + 1).map(|n| n.is_ascii_digit()).unwrap_or(false);
+            if run == 6 && !next_is_digit {
+                return true;
+            }
+        } else {
+            run = 0;
+        }
+    }
+    false
+}
+
 fn redact_ocr_secrets(text: &str) -> String {
+    let lower_full = text.to_ascii_lowercase();
+    if lower_full.contains("-----begin ") && lower_full.contains("private key") {
+        return "[redacted]".to_string();
+    }
+    if has_otp_context(&lower_full) && has_six_digit_code(text) {
+        return "[redacted]".to_string();
+    }
     let parts: Vec<&str> = text.split(' ').collect();
     let mut out = Vec::with_capacity(parts.len());
     let mut i = 0;
@@ -62,7 +117,7 @@ fn redact_ocr_secrets(text: &str) -> String {
             i += 2;
             continue;
         }
-        if is_secret_token(cur) {
+        if is_secret_token(cur) || contains_secret_substring(cur) {
             out.push("[redacted]");
         } else {
             out.push(cur);
@@ -166,23 +221,144 @@ pub fn map_ocr_box_to_norm(
     (round1(x), round1(y), round1(left), round1(top), round1(w), round1(h))
 }
 
-static OCR_AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+const OCR_TIMEOUT: Duration = Duration::from_millis(5000);
+
+struct OcrJob {
+    bgra: Vec<u8>,
+    width: u32,
+    height: u32,
+    region: Option<NormRegion>,
+    max_lines: usize,
+    reply: mpsc::Sender<Result<(Vec<OcrLine>, bool), &'static str>>,
+}
+
+static OCR_WORKER: OnceLock<Mutex<Option<mpsc::Sender<OcrJob>>>> = OnceLock::new();
+static OCR_AVAILABLE: OnceLock<bool> = OnceLock::new();
+
+fn start_ocr_worker() -> Option<mpsc::Sender<OcrJob>> {
+    let (tx, rx) = mpsc::channel::<OcrJob>();
+    let spawned = std::thread::Builder::new()
+        .name("opensky-ocr-mta".to_string())
+        .stack_size(4 * 1024 * 1024)
+        .spawn(move || {
+            let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            // Accept S_OK (0), S_FALSE (1), or RPC_E_CHANGED_MODE (0x80010106)
+            if hr.is_err() && hr.0 != 0x80010106u32 as i32 {
+                let _ = OCR_AVAILABLE.set(false);
+                return;
+            }
+            let engine = OcrEngine::TryCreateFromUserProfileLanguages().ok();
+            let _ = OCR_AVAILABLE.set(engine.is_some());
+            while let Ok(job) = rx.recv() {
+                let res = match engine.as_ref() {
+                    None => Err("unavailable"),
+                    Some(eng) => {
+                        let run_inner = || -> windows::core::Result<(Vec<OcrLine>, bool)> {
+                            let writer = DataWriter::new()?;
+                            writer.WriteBytes(&job.bgra)?;
+                            let buffer = writer.DetachBuffer()?;
+                            let bitmap = SoftwareBitmap::CreateCopyFromBuffer(
+                                &buffer,
+                                BitmapPixelFormat::Bgra8,
+                                job.width as i32,
+                                job.height as i32,
+                            )?;
+                            let result = eng.RecognizeAsync(&bitmap)?.get()?;
+                            let lines = result.Lines()?;
+                            let count = lines.Size()? as usize;
+                            let limit = job.max_lines.max(1);
+                            let mut items = Vec::with_capacity(count.min(limit));
+                            let mut truncated = false;
+                            for i in 0..count {
+                                if items.len() >= limit {
+                                    truncated = true;
+                                    break;
+                                }
+                                let line = lines.GetAt(i as u32)?;
+                                let text = line.Text()?.to_string();
+                                let normalized = normalize_ocr_line(&text);
+                                if normalized.is_empty() {
+                                    continue;
+                                }
+                                let words = line.Words()?;
+                                let wcount = words.Size()? as usize;
+                                let mut min_x = f64::INFINITY;
+                                let mut min_y = f64::INFINITY;
+                                let mut max_x = f64::NEG_INFINITY;
+                                let mut max_y = f64::NEG_INFINITY;
+                                for j in 0..wcount {
+                                    if let Ok(word) = words.GetAt(j as u32) {
+                                        if let Ok(r) = word.BoundingRect() {
+                                            min_x = min_x.min(r.X as f64);
+                                            min_y = min_y.min(r.Y as f64);
+                                            max_x = max_x.max((r.X + r.Width) as f64);
+                                            max_y = max_y.max((r.Y + r.Height) as f64);
+                                        }
+                                    }
+                                }
+                                if !min_x.is_finite() || !min_y.is_finite() {
+                                    continue;
+                                }
+                                let (x, y, left, top, w, h) = map_ocr_box_to_norm(
+                                    min_x,
+                                    min_y,
+                                    (max_x - min_x).max(0.0),
+                                    (max_y - min_y).max(0.0),
+                                    job.width as f64,
+                                    job.height as f64,
+                                    job.region,
+                                );
+                                items.push(OcrLine {
+                                    text: normalized,
+                                    x,
+                                    y,
+                                    left,
+                                    top,
+                                    w,
+                                    h,
+                                });
+                            }
+                            Ok((items, truncated))
+                        };
+                        run_inner().map_err(|_| "error")
+                    }
+                };
+                let _ = job.reply.send(res);
+            }
+        });
+    if spawned.is_ok() {
+        Some(tx)
+    } else {
+        None
+    }
+}
+
+fn ocr_sender() -> Option<mpsc::Sender<OcrJob>> {
+    let slot = OCR_WORKER.get_or_init(|| Mutex::new(None));
+    let mut guard = slot.lock().ok()?;
+    if let Some(ref tx) = *guard {
+        return Some(tx.clone());
+    }
+    let tx = start_ocr_worker()?;
+    *guard = Some(tx.clone());
+    Some(tx)
+}
+
+fn reset_ocr_worker() {
+    if let Some(slot) = OCR_WORKER.get() {
+        if let Ok(mut guard) = slot.lock() {
+            *guard = None;
+        }
+    }
+}
 
 pub fn ocr_available() -> bool {
-    *OCR_AVAILABLE.get_or_init(|| {
-        std::thread::Builder::new()
-            .name("opensky-ocr-probe".to_string())
-            .stack_size(4 * 1024 * 1024)
-            .spawn(|| {
-                unsafe {
-                    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-                }
-                OcrEngine::TryCreateFromUserProfileLanguages().is_ok()
-            })
-            .ok()
-            .and_then(|h| h.join().ok())
-            .unwrap_or(false)
-    })
+    if let Some(&cached) = OCR_AVAILABLE.get() {
+        return cached;
+    }
+    let _ = ocr_sender();
+    std::thread::sleep(Duration::from_millis(20));
+    OCR_AVAILABLE.get().copied().unwrap_or(false)
 }
 
 pub fn recognize_bgra(
@@ -217,92 +393,40 @@ pub fn recognize_bgra(
         bgra[..pixel_count * 4].to_vec()
     };
 
-    // Run ALL WinRT OcrEngine calls strictly inside a dedicated 4MB MTA thread
-    // so callers never touch WinRT on arbitrary/uninitialized or small-stack threads.
-    let worker = std::thread::Builder::new()
-        .name("opensky-ocr-mta".to_string())
-        .stack_size(4 * 1024 * 1024)
-        .spawn(move || -> Result<(Vec<OcrLine>, bool), &'static str> {
-            unsafe {
-                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            }
-            let engine = match OcrEngine::TryCreateFromUserProfileLanguages() {
-                Ok(e) => e,
-                Err(_) => return Err("unavailable"),
-            };
-            let run_inner = || -> windows::core::Result<(Vec<OcrLine>, bool)> {
-                let writer = DataWriter::new()?;
-                writer.WriteBytes(&owned_input)?;
-                let buffer = writer.DetachBuffer()?;
-                let bitmap = SoftwareBitmap::CreateCopyFromBuffer(
-                    &buffer,
-                    BitmapPixelFormat::Bgra8,
-                    eff_w as i32,
-                    eff_h as i32,
-                )?;
-                let result = engine.RecognizeAsync(&bitmap)?.get()?;
-                let lines = result.Lines()?;
-                let count = lines.Size()? as usize;
-                let limit = max_lines.max(1);
-                let mut items = Vec::with_capacity(count.min(limit));
-                let mut truncated = false;
-                for i in 0..count {
-                    if items.len() >= limit {
-                        truncated = true;
-                        break;
-                    }
-                    let line = lines.GetAt(i as u32)?;
-                    let text = line.Text()?.to_string();
-                    let normalized = normalize_ocr_line(&text);
-                    if normalized.is_empty() {
-                        continue;
-                    }
-                    let words = line.Words()?;
-                    let wcount = words.Size()? as usize;
-                    let mut min_x = f64::INFINITY;
-                    let mut min_y = f64::INFINITY;
-                    let mut max_x = f64::NEG_INFINITY;
-                    let mut max_y = f64::NEG_INFINITY;
-                    for j in 0..wcount {
-                        if let Ok(word) = words.GetAt(j as u32) {
-                            if let Ok(r) = word.BoundingRect() {
-                                min_x = min_x.min(r.X as f64);
-                                min_y = min_y.min(r.Y as f64);
-                                max_x = max_x.max((r.X + r.Width) as f64);
-                                max_y = max_y.max((r.Y + r.Height) as f64);
-                            }
-                        }
-                    }
-                    if !min_x.is_finite() || !min_y.is_finite() {
-                        continue;
-                    }
-                    let (x, y, left, top, w, h) = map_ocr_box_to_norm(
-                        min_x,
-                        min_y,
-                        (max_x - min_x).max(0.0),
-                        (max_y - min_y).max(0.0),
-                        eff_w as f64,
-                        eff_h as f64,
-                        region,
-                    );
-                    items.push(OcrLine {
-                        text: normalized,
-                        x,
-                        y,
-                        left,
-                        top,
-                        w,
-                        h,
-                    });
-                }
-                Ok((items, truncated))
-            };
-            run_inner().map_err(|_| "error")
-        });
+    let Some(tx) = ocr_sender() else {
+        return OcrOutput {
+            status: "error",
+            items: Vec::new(),
+            truncated: false,
+            ocr_ms: elapsed_ms(start),
+        };
+    };
+    let (reply_tx, reply_rx) = mpsc::channel();
+    let job = OcrJob {
+        bgra: owned_input,
+        width: eff_w,
+        height: eff_h,
+        region,
+        max_lines,
+        reply: reply_tx,
+    };
+    if tx.send(job).is_err() {
+        reset_ocr_worker();
+        return OcrOutput {
+            status: "error",
+            items: Vec::new(),
+            truncated: false,
+            ocr_ms: elapsed_ms(start),
+        };
+    }
 
-    let run = match worker {
-        Ok(handle) => handle.join().unwrap_or(Err("error")),
-        Err(_) => Err("error"),
+    let run = match reply_rx.recv_timeout(OCR_TIMEOUT) {
+        Ok(res) => res,
+        Err(mpsc::RecvTimeoutError::Timeout) => Err("timeout"),
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            reset_ocr_worker();
+            Err("error")
+        }
     };
 
     match run {
@@ -385,6 +509,24 @@ mod tests {
         assert_eq!(
             normalize_ocr_line("Authorization: Bearer eyJhbGciOiJIUzI1NiJ9"),
             "Authorization: [redacted]"
+        );
+        assert_eq!(
+            normalize_ocr_line("Key AIzaSyB1234567890abcdefghijklmnop"),
+            "Key [redacted]"
+        );
+        assert_eq!(
+            normalize_ocr_line("AWS AKIAIOSFODNN7EXAMPLE here"),
+            "AWS [redacted] here"
+        );
+        assert_eq!(
+            normalize_ocr_line("Groq gsk_1234567890abcdef1234 ok"),
+            "Groq [redacted] ok"
+        );
+        assert_eq!(normalize_ocr_line("密钥sk-1234567890abcdef"), "[redacted]");
+        assert_eq!(normalize_ocr_line("您的验证码是 482910"), "[redacted]");
+        assert_eq!(
+            normalize_ocr_line("-----BEGIN RSA PRIVATE KEY-----"),
+            "[redacted]"
         );
         assert_eq!(normalize_ocr_line("   \n\t  "), "");
     }

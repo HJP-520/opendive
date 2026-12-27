@@ -182,6 +182,12 @@ pub fn invalidate_session_leases(keep_session: &str) {
     }
 }
 
+pub fn invalidate_single_session_leases(session_id: &str) {
+    if let Ok(mut map) = lease_store().lock() {
+        map.remove(session_id);
+    }
+}
+
 pub fn clear_all_leases() {
     if let Ok(mut map) = lease_store().lock() {
         map.clear();
@@ -773,15 +779,50 @@ pub fn sanitize_label(raw: &str) -> String {
         return String::new();
     }
     let lower = trimmed.to_ascii_lowercase();
-    if lower.contains("password")
-        || lower.contains("passcode")
-        || lower.contains("api key")
-        || lower.contains("sk-")
-        || lower.contains("bearer ")
+    if [
+        "password",
+        "passcode",
+        "api key",
+        "secret",
+        "token",
+        "sk-",
+        "oc_sk_",
+        "ghp_",
+        "gho_",
+        "aiza",
+        "akia",
+        "asia",
+        "gsk_",
+        "vck_",
+        "private key",
+        "bearer ",
+        "密码",
+        "口令",
+        "验证码",
+        "密钥",
+    ]
+    .iter()
+    .any(|p| lower.contains(p))
         || trimmed.contains('@')
         || trimmed.contains("://")
     {
         return String::new();
+    }
+    let has_otp = lower.contains("otp") || lower.contains("2fa") || lower.contains("code");
+    if has_otp {
+        let mut run = 0usize;
+        let chars: Vec<char> = trimmed.chars().collect();
+        for (i, &c) in chars.iter().enumerate() {
+            if c.is_ascii_digit() {
+                run += 1;
+                let next_digit = chars.get(i + 1).map(|n| n.is_ascii_digit()).unwrap_or(false);
+                if run == 6 && !next_digit {
+                    return String::new();
+                }
+            } else {
+                run = 0;
+            }
+        }
     }
     trimmed
         .chars()
@@ -811,7 +852,11 @@ unsafe fn get_uia_session() -> Option<(
         if let Some(ref s) = *slot.borrow() {
             return Some((s.uia.clone(), s.walker.clone(), s.cache.clone()));
         }
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
+        // Accept S_OK (0), S_FALSE (1), or RPC_E_CHANGED_MODE (thread already STA).
+        if hr.is_err() && hr.0 != 0x80010106u32 as i32 {
+            return None;
+        }
         let uia: IUIAutomation =
             CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
         let cache = uia.CreateCacheRequest().ok()?;

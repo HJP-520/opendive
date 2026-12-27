@@ -64,39 +64,9 @@ $uiaDec = [IO.Compression.GZipStream]::new($uiaMs, [IO.Compression.CompressionMo
 $uiaReader = [IO.StreamReader]::new($uiaDec, [Text.Encoding]::UTF8)
 $uiaSource = $uiaReader.ReadToEnd()
 $uiaReader.Dispose(); $uiaDec.Dispose(); $uiaMs.Dispose()
-$loaded = $false
-if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
-  try {
-    $cacheDir = [IO.Path]::Combine($env:LOCALAPPDATA, 'Opensky', 'cache')
-    $sha = [Security.Cryptography.SHA256]::Create()
-    try {
-      $hashBytes = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($uiaSource))
-      $hash = [BitConverter]::ToString($hashBytes).Replace('-', '').ToLowerInvariant().Substring(0, 16)
-    } finally {
-      $sha.Dispose()
-    }
-    $dll = [IO.Path]::Combine($cacheDir, "opensky-uia-$hash.dll")
-    if (-not (Test-Path -LiteralPath $dll)) {
-      [void][IO.Directory]::CreateDirectory($cacheDir)
-      $tmp = [IO.Path]::Combine($cacheDir, "opensky-uia-$hash-$([Guid]::NewGuid().ToString('N')).dll")
-      Add-Type -OutputAssembly $tmp -ReferencedAssemblies $references -TypeDefinition $uiaSource
-      try {
-        [IO.File]::Move($tmp, $dll)
-      } catch {
-        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
-      }
-    }
-    if (Test-Path -LiteralPath $dll) {
-      [void][Reflection.Assembly]::LoadFrom($dll)
-      $loaded = $null -ne ('ActiveWindow' -as [type])
-    }
-  } catch {
-    $loaded = $false
-  }
-}
-if (-not $loaded) {
-  Add-Type -ReferencedAssemblies $references -TypeDefinition $uiaSource
-}
+# Always compile the PowerShell fallback UIA source in memory instead of
+# loading an unverified DLL from a user-writable cache directory.
+Add-Type -ReferencedAssemblies $references -TypeDefinition $uiaSource
 while ($true) {
   $line = [Console]::ReadLine()
   if ($null -eq $line) { exit 0 }

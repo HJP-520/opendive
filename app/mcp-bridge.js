@@ -122,6 +122,7 @@ function createMcpBridge({
   halt,
   observe,
   waitFor = null,
+  clearSession = null,
   notes,
   playbooks = null,
   diagnostics = null,
@@ -776,14 +777,46 @@ function createMcpBridge({
     }
     if (req.method === "POST" && pathname === "/stop") {
       try {
-        await halt();
-        if (activeTask)
+        const body = await readJson(req).catch(() => ({}));
+        const reqSession = normalizeSessionId(
+          req.headers["x-opensky-session"] || body.sessionId,
+        );
+        const scope =
+          body.scope === "all" ? "all" : reqSession ? "session" : "all";
+        if (
+          scope === "session" &&
+          activeTask &&
+          activeTask.sessionId &&
+          activeTask.sessionId !== reqSession
+        ) {
+          clearSession?.(reqSession);
+          return sendJson(res, 200, {
+            ok: true,
+            stopped: false,
+            scope: "session",
+            sessionId: reqSession,
+            reason: "other_session_active",
+          });
+        }
+        await halt({ sessionId: reqSession, scope });
+        if (
+          activeTask &&
+          (scope === "all" ||
+            !activeTask.sessionId ||
+            activeTask.sessionId === reqSession)
+        ) {
           settleTask(activeTask, {
             ok: false,
             kind: "stopped",
             text: "Stopped",
           });
-        return sendJson(res, 200, { ok: true, stopped: true });
+        }
+        return sendJson(res, 200, {
+          ok: true,
+          stopped: true,
+          scope,
+          ...(reqSession ? { sessionId: reqSession } : {}),
+        });
       } catch (error) {
         return sendJson(res, 500, { ok: false, error: error.message });
       }

@@ -562,10 +562,21 @@ const TOOLS = [
   {
     name: "opensky_stop",
     description:
-      "Immediately stop any active Opensky GUI task, release held input, and cancel pending operations.",
+      "Immediately stop any active Opensky GUI task, release held input, and cancel pending operations. Pass scope='session' with sessionId to clear only that session.",
     inputSchema: {
       type: "object",
-      properties: {},
+      properties: {
+        sessionId: {
+          type: "string",
+          description: "Optional session identifier to scope the stop request.",
+        },
+        scope: {
+          type: "string",
+          enum: ["session", "all"],
+          description:
+            "Stop only the given session ('session') or halt globally ('all').",
+        },
+      },
       additionalProperties: false,
     },
   },
@@ -1077,10 +1088,21 @@ function createHandlers({
         env,
       );
     },
-    async opensky_stop() {
+    async opensky_stop({ sessionId = null, scope = null } = {}) {
       const bridge = await liveEndpoint();
       if (bridge) {
-        const res = await requestBridge(bridge.info, "POST", "/stop", {}, 5000);
+        const body = {};
+        if (scope === "session" || scope === "all") body.scope = scope;
+        if (sessionId) body.sessionId = sessionId;
+        const sid = sessionId || normalizedDefaultSession || null;
+        const res = await requestBridge(
+          bridge.info,
+          "POST",
+          "/stop",
+          body,
+          5000,
+          sid,
+        );
         return { ok: true, method: "bridge", ...res.data };
       }
       if (!path.isAbsolute(guiPath) || fs.existsSync(guiPath)) {
