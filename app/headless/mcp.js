@@ -412,6 +412,26 @@ const TOOLS = [
           description:
             "Include a post-execution JPEG desktop screenshot in the MCP response (default false).",
         },
+        includeControls: {
+          type: "boolean",
+          description:
+            "Return post-action sanitized UIA controls and a fresh controlsLeaseId directly in the opensky_act response to skip a follow-up observe call (default false).",
+        },
+        compactControls: {
+          type: "boolean",
+          description:
+            "Include token-compact single-line digest (controlsCompact) when includeControls is true.",
+        },
+        diffControls: {
+          type: "boolean",
+          description:
+            "Include semantic control diff (controlsDiff) against the session's previous observation when includeControls is true.",
+        },
+        controlQuery: {
+          type: "string",
+          description:
+            "Optional semantic filter (AND tokens, e.g. 'role:btn save') applied to returned post-action controls without invalidating leased controlId handles.",
+        },
         dryRun: {
           type: "boolean",
           description:
@@ -911,6 +931,10 @@ function createHandlers({
       autoLaunch = true,
       waitMs = 30000,
       includeImage = false,
+      includeControls = false,
+      compactControls = false,
+      diffControls = false,
+      controlQuery = null,
       dryRun = false,
       sourceFrameId = null,
       controlsLeaseId = null,
@@ -947,6 +971,12 @@ function createHandlers({
           steps,
           waitMs: timeout,
           includeImage: wantImage,
+          ...(!dryRun && includeControls ? { includeControls: true } : {}),
+          ...(!dryRun && compactControls ? { compactControls: true } : {}),
+          ...(!dryRun && diffControls ? { diffControls: true } : {}),
+          ...(!dryRun && typeof controlQuery === "string" && controlQuery.trim()
+            ? { controlQuery: controlQuery.trim() }
+            : {}),
           dryRun: Boolean(dryRun),
           ...(sourceFrameId != null ? { sourceFrameId } : {}),
           ...(controlsLeaseId != null ? { controlsLeaseId } : {}),

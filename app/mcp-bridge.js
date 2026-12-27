@@ -920,6 +920,19 @@ function createMcpBridge({
           error: "Invalid controlsLeaseId.",
         });
       }
+      let actControlQuery = null;
+      if (body.controlQuery != null && body.controlQuery !== "") {
+        if (
+          typeof body.controlQuery !== "string" ||
+          body.controlQuery.trim().length > 160
+        ) {
+          return sendJson(res, 400, {
+            ok: false,
+            error: "Invalid controlQuery.",
+          });
+        }
+        actControlQuery = body.controlQuery.trim() || null;
+      }
       if (Boolean(body.dryRun)) {
         try {
           const preview = await act(body.steps, {
@@ -961,6 +974,10 @@ function createMcpBridge({
       Promise.resolve(
         act(body.steps, {
           includeImage: Boolean(body.includeImage),
+          ...(body.includeControls ? { includeControls: true } : {}),
+          ...(body.compactControls ? { compactControls: true } : {}),
+          ...(body.diffControls ? { diffControls: true } : {}),
+          ...(actControlQuery ? { controlQuery: actControlQuery } : {}),
           dryRun: false,
           ...(sourceFrameId !== null ? { sourceFrameId } : {}),
           ...(controlsLeaseId !== null ? { controlsLeaseId } : {}),
@@ -982,6 +999,16 @@ function createMcpBridge({
             blockingModal,
             imeComposing,
             timings,
+            controls,
+            controlsReturned,
+            controlsTruncated,
+            controlsLeaseId,
+            controlsFrameId,
+            controlQuery: resControlQuery,
+            controlsCompact,
+            controlsDiff,
+            loopWarning,
+            recovery,
             sessionId: resSessionId,
             ...rest
           } = resPayload || {};
@@ -998,6 +1025,18 @@ function createMcpBridge({
             ...(blockingModal !== undefined ? { blockingModal } : {}),
             ...(imeComposing !== undefined ? { imeComposing } : {}),
             ...(timings !== undefined ? { timings } : {}),
+            ...(controls !== undefined ? { controls } : {}),
+            ...(controlsReturned !== undefined ? { controlsReturned } : {}),
+            ...(controlsTruncated !== undefined ? { controlsTruncated } : {}),
+            ...(controlsLeaseId !== undefined ? { controlsLeaseId } : {}),
+            ...(controlsFrameId !== undefined ? { controlsFrameId } : {}),
+            ...(resControlQuery !== undefined
+              ? { controlQuery: resControlQuery }
+              : {}),
+            ...(controlsCompact !== undefined ? { controlsCompact } : {}),
+            ...(controlsDiff !== undefined ? { controlsDiff } : {}),
+            ...(loopWarning !== undefined ? { loopWarning } : {}),
+            ...(recovery !== undefined ? { recovery } : {}),
             ...(resSessionId !== undefined ? { sessionId: resSessionId } : {}),
             ...(imageDataUrl ? { imageDataUrl } : {}),
           };

@@ -279,6 +279,10 @@ function createMcpController(deps) {
     steps,
     {
       includeImage = false,
+      includeControls = false,
+      compactControls = false,
+      diffControls = false,
+      controlQuery = null,
       dryRun = false,
       sourceFrameId = null,
       controlsLeaseId = null,
@@ -292,6 +296,14 @@ function createMcpController(deps) {
         sessionId,
       });
     const session = getSession(sessionId);
+    const prevControlsList =
+      includeControls && diffControls
+        ? (session.controlLeases.latest()?.list ?? null)
+        : null;
+    const cleanActQuery =
+      typeof controlQuery === "string" && controlQuery.trim()
+        ? controlQuery.trim()
+        : null;
     const validatedSteps = validate(steps, { requireEffect: true });
     const resolved = resolveControlSteps(validatedSteps, {
       sourceFrameId,
@@ -478,6 +490,56 @@ function createMcpController(deps) {
       }
       if (token !== getEpoch())
         return { ok: false, kind: "stopped", text: "Stopped" };
+      let postControlsPayload = {};
+      let postControlsMs = 0;
+      if (includeControls) {
+        const ctrlT0 = performance.now();
+        try {
+          const bounds = guard.bounds();
+          const raw =
+            bounds && typeof guard.access?.run === "function"
+              ? await guard.access.run("snapshot")
+              : null;
+          const items = raw && bounds ? controlMap(raw, bounds, false) : [];
+          const lease = session.controlLeases.save({
+            frameId: snapshotPayload.frameId ?? null,
+            lastImageFrameId: session.frameRing.latest()?.frameId ?? null,
+            items,
+            truncated: Boolean(raw?.truncated),
+            windowId: raw?.window || (driver.active?.() ?? ""),
+            activeApp: actAppName,
+            capturedAt: Date.now(),
+            mode: "interactive",
+          });
+          const visibleList = cleanActQuery
+            ? filterControls(lease.list, cleanActQuery)
+            : lease.list;
+          postControlsPayload = {
+            controls: visibleList,
+            ...(cleanActQuery ? { controlQuery: cleanActQuery } : {}),
+            ...(compactControls
+              ? { controlsCompact: formatCompactControls(visibleList) }
+              : {}),
+            ...(diffControls && prevControlsList
+              ? {
+                  controlsDiff: diffControlLists(prevControlsList, visibleList),
+                }
+              : {}),
+            controlsReturned: visibleList.length,
+            controlsTruncated: lease.truncated,
+            controlsLeaseId: lease.leaseId,
+            controlsFrameId: lease.frameId ?? null,
+          };
+        } catch {
+          postControlsPayload = {
+            controls: [],
+            controlsReturned: 0,
+            controlsTruncated: false,
+          };
+        } finally {
+          postControlsMs = performance.now() - ctrlT0;
+        }
+      }
       timings.totalMs = performance.now() - actStarted;
       const roundedTimings = {
         parkMs: roundMs(timings.parkMs),
@@ -486,6 +548,7 @@ function createMcpController(deps) {
         inputMs: roundMs(timings.inputMs),
         settleMs: roundMs(timings.settleMs),
         postImageMs: roundMs(timings.postImageMs),
+        ...(includeControls ? { postControlsMs: roundMs(postControlsMs) } : {}),
         totalMs: roundMs(timings.totalMs),
         steps: timings.steps,
       };
@@ -514,6 +577,7 @@ function createMcpController(deps) {
         ...(sessionId ? { sessionId: session.id } : {}),
         ...(notice ? { notice } : {}),
         ...snapshotPayload,
+        ...postControlsPayload,
       };
     } catch (e) {
       if (token === getEpoch()) stopTask(e.message);

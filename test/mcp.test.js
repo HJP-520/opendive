@@ -1201,11 +1201,19 @@ test("MCP v0.9.9+ extensions: diagnostics, skeleton/subtree observe, headless ac
             effect: "none",
           },
         ],
+        includeControls: true,
+        compactControls: true,
+        diffControls: true,
+        controlQuery: "role:btn save",
       },
     },
   });
   const actPayload = JSON.parse(actRes.result.content[0].text);
   assert.equal(actCalls[0].steps[0].headless, true);
+  assert.equal(actCalls[0].opts.includeControls, true);
+  assert.equal(actCalls[0].opts.compactControls, true);
+  assert.equal(actCalls[0].opts.diffControls, true);
+  assert.equal(actCalls[0].opts.controlQuery, "role:btn save");
   assert.equal(actPayload.outcome, "confirmed");
   assert.equal(actPayload.verification.controlStateChanged, true);
 

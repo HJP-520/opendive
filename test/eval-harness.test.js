@@ -329,6 +329,20 @@ test(
     assert.equal(filteredMeta.controlQuery, "__impossible_control_xyz__");
     assert.equal(filteredMeta.controls.length, 0);
 
+    const actCtrl = await sendRpc(25, "tools/call", {
+      name: "opensky_act",
+      arguments: {
+        steps: [{ action: "wait", ms: 10, effect: "none" }],
+        includeControls: true,
+        compactControls: true,
+        sessionId: "stdio-act-ctrl",
+      },
+    });
+    assert.equal(actCtrl.result.isError, false);
+    const actCtrlMeta = JSON.parse(actCtrl.result.content[0].text);
+    assert.ok(Array.isArray(actCtrlMeta.controls));
+    assert.ok(actCtrlMeta.controlsLeaseId >= 1);
+
     const obs = await sendRpc(3, "tools/call", {
       name: "opensky_observe",
       arguments: {

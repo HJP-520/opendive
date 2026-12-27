@@ -89,6 +89,10 @@ fn tool_definitions() -> Value {
                     "sourceFrameId": { "type": "integer", "minimum": 1 },
                     "controlsLeaseId": { "type": "integer", "minimum": 1 },
                     "includeImage": { "type": "boolean" },
+                    "includeControls": { "type": "boolean" },
+                    "compactControls": { "type": "boolean" },
+                    "diffControls": { "type": "boolean" },
+                    "controlQuery": { "type": "string" },
                     "displayId": { "type": "integer" },
                     "sessionId": { "type": "string" }
                 },

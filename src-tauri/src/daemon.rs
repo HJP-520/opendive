@@ -838,6 +838,13 @@ pub(crate) struct ActRequest {
     pub display_id: Option<i64>,
     #[serde(default)]
     pub include_image: bool,
+    #[serde(default)]
+    pub include_controls: bool,
+    #[serde(default)]
+    pub compact_controls: bool,
+    #[serde(default)]
+    pub diff_controls: bool,
+    pub control_query: Option<String>,
     pub verify: Option<bool>,
     pub session_id: Option<String>,
 }
@@ -1501,6 +1508,11 @@ pub(crate) fn exec_act(state: &DaemonState, raw_sid: &str, req: &ActRequest) -> 
         return (400, json!({ "ok": false, "error": "Invalid sessionId." }));
     }
     let epoch = epoch_seq();
+    let prev_controls = if !req.dry_run && req.include_controls && req.diff_controls {
+        latest_controls_for_session(raw_sid)
+    } else {
+        None
+    };
     let mut source_frame: Option<RingFrame> = None;
     if let Some(fid) = req.source_frame_id {
         let Some(frame) = state.get_frame(raw_sid, fid) else {
@@ -1917,6 +1929,48 @@ pub(crate) fn exec_act(state: &DaemonState, raw_sid: &str, req: &ActRequest) -> 
     }
 
     let total_ms = (act_start.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0;
+    let mut controls_payload: Option<Value> = None;
+    let mut post_controls_ms: Option<f64> = None;
+    if req.include_controls && epoch_seq() == epoch {
+        let (raw_controls, cms, controls_truncated, lease_id) =
+            snapshot_controls_for_session(raw_sid, 96, epoch, frame_id_opt, false);
+        post_controls_ms = Some(cms);
+        let q_trim = req
+            .control_query
+            .as_deref()
+            .map(str::trim)
+            .filter(|q| !q.is_empty());
+        let visible_controls = match q_trim {
+            Some(q) => filter_controls(&raw_controls, q),
+            None => raw_controls,
+        };
+        let mut cobj = json!({
+            "controlsReturned": visible_controls.len(),
+            "controlsTruncated": controls_truncated,
+            "controlsLeaseId": lease_id,
+            "controlsMs": cms,
+        });
+        if let Some(q) = q_trim {
+            cobj["controlQuery"] = json!(q);
+        }
+        if req.compact_controls {
+            cobj["controlsCompact"] = json!(format_compact_controls(&visible_controls));
+        }
+        if let Some(ref prev) = prev_controls {
+            cobj["controlsDiff"] =
+                serde_json::to_value(diff_controls(prev, &visible_controls)).unwrap_or(Value::Null);
+        }
+        if let Some(fid) = frame_id_opt {
+            cobj["controlsFrameId"] = json!(fid);
+        }
+        cobj["controls"] = serde_json::to_value(visible_controls).unwrap_or(json!([]));
+        controls_payload = Some(cobj);
+    }
+    let timings_obj = if let Some(cms) = post_controls_ms {
+        json!({ "totalMs": total_ms, "controlsMs": cms })
+    } else {
+        json!({ "totalMs": total_ms })
+    };
     let summary = req
         .steps
         .iter()
@@ -1936,7 +1990,7 @@ pub(crate) fn exec_act(state: &DaemonState, raw_sid: &str, req: &ActRequest) -> 
         "sourceDhashDistance": source_dhash_distance,
         "diff": diff_res,
         "frameId": frame_id_opt,
-        "timings": { "totalMs": total_ms },
+        "timings": timings_obj,
     });
     let task_id = state.record_task(
         raw_sid,
@@ -1961,8 +2015,13 @@ pub(crate) fn exec_act(state: &DaemonState, raw_sid: &str, req: &ActRequest) -> 
         "dhashDistance": dhash_dist,
         "sourceDhashDistance": source_dhash_distance,
         "diff": diff_res,
-        "timings": { "totalMs": total_ms },
+        "timings": timings_obj,
     });
+    if let (Some(dst), Some(Value::Object(src))) = (resp.as_object_mut(), controls_payload) {
+        for (k, v) in src {
+            dst.insert(k, v);
+        }
+    }
     if let Some(fid) = frame_id_opt {
         resp["frameId"] = json!(fid);
     }
@@ -2937,6 +2996,20 @@ mod tests {
         assert_eq!(sc_live, 403);
         assert_eq!(bc_live["kind"], "approval_required");
         assert_eq!(bc_live["approvalKind"], "send");
+
+        // Post-action UIA snapshot + compact + diff directly on POST /act
+        let (sa_ctrl, ba_ctrl) = send_http(
+            port,
+            "POST",
+            "/act",
+            &[("Authorization", &auth), ("X-Opensky-Session", "act-ctrl")],
+            r#"{"steps":[{"action":"wait","ms":10,"effect":"none"}],"includeControls":true,"compactControls":true,"diffControls":true}"#,
+        );
+        assert_eq!(sa_ctrl, 200);
+        assert!(ba_ctrl["controls"].is_array());
+        assert!(ba_ctrl["controlsCompact"].is_string());
+        assert!(ba_ctrl["controlsLeaseId"].as_u64().unwrap_or(0) >= 1);
+        assert!(ba_ctrl["timings"]["controlsMs"].is_number());
 
         // Recovery hint unit matrix
         assert!(build_recovery_hint("confirmed", "done", false, None, false).is_none());
