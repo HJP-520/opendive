@@ -1293,6 +1293,37 @@ fn snapshot_controls_inner(
     (out, ms, truncated, lease_id)
 }
 
+/// Single-point UIA probe for local cost classification of raw coordinate clicks.
+/// Returns `(role, raw_name)` strictly for in-process safety checks (never sent over IPC).
+pub fn probe_control_at(nx: f64, ny: f64, monitor: (i32, i32, i32, i32)) -> Option<(String, String)> {
+    let (mx, my, mw, mh) = monitor;
+    if mw <= 0 || mh <= 0 || !nx.is_finite() || !ny.is_finite() {
+        return None;
+    }
+    let px = mx + ((nx.clamp(0.0, 1000.0) / 1000.0) * (mw as f64)).round() as i32;
+    let py = my + ((ny.clamp(0.0, 1000.0) / 1000.0) * (mh as f64)).round() as i32;
+    unsafe {
+        let (uia, _walker, cache) = get_uia_session()?;
+        let el = uia
+            .ElementFromPointBuildCache(POINT { x: px, y: py }, &cache)
+            .ok()?;
+        let is_pw = el.CachedIsPassword().map(|b| b.as_bool()).unwrap_or(false);
+        if is_pw {
+            return Some(("password".to_string(), "password".to_string()));
+        }
+        let ctype = el.CachedControlType().map(|c| c.0).unwrap_or(0);
+        let role = role_for_control_type(ctype).unwrap_or("").to_string();
+        let name = el
+            .CachedName()
+            .unwrap_or_else(|_| BSTR::new())
+            .to_string();
+        if role.is_empty() && name.trim().is_empty() {
+            return None;
+        }
+        Some((role, name))
+    }
+}
+
 pub fn lease_rect_matches(expected: RECT, live: RECT, tol_px: i32) -> bool {
     (live.left - expected.left).abs() <= tol_px
         && (live.top - expected.top).abs() <= tol_px

@@ -1526,6 +1526,20 @@ test("MCP bridge preserves task meta without imageDataUrl, redacts /run summary,
   assert.equal("imageDataUrl" in actTaskJson.task, false);
 });
 
+test("opensky_gui_launch attaches error handler when spawn hits ENOENT", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "opensky-mcp-enoent-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const mcp = createMcpServer({
+    guiPath: "nonexistent-opensky-binary-xyz-99999",
+    bridgeFile: path.join(dir, "mcp-bridge.json"),
+    env: {},
+  });
+  await assert.rejects(
+    () => mcp.handlers.opensky_gui_launch({ waitMs: 1000 }),
+    /did not expose its local bridge/,
+  );
+});
+
 test("package.json metadata points exclusively to HJP-520/opendive", () => {
   const pkg = require("../package.json");
   assert.match(String(pkg.repository?.url || ""), /HJP-520\/opendive/);

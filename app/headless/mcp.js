@@ -761,6 +761,7 @@ function createHandlers({
       stdio: "ignore",
       windowsHide: false,
     });
+    child.on("error", () => {});
     child.unref();
     return child;
   },
@@ -775,6 +776,7 @@ function createHandlers({
       stdio: "ignore",
       windowsHide: true,
     });
+    child.on("error", () => {});
     child.unref();
     return child;
   },

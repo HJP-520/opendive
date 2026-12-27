@@ -33,8 +33,9 @@ use crate::uia_native::{
     active_lease_session_count, clear_all_leases, diff_controls, filter_controls,
     format_compact_controls, front_app, headless_click_leased, headless_set_value_leased,
     invalidate_session_leases, focus_window_by_query, latest_controls_for_session,
-    list_visible_windows, match_visible_windows, probe_controls, process_memory_mb,
-    resolve_lease_checked, snapshot_controls_for_session, HeadlessOutcome, LeasedControl,
+    list_visible_windows, match_visible_windows, probe_control_at, probe_controls,
+    process_memory_mb, resolve_lease_checked, snapshot_controls_for_session, HeadlessOutcome,
+    LeasedControl,
 };
 
 const MAX_BODY_BYTES: usize = 64 * 1024;
@@ -1132,8 +1133,8 @@ fn classify_act_outcome(mutates_desktop: bool, diff_changed: Option<bool>) -> (b
         return (true, "done", "confirmed");
     }
     match diff_changed {
-        Some(false) => (false, "notice", "unverified"),
-        _ => (true, "done", "confirmed"),
+        Some(true) => (true, "done", "confirmed"),
+        Some(false) | None => (false, "notice", "unverified"),
     }
 }
 
@@ -1569,28 +1570,64 @@ pub(crate) fn exec_act(state: &DaemonState, raw_sid: &str, req: &ActRequest) -> 
         }
     };
 
-    let active_app_now = front_app();
-    let cost_hits: Vec<Option<cost_native::CostHit>> = validated
-        .iter()
-        .map(|v| {
-            cost_native::classify_step(
+    let monitor = resolve_monitor_bounds(
+        req.display_id
+            .or_else(|| source_frame.as_ref().map(|sf| sf.display_id).filter(|&id| id != 0)),
+    );
+    let mut tracked_app = front_app();
+    let mut probed_flags: Vec<bool> = Vec::with_capacity(validated.len());
+    let mut probed_meta: Vec<Option<(String, String)>> = Vec::with_capacity(validated.len());
+    let mut cost_hits: Vec<Option<cost_native::CostHit>> = Vec::with_capacity(validated.len());
+    for v in &validated {
+        let is_raw_click = v.leased.is_none()
+            && matches!(
                 v.raw.action.as_str(),
-                v.raw.effect.as_str(),
-                v.raw.text.as_deref(),
-                &v.keys,
-                v.leased.as_ref().map(|c| c.role.as_str()),
-                v.leased.as_ref().map(|c| c.name.as_str()),
-                &active_app_now,
-            )
-        })
-        .collect();
+                "click" | "double_click" | "triple_click" | "right_click" | "middle_click"
+            );
+        let probed = if is_raw_click {
+            v.target_xy.and_then(|(nx, ny)| probe_control_at(nx, ny, monitor))
+        } else {
+            None
+        };
+        probed_flags.push(probed.is_some());
+        let role = v
+            .leased
+            .as_ref()
+            .map(|c| c.role.as_str())
+            .or_else(|| probed.as_ref().map(|(r, _)| r.as_str()));
+        let name = v
+            .leased
+            .as_ref()
+            .map(|c| c.name.as_str())
+            .or_else(|| probed.as_ref().map(|(_, n)| n.as_str()));
+        let hit = cost_native::classify_step(
+            v.raw.action.as_str(),
+            v.raw.effect.as_str(),
+            v.raw.text.as_deref(),
+            &v.keys,
+            role,
+            name,
+            &tracked_app,
+        );
+        cost_hits.push(hit);
+        probed_meta.push(probed);
+        if v.raw.action == "focus_window" {
+            let query = v.raw.text.as_deref().unwrap_or("");
+            let matched_apps: Vec<String> = match_visible_windows(query)
+                .into_iter()
+                .map(|w| w.app)
+                .collect();
+            tracked_app = cost_native::infer_next_app_after_focus(query, &matched_apps);
+        }
+    }
 
     if req.dry_run {
         let analyzed: Vec<Value> = validated
             .iter()
             .zip(cost_hits.iter())
+            .zip(probed_flags.iter())
             .enumerate()
-            .map(|(i, (v, hit))| {
+            .map(|(i, ((v, hit), &probed_ok))| {
                 json!({
                     "index": i,
                     "action": v.raw.action,
@@ -1601,6 +1638,7 @@ pub(crate) fn exec_act(state: &DaemonState, raw_sid: &str, req: &ActRequest) -> 
                     "x": v.target_xy.map(|p| p.0),
                     "y": v.target_xy.map(|p| p.1),
                     "controlFound": v.leased.is_some(),
+                    "probedControl": probed_ok,
                     "matchedWindowsCount": if v.raw.action == "focus_window" { json!(match_visible_windows(v.raw.text.as_deref().unwrap_or("")).len()) } else { Value::Null },
                     "paste": if v.raw.paste { json!(true) } else { Value::Null },
                     "keys": if v.keys.is_empty() { Value::Null } else { json!(v.keys) },
@@ -1724,6 +1762,18 @@ pub(crate) fn exec_act(state: &DaemonState, raw_sid: &str, req: &ActRequest) -> 
     let start_fg_hwnd = unsafe { GetForegroundWindow().0 as isize };
     let mut results = Vec::new();
     let mut prev_action = "";
+    let mut fg_changed_by_step = false;
+    struct BatchHoldGuard {
+        armed: bool,
+    }
+    impl Drop for BatchHoldGuard {
+        fn drop(&mut self) {
+            if self.armed {
+                release_all();
+            }
+        }
+    }
+    let mut hold_guard = BatchHoldGuard { armed: false };
     for (step_idx, v) in validated.iter().enumerate() {
         if epoch_seq() != epoch {
             return (
@@ -1731,8 +1781,58 @@ pub(crate) fn exec_act(state: &DaemonState, raw_sid: &str, req: &ActRequest) -> 
                 json!({ "ok": false, "kind": "stopped", "error": "Cancelled: epoch changed.", "results": results }),
             );
         }
+        let cur_fg_hwnd = unsafe { GetForegroundWindow().0 as isize };
+        if !matches!(v.raw.action.as_str(), "wait" | "move" | "focus_window") {
+            let fg_win = unsafe { GetForegroundWindow() };
+            if !check_uipi_allowed(fg_win) {
+                return (
+                    403,
+                    json!({
+                        "ok": false,
+                        "kind": "uipi_blocked",
+                        "error": "Target window runs at a higher integrity level.",
+                        "results": results,
+                        "recovery": build_recovery_hint("", "uipi_blocked", false, None, false),
+                    }),
+                );
+            }
+            if fg_changed_by_step || cur_fg_hwnd != start_fg_hwnd {
+                let live_app = front_app();
+                let probed = probed_meta.get(step_idx).and_then(|o| o.as_ref());
+                let role = v
+                    .leased
+                    .as_ref()
+                    .map(|c| c.role.as_str())
+                    .or_else(|| probed.map(|(r, _)| r.as_str()));
+                let name = v
+                    .leased
+                    .as_ref()
+                    .map(|c| c.name.as_str())
+                    .or_else(|| probed.map(|(_, n)| n.as_str()));
+                if let Some(hit) = cost_native::classify_step(
+                    v.raw.action.as_str(),
+                    v.raw.effect.as_str(),
+                    v.raw.text.as_deref(),
+                    &v.keys,
+                    role,
+                    name,
+                    &live_app,
+                ) {
+                    return (
+                        403,
+                        json!({
+                            "ok": false,
+                            "kind": "approval_required",
+                            "approvalKind": hit.kind,
+                            "approvalReason": hit.reason,
+                            "results": results,
+                            "error": format!("Step '{}' requires interactive approval in the GUI ({}).", v.raw.action, hit.reason),
+                        }),
+                    );
+                }
+            }
+        }
         if step_idx > 0 {
-            let cur_fg_hwnd = unsafe { GetForegroundWindow().0 as isize };
             if should_abort_mid_batch_window_change(
                 prev_action,
                 &v.raw.action,
@@ -1752,6 +1852,12 @@ pub(crate) fn exec_act(state: &DaemonState, raw_sid: &str, req: &ActRequest) -> 
                     }),
                 );
             }
+        }
+        if v.raw.action == "focus_window" {
+            fg_changed_by_step = true;
+        }
+        if v.raw.action == "hold" {
+            hold_guard.armed = true;
         }
         prev_action = v.raw.action.as_str();
         let s = &v.raw;
@@ -1869,6 +1975,7 @@ pub(crate) fn exec_act(state: &DaemonState, raw_sid: &str, req: &ActRequest) -> 
             }
         }
     }
+    hold_guard.armed = false;
 
     if mutates_desktop {
         state.invalidate_others(raw_sid);
@@ -1912,7 +2019,7 @@ pub(crate) fn exec_act(state: &DaemonState, raw_sid: &str, req: &ActRequest) -> 
             .loops
             .lock()
             .ok()
-            .map(|mut lt| lt.record(raw_sid, sig, &app_now, diff_changed.unwrap_or(true)))
+            .map(|mut lt| lt.record(raw_sid, sig, &app_now, diff_changed.unwrap_or(false)))
     } else {
         None
     };
@@ -2847,6 +2954,7 @@ mod tests {
         assert_eq!(classify_act_outcome(false, None), (true, "done", "confirmed"));
         assert_eq!(classify_act_outcome(true, Some(true)), (true, "done", "confirmed"));
         assert_eq!(classify_act_outcome(true, Some(false)), (false, "notice", "unverified"));
+        assert_eq!(classify_act_outcome(true, None), (false, "notice", "unverified"));
 
         let state = DaemonState::new("tok".to_string(), 12345);
         let id = state.record_task(
@@ -3040,6 +3148,29 @@ mod tests {
         assert_eq!(sc_live, 403);
         assert_eq!(bc_live["kind"], "approval_required");
         assert_eq!(bc_live["approvalKind"], "send");
+
+        // focus_window("PowerShell") followed by multiline type/enter must fail closed
+        let (sf_dry, bf_dry) = send_http(
+            port,
+            "POST",
+            "/act",
+            &[("Authorization", &auth)],
+            r#"{"dryRun":true,"steps":[{"action":"focus_window","text":"PowerShell","effect":"none"},{"action":"type","text":"whoami\n","effect":"none"}]}"#,
+        );
+        assert_eq!(sf_dry, 200);
+        assert_eq!(bf_dry["steps"][1]["needsApproval"], true);
+        assert_eq!(bf_dry["steps"][1]["approvalKind"], "run");
+
+        let (sf_live, bf_live) = send_http(
+            port,
+            "POST",
+            "/act",
+            &[("Authorization", &auth)],
+            r#"{"dryRun":false,"steps":[{"action":"focus_window","text":"PowerShell","effect":"none"},{"action":"type","text":"whoami\n","effect":"none"}]}"#,
+        );
+        assert_eq!(sf_live, 403);
+        assert_eq!(bf_live["kind"], "approval_required");
+        assert_eq!(bf_live["approvalKind"], "run");
 
         // Post-action UIA snapshot + compact + diff directly on POST /act
         let (sa_ctrl, ba_ctrl) = send_http(

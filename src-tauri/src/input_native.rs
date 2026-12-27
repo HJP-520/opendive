@@ -4,7 +4,7 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
-    BOOL, CloseHandle, ERROR_ACCESS_DENIED, GetLastError, GlobalFree, HANDLE, HGLOBAL, HINSTANCE,
+    BOOL, CloseHandle, GetLastError, GlobalFree, HANDLE, HGLOBAL, HINSTANCE,
     HWND, LPARAM, LRESULT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
@@ -173,6 +173,9 @@ fn add_drift(dx: f64, dy: f64) -> f64 {
     }
 }
 
+#[repr(C, align(8))]
+struct AlignedRawInputBuf([u8; 256]);
+
 unsafe extern "system" fn raw_input_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -185,17 +188,17 @@ unsafe extern "system" fn raw_input_wnd_proc(
         let hraw = HRAWINPUT(lparam.0 as *mut std::ffi::c_void);
         if GetRawInputData(hraw, RID_INPUT, None, &mut size, header_size) == 0 && size > 0 {
             let cap = (size as usize).min(256);
-            let mut buf = [0u8; 256];
+            let mut buf = AlignedRawInputBuf([0u8; 256]);
             if size as usize <= cap {
                 let got = GetRawInputData(
                     hraw,
                     RID_INPUT,
-                    Some(buf.as_mut_ptr() as *mut std::ffi::c_void),
+                    Some(buf.0.as_mut_ptr() as *mut std::ffi::c_void),
                     &mut size,
                     header_size,
                 );
                 if got != u32::MAX && got as usize >= std::mem::size_of::<RAWINPUTHEADER>() {
-                    let raw = &*(buf.as_ptr() as *const RAWINPUT);
+                    let raw = &*(buf.0.as_ptr() as *const RAWINPUT);
                     // Hardware events carry a non-null hDevice handle; SendInput uses NULL.
                     if !raw.header.hDevice.0.is_null() {
                         if raw.header.dwType == RIM_TYPEMOUSE.0 {
@@ -508,11 +511,14 @@ pub fn check_uipi_allowed(hwnd: HWND) -> bool {
         let mut pid = 0u32;
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
         if pid == 0 {
+            return false;
+        }
+        if pid == std::process::id() {
             return true;
         }
         let proc_res = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
         let Ok(proc_handle) = proc_res else {
-            return GetLastError() != ERROR_ACCESS_DENIED;
+            return GetLastError() == windows::Win32::Foundation::ERROR_INVALID_PARAMETER;
         };
         let mut target_tok = windows::Win32::Foundation::HANDLE::default();
         let mut token_access_denied = false;
@@ -521,7 +527,7 @@ pub fn check_uipi_allowed(hwnd: HWND) -> bool {
             let _ = CloseHandle(target_tok);
             r
         } else {
-            token_access_denied = GetLastError() == ERROR_ACCESS_DENIED;
+            token_access_denied = true;
             None
         };
         let _ = CloseHandle(proc_handle);
@@ -1137,7 +1143,8 @@ pub fn paste_text_preserving_clipboard(text: &str, expected_epoch: u64) -> Resul
         }
         let _ = CloseClipboard();
         let seq_after_write = GetClipboardSequenceNumber();
-
+        // Yield briefly so concurrent clipboard updates surface before checking sequence (ACT-6).
+        wait_interruptible(5, expected_epoch)?;
         if !should_restore_clipboard(seq_after_write, GetClipboardSequenceNumber()) {
             return Err("Paused · clipboard changed before paste.".to_string());
         }
@@ -1280,5 +1287,10 @@ mod tests {
         assert!(should_restore_clipboard(42, 42));
         assert!(!should_restore_clipboard(42, 43));
         assert!(!should_restore_clipboard(0, 0));
+    }
+
+    #[test]
+    fn raw_input_buffer_alignment_matches_rawinput() {
+        assert!(std::mem::align_of::<AlignedRawInputBuf>() >= std::mem::align_of::<RAWINPUT>());
     }
 }
