@@ -898,6 +898,10 @@ pub fn snapshot_controls(limit: usize) -> (Vec<NativeControl>, f64, bool) {
     (controls, ms, truncated)
 }
 
+pub fn probe_controls(limit: usize, include_containers: bool) -> Vec<NativeControl> {
+    snapshot_controls_inner(None, limit, 0, None, include_containers).0
+}
+
 fn snapshot_controls_inner(
     session_id: Option<&str>,
     limit: usize,

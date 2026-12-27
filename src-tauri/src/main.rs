@@ -3,7 +3,9 @@
 mod bridge_client;
 mod capture_native;
 mod daemon;
+mod dxgi_capture;
 mod input_native;
+mod mcp_stdio;
 mod notes_native;
 mod ocr_native;
 mod overlay_d2d;
@@ -204,9 +206,9 @@ fn run_c2_probe() -> Value {
     let active_app = uia_native::front_app();
     let ocr_available = ocr_native::ocr_available();
     let cap_res = capture_native::capture_screen(None, 1440);
-    let (capture_ok, capture_width, capture_height, capture_ms) = match cap_res {
-        Ok(f) => (true, f.width, f.height, f.capture_ms),
-        Err(_) => (false, 0, 0, 0.0),
+    let (capture_ok, capture_width, capture_height, capture_ms, capture_backend) = match cap_res {
+        Ok(f) => (true, f.width, f.height, f.capture_ms, f.backend),
+        Err(_) => (false, 0, 0, 0.0, "none"),
     };
     json!({
         "ok": capture_ok,
@@ -216,6 +218,7 @@ fn run_c2_probe() -> Value {
         "rawInputActive": raw_active,
         "epochSeq": input_native::epoch_seq(),
         "captureOk": capture_ok,
+        "captureBackend": capture_backend,
         "captureWidth": capture_width,
         "captureHeight": capture_height,
         "captureMs": capture_ms,
@@ -286,7 +289,7 @@ fn run_benchmark_c2() {
     let warm_cap_ms = capture_native::capture_screen(None, 1440)
         .map(|f| f.capture_ms)
         .unwrap_or(0.0);
-    let (cap_ok, cap_w, cap_h, cap_ms, dhash, patch_dhash, jpg_bytes, jpg_ms, som_ms) = match &full {
+    let (cap_ok, cap_w, cap_h, cap_ms, cap_backend, dhash, patch_dhash, jpg_bytes, jpg_ms, som_ms) = match &full {
         Ok(f) => {
             let dh = capture_native::compute_dhash(&f.bgra, f.width, f.height);
             let pdh = capture_native::compute_patch_dhash(&f.bgra, f.width, f.height, 500.0, 500.0, 64);
@@ -311,9 +314,9 @@ fn run_benchmark_c2() {
                 .map(|b| b.len())
                 .unwrap_or(0);
             let jms = (t_enc.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0;
-            (true, f.width, f.height, f.capture_ms, dh, pdh, jlen, jms, sms)
+            (true, f.width, f.height, f.capture_ms, f.backend, dh, pdh, jlen, jms, sms)
         }
-        Err(_) => (false, 0, 0, 0.0, 0, 0, 0, 0.0, 0.0),
+        Err(_) => (false, 0, 0, 0.0, "none", 0, 0, 0, 0.0, 0.0),
     };
     let cap_wall_ms = (t_cap.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0;
     let roi = capture_native::capture_screen(
@@ -353,6 +356,7 @@ fn run_benchmark_c2() {
         "controlsMs": snap.controls_ms,
         "controlsTruncated": snap.truncated,
         "captureOk": cap_ok,
+        "captureBackend": cap_backend,
         "captureWidth": cap_w,
         "captureHeight": cap_h,
         "captureMs": cap_ms,
@@ -390,6 +394,13 @@ fn main() {
     if args.iter().any(|a| a == "--daemon") {
         if let Err(e) = daemon::run_daemon() {
             eprintln!("opensky-native daemon error: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+    if args.iter().any(|a| a == "--mcp") {
+        if let Err(e) = mcp_stdio::run_mcp_stdio() {
+            eprintln!("opensky-native mcp error: {}", e);
             std::process::exit(1);
         }
         return;

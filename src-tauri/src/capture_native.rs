@@ -58,6 +58,8 @@ pub struct CapturedFrame {
     pub bounds: (i32, i32, i32, i32),
     pub region: Option<NormRegion>,
     pub capture_ms: f64,
+    pub backend: &'static str,
+    pub unchanged: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -105,6 +107,7 @@ fn dib_cache() -> &'static Mutex<Option<CachedDib>> {
 }
 
 pub fn release_capture_surface() {
+    crate::dxgi_capture::release_dxgi_surface();
     if let Ok(mut guard) = dib_cache().lock() {
         *guard = None;
     }
@@ -261,6 +264,19 @@ pub fn capture_screen_on(
     if let Some(ref r) = region {
         r.validate()?;
     }
+    if let Ok(dxgi) = crate::dxgi_capture::try_capture_dxgi(monitor, region, max_dim) {
+        let capture_ms = (start.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0;
+        return Ok(CapturedFrame {
+            width: dxgi.width,
+            height: dxgi.height,
+            bgra: dxgi.bgra,
+            bounds: monitor,
+            region,
+            capture_ms,
+            backend: "dxgi",
+            unchanged: dxgi.unchanged,
+        });
+    }
     let (mx, my, mw, mh) = monitor;
     let (src_x, src_y, src_w, src_h) = if let Some(r) = region {
         let sx = mx + ((r.x / 1000.0) * mw as f64).floor() as i32;
@@ -384,6 +400,8 @@ pub fn capture_screen_on(
             bounds: (src_x, src_y, src_w, src_h),
             region,
             capture_ms,
+            backend: "gdi",
+            unchanged: false,
         })
     }
 }

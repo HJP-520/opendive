@@ -28,8 +28,8 @@ use crate::overlay_d2d;
 use crate::uia_native::{
     active_lease_session_count, clear_all_leases, diff_controls, format_compact_controls,
     front_app, headless_click, headless_set_value, invalidate_session_leases,
-    latest_controls_for_session, list_visible_windows, process_memory_mb, resolve_lease_checked,
-    snapshot_controls_for_session, HeadlessOutcome, LeasedControl,
+    latest_controls_for_session, list_visible_windows, probe_controls, process_memory_mb,
+    resolve_lease_checked, snapshot_controls_for_session, HeadlessOutcome, LeasedControl,
 };
 
 const MAX_BODY_BYTES: usize = 64 * 1024;
@@ -256,7 +256,7 @@ fn batch_signature_rust(steps: &[ActStep]) -> String {
         .join("|")
 }
 
-struct DaemonState {
+pub(crate) struct DaemonState {
     token: String,
     port: u16,
     sessions: Mutex<HashMap<String, SessionState>>,
@@ -284,7 +284,7 @@ fn now_unix_ms() -> u64 {
 }
 
 impl DaemonState {
-    fn new(token: String, port: u16) -> Self {
+    pub(crate) fn new(token: String, port: u16) -> Self {
         Self {
             token,
             port,
@@ -429,7 +429,7 @@ impl DaemonState {
         id
     }
 
-    fn list_tasks(&self, session_filter: Option<&str>, limit: usize) -> Vec<Value> {
+    pub(crate) fn list_tasks(&self, session_filter: Option<&str>, limit: usize) -> Vec<Value> {
         let Ok(q) = self.tasks.lock() else {
             return Vec::new();
         };
@@ -441,7 +441,7 @@ impl DaemonState {
             .collect()
     }
 
-    fn get_task(&self, id: u64, session_filter: Option<&str>) -> Option<Value> {
+    pub(crate) fn get_task(&self, id: u64, session_filter: Option<&str>) -> Option<Value> {
         let q = self.tasks.lock().ok()?;
         let t = q.iter().find(|r| r.id == id)?;
         if let Some(s) = session_filter {
@@ -504,7 +504,7 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-fn valid_session_id(raw: &str) -> bool {
+pub(crate) fn valid_session_id(raw: &str) -> bool {
     !raw.is_empty()
         && raw.len() <= 64
         && raw
@@ -567,17 +567,17 @@ fn send_json(stream: &mut TcpStream, status: u16, reason: &str, body: &Value) {
 }
 
 #[derive(Debug, Clone)]
-struct ObserveParams {
-    include_image: bool,
-    include_controls: bool,
-    include_windows: bool,
-    include_ocr: bool,
-    annotate: bool,
-    diff_controls_flag: bool,
-    compact_controls: bool,
-    controls_mode: &'static str,
-    display_id: Option<i64>,
-    region: Option<NormRegion>,
+pub(crate) struct ObserveParams {
+    pub include_image: bool,
+    pub include_controls: bool,
+    pub include_windows: bool,
+    pub include_ocr: bool,
+    pub annotate: bool,
+    pub diff_controls_flag: bool,
+    pub compact_controls: bool,
+    pub controls_mode: &'static str,
+    pub display_id: Option<i64>,
+    pub region: Option<NormRegion>,
 }
 
 fn build_observe_response(
@@ -646,6 +646,10 @@ fn build_observe_response(
         resp["width"] = json!(frame.width);
         resp["height"] = json!(frame.height);
         resp["captureMs"] = json!(frame.capture_ms);
+        resp["captureBackend"] = json!(frame.backend);
+        if frame.unchanged {
+            resp["captureUnchanged"] = json!(true);
+        }
         resp["dhash"] = json!(format!("{:016x}", dhash));
         if let Some(r) = frame.region {
             resp["region"] = serde_json::to_value(r).unwrap_or(Value::Null);
@@ -766,39 +770,39 @@ fn build_observe_response(
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct WaitForPredicate {
-    active_app: Option<String>,
-    control_name: Option<String>,
-    ocr_text: Option<String>,
+pub(crate) struct WaitForPredicate {
+    pub active_app: Option<String>,
+    pub control_name: Option<String>,
+    pub ocr_text: Option<String>,
     #[serde(default)]
-    visual_change: bool,
-    source_frame_id: Option<u64>,
-    timeout_ms: Option<u64>,
-    poll_ms: Option<u64>,
+    pub visual_change: bool,
+    pub source_frame_id: Option<u64>,
+    pub timeout_ms: Option<u64>,
+    pub poll_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct WaitForRequest {
-    wait_for: WaitForPredicate,
+pub(crate) struct WaitForRequest {
+    pub wait_for: WaitForPredicate,
     #[serde(default = "default_true")]
-    include_image: bool,
+    pub include_image: bool,
     #[serde(default)]
-    include_controls: bool,
+    pub include_controls: bool,
     #[serde(default)]
-    include_ocr_text: bool,
+    pub include_ocr_text: bool,
     #[serde(default)]
-    include_windows: bool,
-    controls_mode: Option<String>,
+    pub include_windows: bool,
+    pub controls_mode: Option<String>,
     #[serde(default)]
-    compact_controls: bool,
+    pub compact_controls: bool,
     #[serde(default)]
-    diff_controls: bool,
+    pub diff_controls: bool,
     #[serde(default)]
-    annotate: bool,
-    display_id: Option<i64>,
-    region: Option<NormRegion>,
-    session_id: Option<String>,
+    pub annotate: bool,
+    pub display_id: Option<i64>,
+    pub region: Option<NormRegion>,
+    pub session_id: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -807,40 +811,40 @@ fn default_true() -> bool {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ActRequest {
-    steps: Vec<ActStep>,
+pub(crate) struct ActRequest {
+    pub steps: Vec<ActStep>,
     #[serde(default)]
-    dry_run: bool,
-    source_frame_id: Option<u64>,
-    controls_lease_id: Option<u64>,
-    display_id: Option<i64>,
+    pub dry_run: bool,
+    pub source_frame_id: Option<u64>,
+    pub controls_lease_id: Option<u64>,
+    pub display_id: Option<i64>,
     #[serde(default)]
-    include_image: bool,
-    verify: Option<bool>,
-    session_id: Option<String>,
+    pub include_image: bool,
+    pub verify: Option<bool>,
+    pub session_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ActStep {
-    action: String,
+pub(crate) struct ActStep {
+    pub action: String,
     #[serde(default = "default_effect")]
-    effect: String,
-    x: Option<f64>,
-    y: Option<f64>,
-    x2: Option<f64>,
-    y2: Option<f64>,
-    dx: Option<i32>,
-    dy: Option<i32>,
-    text: Option<String>,
-    keys: Option<Vec<String>>,
-    button: Option<String>,
-    count: Option<u32>,
-    control_id: Option<String>,
-    ms: Option<u64>,
-    seconds: Option<f64>,
+    pub effect: String,
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+    pub x2: Option<f64>,
+    pub y2: Option<f64>,
+    pub dx: Option<i32>,
+    pub dy: Option<i32>,
+    pub text: Option<String>,
+    pub keys: Option<Vec<String>>,
+    pub button: Option<String>,
+    pub count: Option<u32>,
+    pub control_id: Option<String>,
+    pub ms: Option<u64>,
+    pub seconds: Option<f64>,
     #[serde(default)]
-    headless: bool,
+    pub headless: bool,
 }
 
 fn default_effect() -> String {
@@ -1027,6 +1031,776 @@ fn classify_act_outcome(mutates_desktop: bool, diff_changed: Option<bool>) -> (b
     }
 }
 
+pub(crate) fn exec_status(state: &DaemonState, want_diag: bool) -> Value {
+    let mut resp = json!({
+        "ok": true,
+        "busy": false,
+        "paused": false,
+        "configured": true,
+        "provider": "rust-c2",
+        "model": "native",
+        "version": env!("CARGO_PKG_VERSION"),
+        "pid": std::process::id(),
+        "backend": "rust-c2",
+        "epochSeq": epoch_seq(),
+        "rawInputActive": raw_input_active(),
+        "workingSetMb": process_memory_mb(),
+    });
+    if want_diag {
+        let sessions = state.session_ids();
+        resp["diagnostics"] = json!({
+            "backend": "rust-c2",
+            "workingSetMb": process_memory_mb(),
+            "epochSeq": epoch_seq(),
+            "userInputSeq": user_input_seq(),
+            "userMoveSeq": user_move_seq(),
+            "rawInputActive": raw_input_active(),
+            "displays": list_displays(),
+            "sessions": {
+                "activeSessions": sessions.len(),
+                "sessionIds": sessions,
+                "leaseSessions": active_lease_session_count(),
+            }
+        });
+    }
+    resp
+}
+
+pub(crate) fn exec_observe(
+    state: &DaemonState,
+    raw_sid: &str,
+    params: &ObserveParams,
+) -> (u16, Value) {
+    if !valid_session_id(raw_sid) {
+        return (400, json!({ "ok": false, "error": "Invalid sessionId." }));
+    }
+    match build_observe_response(state, raw_sid, params) {
+        Ok(resp) => (200, resp),
+        Err(e) => (500, json!({ "ok": false, "error": e })),
+    }
+}
+
+pub(crate) fn exec_wait_for(
+    state: &DaemonState,
+    raw_sid: &str,
+    req: &WaitForRequest,
+) -> (u16, Value) {
+    if !valid_session_id(raw_sid) {
+        return (400, json!({ "ok": false, "error": "Invalid sessionId." }));
+    }
+    if let Some(ref r) = req.region {
+        if let Err(e) = r.validate() {
+            return (400, json!({ "ok": false, "error": e }));
+        }
+    }
+    let wf = &req.wait_for;
+    let want_app = wf
+        .active_app
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    let want_ctrl = wf
+        .control_name
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    let want_ocr = wf
+        .ocr_text
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    let want_visual = wf.visual_change;
+    if want_app.is_none() && want_ctrl.is_none() && want_ocr.is_none() && !want_visual {
+        return (
+            400,
+            json!({
+                "ok": false,
+                "error": "waitFor requires at least one condition (activeApp, controlName, ocrText, or visualChange)."
+            }),
+        );
+    }
+    let timeout_ms = wf.timeout_ms.unwrap_or(5000);
+    if !(100..=15_000).contains(&timeout_ms) {
+        return (
+            400,
+            json!({ "ok": false, "error": "waitFor.timeoutMs must be between 100 and 15000." }),
+        );
+    }
+    let poll_ms = wf.poll_ms.unwrap_or(150);
+    if !(50..=1000).contains(&poll_ms) {
+        return (
+            400,
+            json!({ "ok": false, "error": "waitFor.pollMs must be between 50 and 1000." }),
+        );
+    }
+    let start_epoch = epoch_seq();
+    let mut baseline_dhash: Option<u64> = None;
+    if want_visual {
+        if let Some(fid) = wf.source_frame_id {
+            let Some(frame) = state.get_frame(raw_sid, fid) else {
+                return (
+                    409,
+                    json!({ "ok": false, "kind": "paused", "error": "waitFor sourceFrameId is unavailable." }),
+                );
+            };
+            if frame.epoch != start_epoch || frame.captured_at.elapsed() > FRAME_TTL {
+                return (
+                    409,
+                    json!({ "ok": false, "kind": "paused", "error": "waitFor sourceFrameId expired." }),
+                );
+            }
+            baseline_dhash = Some(frame.dhash);
+        }
+    }
+    let controls_mode = if req.controls_mode.as_deref() == Some("skeleton") {
+        "skeleton"
+    } else {
+        "interactive"
+    };
+    let params = ObserveParams {
+        include_image: req.include_image,
+        include_controls: req.include_controls,
+        include_windows: req.include_windows,
+        include_ocr: req.include_ocr_text,
+        annotate: req.annotate,
+        diff_controls_flag: req.diff_controls,
+        compact_controls: req.compact_controls,
+        controls_mode,
+        display_id: req.display_id,
+        region: req.region,
+    };
+    let monitor = resolve_monitor_bounds(req.display_id);
+    let started = Instant::now();
+    let mut attempts = 0u32;
+    let round_ms = |d: Duration| (d.as_secs_f64() * 1000.0 * 10.0).round() / 10.0;
+    let mut matched = false;
+    let mut stopped = false;
+
+    loop {
+        if epoch_seq() != start_epoch {
+            stopped = true;
+            break;
+        }
+        attempts += 1;
+        let mut ok = true;
+        if let Some(ref target_app) = want_app {
+            if !front_app().to_ascii_lowercase().contains(target_app) {
+                ok = false;
+            }
+        }
+        if ok && want_ctrl.is_some() {
+            let target_ctrl = want_ctrl.as_deref().unwrap();
+            // Use side-effect-free probe_controls so polling does not pollute session leases/diffControls.
+            let controls = probe_controls(96, controls_mode == "skeleton");
+            if !controls
+                .iter()
+                .any(|c| c.name.to_ascii_lowercase().contains(target_ctrl))
+            {
+                ok = false;
+            }
+        }
+        let mut polled_frame = None;
+        if ok && (want_visual || want_ocr.is_some()) {
+            if let Ok(f) = capture_screen_on(monitor, req.region, 1440) {
+                polled_frame = Some(f);
+            } else {
+                ok = false;
+            }
+        }
+        if ok && want_visual {
+            if let Some(ref f) = polled_frame {
+                let dh = compute_dhash(&f.bgra, f.width, f.height);
+                match baseline_dhash {
+                    None => {
+                        baseline_dhash = Some(dh);
+                        ok = false;
+                    }
+                    Some(base) => {
+                        ok = hamming_distance(base, dh) >= 3;
+                    }
+                }
+            } else {
+                ok = false;
+            }
+        }
+        if ok && want_ocr.is_some() {
+            let target_ocr = want_ocr.as_deref().unwrap();
+            if let Some(ref f) = polled_frame {
+                let ocr = ocr_native::recognize_bgra(&f.bgra, f.width, f.height, f.region, 80);
+                if !ocr
+                    .items
+                    .iter()
+                    .any(|item| item.text.to_ascii_lowercase().contains(target_ocr))
+                {
+                    ok = false;
+                }
+            } else {
+                ok = false;
+            }
+        }
+        if epoch_seq() != start_epoch {
+            stopped = true;
+            break;
+        }
+        if ok {
+            matched = true;
+            break;
+        }
+        let elapsed = started.elapsed().as_millis() as u64;
+        if elapsed >= timeout_ms {
+            break;
+        }
+        let mut remain = (timeout_ms - elapsed).min(poll_ms);
+        while remain > 0 {
+            if epoch_seq() != start_epoch {
+                stopped = true;
+                break;
+            }
+            let slice = remain.min(25);
+            thread::sleep(Duration::from_millis(slice));
+            remain -= slice;
+        }
+        if stopped {
+            break;
+        }
+    }
+
+    if stopped {
+        return (
+            200,
+            json!({
+                "ok": false,
+                "kind": "stopped",
+                "backend": "rust-c2",
+                "sessionId": raw_sid,
+                "epochSeq": epoch_seq(),
+                "waitFor": {
+                    "matched": false,
+                    "reason": "stopped",
+                    "attempts": attempts,
+                    "elapsedMs": round_ms(started.elapsed()),
+                },
+            }),
+        );
+    }
+    match build_observe_response(state, raw_sid, &params) {
+        Ok(mut resp) => {
+            resp["waitFor"] = json!({
+                "matched": matched,
+                "reason": if matched { "matched" } else { "timeout" },
+                "attempts": attempts,
+                "elapsedMs": round_ms(started.elapsed()),
+            });
+            (200, resp)
+        }
+        Err(e) => (500, json!({ "ok": false, "error": e })),
+    }
+}
+
+pub(crate) fn exec_notes(
+    action: &str,
+    app: Option<&str>,
+    note: Option<&str>,
+    index: Option<usize>,
+) -> (u16, Value) {
+    let Some(path) = notes_native::notes_file_path() else {
+        return (500, json!({ "ok": false, "error": "APPDATA is not set." }));
+    };
+    let res = match action {
+        "list" => notes_native::list_notes_from(&path, app),
+        "add" => match (app, note) {
+            (Some(a), Some(n)) => notes_native::add_note_to(&path, a, n),
+            _ => Err("app and note are required.".to_string()),
+        },
+        "remove" => match app {
+            Some(a) => notes_native::remove_note_from(&path, a, index, note),
+            None => Err("app is required.".to_string()),
+        },
+        "clear" => notes_native::clear_notes_from(&path, app),
+        _ => Err("Unsupported notes action.".to_string()),
+    };
+    match res {
+        Ok(v) => (200, v),
+        Err(e) => (400, json!({ "ok": false, "error": e })),
+    }
+}
+
+pub(crate) fn exec_stop(state: &DaemonState) -> Value {
+    let new_epoch = bump_epoch();
+    release_all();
+    overlay_d2d::hide_reticle();
+    release_capture_surface();
+    state.clear_all();
+    json!({ "ok": true, "stopped": true, "epochSeq": new_epoch })
+}
+
+pub(crate) fn exec_act(state: &DaemonState, raw_sid: &str, req: &ActRequest) -> (u16, Value) {
+    let created_at = now_unix_ms();
+    let act_start = Instant::now();
+    if req.steps.is_empty() || req.steps.len() > 8 {
+        return (
+            400,
+            json!({ "ok": false, "error": "steps must contain 1-8 items." }),
+        );
+    }
+    if !valid_session_id(raw_sid) {
+        return (400, json!({ "ok": false, "error": "Invalid sessionId." }));
+    }
+    let epoch = epoch_seq();
+    let mut source_frame: Option<RingFrame> = None;
+    if let Some(fid) = req.source_frame_id {
+        let Some(frame) = state.get_frame(raw_sid, fid) else {
+            return (
+                409,
+                json!({ "ok": false, "kind": "paused", "error": "Referenced frame is unavailable." }),
+            );
+        };
+        if frame.epoch != epoch || frame.captured_at.elapsed() > FRAME_TTL {
+            return (
+                409,
+                json!({ "ok": false, "kind": "paused", "error": "Referenced frame expired." }),
+            );
+        }
+        source_frame = Some(frame);
+    }
+
+    let validated = match validate_batch(
+        &req.steps,
+        raw_sid,
+        epoch,
+        req.controls_lease_id,
+        req.source_frame_id,
+    ) {
+        Ok(v) => v,
+        Err((status, kind, msg)) => {
+            return (status, json!({ "ok": false, "kind": kind, "error": msg }));
+        }
+    };
+
+    if req.dry_run {
+        let analyzed: Vec<Value> = validated
+            .iter()
+            .enumerate()
+            .map(|(i, v)| {
+                json!({
+                    "index": i,
+                    "action": v.raw.action,
+                    "effect": v.raw.effect,
+                    "needsApproval": v.raw.effect != "none",
+                    "x": v.target_xy.map(|p| p.0),
+                    "y": v.target_xy.map(|p| p.1),
+                    "controlFound": v.leased.is_some(),
+                    "keys": if v.keys.is_empty() { Value::Null } else { json!(v.keys) },
+                })
+            })
+            .collect();
+        return (
+            200,
+            json!({
+                "ok": true,
+                "kind": "dry_run",
+                "dryRun": true,
+                "executed": false,
+                "sessionId": raw_sid,
+                "steps": analyzed,
+            }),
+        );
+    }
+
+    if let Some(risky) = validated.iter().find(|v| v.raw.effect != "none") {
+        return (
+            403,
+            json!({
+                "ok": false,
+                "kind": "approval_required",
+                "error": format!("Step '{}' with effect '{}' requires interactive approval in the GUI.", risky.raw.action, risky.raw.effect),
+            }),
+        );
+    }
+
+    let Ok(_guard) = state.exec_lock.lock() else {
+        return (
+            500,
+            json!({ "ok": false, "error": "Execution lock poisoned." }),
+        );
+    };
+
+    let mutates_desktop = validated.iter().any(|v| step_mutates_desktop(&v.raw));
+    let needs_uipi = validated.iter().any(|v| !matches!(v.raw.action.as_str(), "wait"));
+    if needs_uipi {
+        let fg = unsafe { GetForegroundWindow() };
+        if !check_uipi_allowed(fg) {
+            return (
+                403,
+                json!({
+                    "ok": false,
+                    "kind": "uipi_blocked",
+                    "error": "Target window runs at a higher integrity level.",
+                }),
+            );
+        }
+    }
+
+    let monitor = resolve_monitor_bounds(
+        req.display_id
+            .or_else(|| source_frame.as_ref().map(|sf| sf.display_id).filter(|&id| id != 0)),
+    );
+    let before = if mutates_desktop {
+        capture_screen_on(monitor, None, 1440).ok()
+    } else {
+        None
+    };
+    let before_dhash = before
+        .as_ref()
+        .map(|f| compute_dhash(&f.bgra, f.width, f.height))
+        .unwrap_or(0);
+    let before_tiles = before
+        .as_ref()
+        .map(|f| compute_tile_dhashes(&f.bgra, f.width, f.height));
+
+    if let (Some(ref sf), Some(ref bt)) = (&source_frame, &before_tiles) {
+        if sf.region.is_none() {
+            if let Some(target_step) = validated.iter().find(|v| {
+                matches!(
+                    v.raw.action.as_str(),
+                    "click" | "double_click" | "triple_click" | "right_click" | "middle_click" | "drag"
+                )
+            }) {
+                if let Some((nx, ny)) = target_step.target_xy {
+                    if let Err(dist) =
+                        check_tile_drift(&sf.tile_dhashes, bt, nx, ny, TILE_DRIFT_MAX_HAMMING)
+                    {
+                        let msg = format!(
+                            "Target region changed before execution (tile Hamming distance {dist})."
+                        );
+                        let tid = state.record_task(
+                            raw_sid,
+                            "act",
+                            req.steps.iter().map(|s| s.action.as_str()).collect::<Vec<_>>().join(", "),
+                            false,
+                            "paused",
+                            msg.clone(),
+                            created_at,
+                            Some(json!({ "outcome": "visual_drift", "tileHamming": dist })),
+                        );
+                        return (
+                            409,
+                            json!({
+                                "ok": false,
+                                "taskId": tid,
+                                "kind": "paused",
+                                "outcome": "visual_drift",
+                                "tileHamming": dist,
+                                "error": msg,
+                            }),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    let start_fg_hwnd = unsafe { GetForegroundWindow().0 as isize };
+    let mut results = Vec::new();
+    let mut prev_action = "";
+    for (step_idx, v) in validated.iter().enumerate() {
+        if epoch_seq() != epoch {
+            return (
+                409,
+                json!({ "ok": false, "kind": "stopped", "error": "Cancelled: epoch changed.", "results": results }),
+            );
+        }
+        if step_idx > 0 {
+            let cur_fg_hwnd = unsafe { GetForegroundWindow().0 as isize };
+            if should_abort_mid_batch_window_change(
+                prev_action,
+                &v.raw.action,
+                start_fg_hwnd,
+                cur_fg_hwnd,
+            ) {
+                return (
+                    409,
+                    json!({
+                        "ok": false,
+                        "kind": "paused",
+                        "outcome": "window_changed",
+                        "executedSteps": step_idx,
+                        "results": results,
+                        "error": "Active window changed mid-batch. Remaining steps aborted."
+                    }),
+                );
+            }
+        }
+        prev_action = v.raw.action.as_str();
+        let s = &v.raw;
+        let outcome = match s.action.as_str() {
+            "wait" => wait_interruptible(v.wait_ms, epoch)
+                .map(|_| format!("waited:{}ms", v.wait_ms)),
+            "move" => {
+                let (nx, ny) = v.target_xy.unwrap();
+                move_normalized_on(nx, ny, monitor, epoch).map(|_| "moved".to_string())
+            }
+            "drag" => {
+                let (x1, y1) = v.target_xy.unwrap();
+                overlay_d2d::show_reticle(x1, y1, monitor, 48, 350);
+                drag_normalized_on(
+                    x1,
+                    y1,
+                    s.x2.unwrap(),
+                    s.y2.unwrap(),
+                    s.button.as_deref().unwrap_or("left"),
+                    10,
+                    monitor,
+                    epoch,
+                )
+                .map(|_| "dragged".to_string())
+            }
+            "click" | "double_click" | "triple_click" | "right_click" | "middle_click" => {
+                let count = match s.action.as_str() {
+                    "double_click" => 2,
+                    "triple_click" => 3,
+                    _ => s.count.unwrap_or(1),
+                };
+                let button = match s.action.as_str() {
+                    "right_click" => "right",
+                    "middle_click" => "middle",
+                    _ => s.button.as_deref().unwrap_or("left"),
+                };
+                let (nx, ny) = v.target_xy.unwrap();
+                if let Some(cid) = s.control_id.as_deref() {
+                    if s.headless {
+                        match headless_click(raw_sid, cid, epoch) {
+                            HeadlessOutcome::Invoked(via) => Ok(format!("headless:{via}")),
+                            HeadlessOutcome::Stale => {
+                                Err("Paused · control lease expired.".to_string())
+                            }
+                            HeadlessOutcome::PointerFallback => {
+                                overlay_d2d::show_reticle(nx, ny, monitor, 48, 320);
+                                click_normalized_on(nx, ny, button, count, monitor, epoch)
+                                    .map(|_| "pointer_fallback".to_string())
+                            }
+                        }
+                    } else {
+                        overlay_d2d::show_reticle(nx, ny, monitor, 48, 320);
+                        click_normalized_on(nx, ny, button, count, monitor, epoch)
+                            .map(|_| "clicked_control".to_string())
+                    }
+                } else {
+                    overlay_d2d::show_reticle(nx, ny, monitor, 48, 320);
+                    click_normalized_on(nx, ny, button, count, monitor, epoch)
+                        .map(|_| "clicked".to_string())
+                }
+            }
+            "scroll" => {
+                let (nx, ny) = v.target_xy.unwrap();
+                scroll_on(nx, ny, s.dx.unwrap_or(0), s.dy.unwrap_or(0), monitor, epoch)
+                    .map(|_| "scrolled".to_string())
+            }
+            "key" | "hotkey" | "press" => {
+                let refs: Vec<&str> = v.keys.iter().map(|k| k.as_str()).collect();
+                press_chord(&refs, epoch).map(|_| "pressed".to_string())
+            }
+            "hold" => hold_input(s.text.as_deref().unwrap_or(""), epoch)
+                .map(|_| "held".to_string()),
+            "release" => release_input(s.text.as_deref().unwrap_or(""))
+                .map(|_| "released".to_string()),
+            "type" => {
+                let text = s.text.as_deref().unwrap_or("");
+                if s.headless {
+                    if let Some(cid) = s.control_id.as_deref() {
+                        match headless_set_value(raw_sid, cid, text, epoch) {
+                            HeadlessOutcome::Invoked(via) => Ok(format!("headless:{via}")),
+                            HeadlessOutcome::Stale => {
+                                Err("Paused · control lease expired.".to_string())
+                            }
+                            HeadlessOutcome::PointerFallback => {
+                                type_text(text, epoch).map(|_| "typed_fallback".to_string())
+                            }
+                        }
+                    } else {
+                        type_text(text, epoch).map(|_| "typed".to_string())
+                    }
+                } else {
+                    type_text(text, epoch).map(|_| "typed".to_string())
+                }
+            }
+            other => Err(format!("Unsupported action: {other}")),
+        };
+        match outcome {
+            Ok(via) => results.push(via),
+            Err(e) => {
+                return (
+                    409,
+                    json!({ "ok": false, "kind": "paused", "error": e, "results": results }),
+                );
+            }
+        }
+    }
+
+    if mutates_desktop {
+        state.invalidate_others(raw_sid);
+    }
+
+    let want_verify = mutates_desktop && req.verify.unwrap_or(true);
+    let mut after = None;
+    let mut diff_res = None;
+    if want_verify || req.include_image {
+        let waits: &[u64] = if want_verify { &[45, 90, 150] } else { &[0] };
+        for &w_ms in waits {
+            if w_ms > 0 && wait_interruptible(w_ms, epoch).is_err() {
+                break;
+            }
+            let shot = capture_screen_on(monitor, None, 1440).ok();
+            if let (Some(ref b), Some(ref a)) = (&before, &shot) {
+                if b.width == a.width && b.height == a.height {
+                    let d = analyze_diff_u32(&b.bgra, &a.bgra, b.width, b.height, 16);
+                    let changed = d.changed;
+                    diff_res = Some(d);
+                    after = shot;
+                    if changed {
+                        break;
+                    }
+                    continue;
+                }
+            }
+            after = shot;
+            if !want_verify {
+                break;
+            }
+        }
+    }
+
+    let diff_changed = diff_res.as_ref().map(|d| d.changed);
+    let (ok, kind, outcome_label) = classify_act_outcome(mutates_desktop, diff_changed);
+    let loop_info = if mutates_desktop {
+        let sig = batch_signature_rust(&req.steps);
+        let app_now = front_app();
+        state
+            .loops
+            .lock()
+            .ok()
+            .map(|mut lt| lt.record(raw_sid, sig, &app_now, diff_changed.unwrap_or(true)))
+    } else {
+        None
+    };
+    let is_looping = loop_info
+        .as_ref()
+        .and_then(|v| v.get("looping").and_then(|b| b.as_bool()))
+        .unwrap_or(false);
+    let dhash_dist = match (&before, &after) {
+        (Some(_), Some(a)) => {
+            hamming_distance(before_dhash, compute_dhash(&a.bgra, a.width, a.height))
+        }
+        _ => 0,
+    };
+    let source_dhash_distance = source_frame
+        .as_ref()
+        .map(|sf| hamming_distance(sf.dhash, before_dhash));
+    let display_id = req.display_id.unwrap_or_else(|| {
+        list_displays()
+            .into_iter()
+            .find(|d| d.bounds == monitor)
+            .map(|d| d.id)
+            .unwrap_or(0)
+    });
+
+    let mut frame_id_opt = None;
+    let mut image_url_opt = None;
+    if req.include_image {
+        if let Some(ref a) = after {
+            let adhash = compute_dhash(&a.bgra, a.width, a.height);
+            let atiles = compute_tile_dhashes(&a.bgra, a.width, a.height);
+            let fid = next_frame_id();
+            let _ = state.push_frame(
+                raw_sid,
+                fid,
+                epoch,
+                display_id,
+                adhash,
+                atiles,
+                a.width,
+                a.height,
+                None,
+            );
+            frame_id_opt = Some(fid);
+            image_url_opt = encode_jpeg_data_url(&a.bgra, a.width, a.height).ok();
+        }
+    }
+
+    let total_ms = (act_start.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0;
+    let summary = req
+        .steps
+        .iter()
+        .map(|s| s.action.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let text = if ok {
+        results.join(", ")
+    } else {
+        "No visible change detected after action. Observe the screen before continuing."
+            .to_string()
+    };
+    let meta = json!({
+        "outcome": outcome_label,
+        "results": results,
+        "dhashDistance": dhash_dist,
+        "sourceDhashDistance": source_dhash_distance,
+        "diff": diff_res,
+        "frameId": frame_id_opt,
+        "timings": { "totalMs": total_ms },
+    });
+    let task_id = state.record_task(
+        raw_sid,
+        "act",
+        summary,
+        ok,
+        kind,
+        text.clone(),
+        created_at,
+        Some(meta),
+    );
+    let _ = state.latest_frame(raw_sid);
+    let mut resp = json!({
+        "ok": ok,
+        "taskId": task_id,
+        "kind": kind,
+        "outcome": outcome_label,
+        "text": text,
+        "sessionId": raw_sid,
+        "epochSeq": epoch,
+        "results": results,
+        "dhashDistance": dhash_dist,
+        "sourceDhashDistance": source_dhash_distance,
+        "diff": diff_res,
+        "timings": { "totalMs": total_ms },
+    });
+    if let Some(fid) = frame_id_opt {
+        resp["frameId"] = json!(fid);
+    }
+    if let Some(url) = image_url_opt {
+        resp["imageDataUrl"] = json!(url);
+    }
+    if is_looping {
+        if let Some(li) = loop_info {
+            resp["loopWarning"] = li;
+        }
+    }
+    (200, resp)
+}
+
+fn http_reason(status: u16) -> &'static str {
+    match status {
+        200 => "OK",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        409 => "Conflict",
+        413 => "Payload Too Large",
+        _ => "Internal Server Error",
+    }
+}
+
 fn handle_client(mut stream: TcpStream, state: Arc<DaemonState>) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
@@ -1160,62 +1934,16 @@ fn handle_client(mut stream: TcpStream, state: Arc<DaemonState>) {
         }
         ("GET", "/status") => {
             let want_diag = query.get("diagnostics").map(|v| v == "true").unwrap_or(false);
-            let mut resp = json!({
-                "ok": true,
-                "busy": false,
-                "paused": false,
-                "configured": true,
-                "provider": "rust-c2",
-                "model": "native",
-                "version": env!("CARGO_PKG_VERSION"),
-                "pid": std::process::id(),
-                "backend": "rust-c2",
-                "epochSeq": epoch_seq(),
-                "rawInputActive": raw_input_active(),
-                "workingSetMb": process_memory_mb(),
-            });
-            if want_diag {
-                let sessions = state.session_ids();
-                resp["diagnostics"] = json!({
-                    "backend": "rust-c2",
-                    "workingSetMb": process_memory_mb(),
-                    "epochSeq": epoch_seq(),
-                    "userInputSeq": user_input_seq(),
-                    "userMoveSeq": user_move_seq(),
-                    "rawInputActive": raw_input_active(),
-                    "displays": list_displays(),
-                    "sessions": {
-                        "activeSessions": sessions.len(),
-                        "sessionIds": sessions,
-                        "leaseSessions": active_lease_session_count(),
-                    }
-                });
-            }
+            let resp = exec_status(&state, want_diag);
             send_json(&mut stream, 200, "OK", &resp);
         }
         ("GET", "/diagnostics") => {
-            let sessions = state.session_ids();
+            let st = exec_status(&state, true);
             send_json(
                 &mut stream,
                 200,
                 "OK",
-                &json!({
-                    "ok": true,
-                    "diagnostics": {
-                        "backend": "rust-c2",
-                        "workingSetMb": process_memory_mb(),
-                        "epochSeq": epoch_seq(),
-                        "userInputSeq": user_input_seq(),
-                        "userMoveSeq": user_move_seq(),
-                        "rawInputActive": raw_input_active(),
-                        "displays": list_displays(),
-                        "sessions": {
-                            "activeSessions": sessions.len(),
-                            "sessionIds": sessions,
-                            "leaseSessions": active_lease_session_count(),
-                        }
-                    }
-                }),
+                &json!({ "ok": true, "diagnostics": st["diagnostics"] }),
             );
         }
         ("GET", "/tasks") => {
@@ -1287,33 +2015,6 @@ fn handle_client(mut stream: TcpStream, state: Arc<DaemonState>) {
                 .as_deref()
                 .or_else(|| query.get("sessionId").map(|s| s.as_str()))
                 .unwrap_or("default");
-            if !valid_session_id(raw_sid) {
-                send_json(
-                    &mut stream,
-                    400,
-                    "Bad Request",
-                    &json!({ "ok": false, "error": "Invalid sessionId." }),
-                );
-                return;
-            }
-            let include_image = query.get("image").map(|v| v != "false").unwrap_or(true);
-            let include_controls = query.get("controls").map(|v| v == "true").unwrap_or(false);
-            let include_windows = query.get("windows").map(|v| v == "true").unwrap_or(false);
-            let include_ocr = query.get("ocr").map(|v| v == "true").unwrap_or(false);
-            let annotate = query.get("annotate").map(|v| v == "true").unwrap_or(false);
-            let diff_controls_flag = query
-                .get("diffControls")
-                .map(|v| v == "true")
-                .unwrap_or(false);
-            let compact_controls = query
-                .get("compactControls")
-                .map(|v| v == "true")
-                .unwrap_or(false);
-            let controls_mode = query
-                .get("controlsMode")
-                .map(|s| if s == "skeleton" { "skeleton" } else { "interactive" })
-                .unwrap_or("interactive");
-            let display_id: Option<i64> = query.get("displayId").and_then(|s| s.parse().ok());
             let region = match parse_region(&query) {
                 Ok(r) => r,
                 Err(e) => {
@@ -1326,27 +2027,24 @@ fn handle_client(mut stream: TcpStream, state: Arc<DaemonState>) {
                     return;
                 }
             };
+            let controls_mode = query
+                .get("controlsMode")
+                .map(|s| if s == "skeleton" { "skeleton" } else { "interactive" })
+                .unwrap_or("interactive");
             let params = ObserveParams {
-                include_image,
-                include_controls,
-                include_windows,
-                include_ocr,
-                annotate,
-                diff_controls_flag,
-                compact_controls,
+                include_image: query.get("image").map(|v| v != "false").unwrap_or(true),
+                include_controls: query.get("controls").map(|v| v == "true").unwrap_or(false),
+                include_windows: query.get("windows").map(|v| v == "true").unwrap_or(false),
+                include_ocr: query.get("ocr").map(|v| v == "true").unwrap_or(false),
+                annotate: query.get("annotate").map(|v| v == "true").unwrap_or(false),
+                diff_controls_flag: query.get("diffControls").map(|v| v == "true").unwrap_or(false),
+                compact_controls: query.get("compactControls").map(|v| v == "true").unwrap_or(false),
                 controls_mode,
-                display_id,
+                display_id: query.get("displayId").and_then(|s| s.parse().ok()),
                 region,
             };
-            match build_observe_response(&state, raw_sid, &params) {
-                Ok(resp) => send_json(&mut stream, 200, "OK", &resp),
-                Err(e) => send_json(
-                    &mut stream,
-                    500,
-                    "Internal Server Error",
-                    &json!({ "ok": false, "error": e }),
-                ),
-            }
+            let (status, resp) = exec_observe(&state, raw_sid, &params);
+            send_json(&mut stream, status, http_reason(status), &resp);
         }
         ("POST", "/wait_for") => {
             let req: WaitForRequest = match serde_json::from_slice(&body) {
@@ -1365,277 +2063,24 @@ fn handle_client(mut stream: TcpStream, state: Arc<DaemonState>) {
                 .as_deref()
                 .or(req.session_id.as_deref())
                 .unwrap_or("default");
-            if !valid_session_id(raw_sid) {
-                send_json(
-                    &mut stream,
-                    400,
-                    "Bad Request",
-                    &json!({ "ok": false, "error": "Invalid sessionId." }),
-                );
-                return;
-            }
-            if let Some(ref r) = req.region {
-                if let Err(e) = r.validate() {
+            let (status, resp) = exec_wait_for(&state, raw_sid, &req);
+            send_json(&mut stream, status, http_reason(status), &resp);
+        }
+        ("GET", "/notes") => {
+            let app_filter = query.get("app").map(|s| s.as_str());
+            let (status, resp) = exec_notes("list", app_filter, None, None);
+            send_json(&mut stream, status, http_reason(status), &resp);
+        }
+        ("POST", "/notes") => {
+            let val: Value = match serde_json::from_slice(&body) {
+                Ok(v) => v,
+                Err(_) => {
                     send_json(
                         &mut stream,
                         400,
                         "Bad Request",
-                        &json!({ "ok": false, "error": e }),
+                        &json!({ "ok": false, "error": "Invalid JSON body." }),
                     );
-                    return;
-                }
-            }
-            let wf = &req.wait_for;
-            let want_app = wf
-                .active_app
-                .as_deref()
-                .map(|s| s.trim().to_ascii_lowercase())
-                .filter(|s| !s.is_empty());
-            let want_ctrl = wf
-                .control_name
-                .as_deref()
-                .map(|s| s.trim().to_ascii_lowercase())
-                .filter(|s| !s.is_empty());
-            let want_ocr = wf
-                .ocr_text
-                .as_deref()
-                .map(|s| s.trim().to_ascii_lowercase())
-                .filter(|s| !s.is_empty());
-            let want_visual = wf.visual_change;
-            if want_app.is_none() && want_ctrl.is_none() && want_ocr.is_none() && !want_visual {
-                send_json(
-                    &mut stream,
-                    400,
-                    "Bad Request",
-                    &json!({
-                        "ok": false,
-                        "error": "waitFor requires at least one condition (activeApp, controlName, ocrText, or visualChange)."
-                    }),
-                );
-                return;
-            }
-            let timeout_ms = wf.timeout_ms.unwrap_or(5000);
-            if !(100..=15_000).contains(&timeout_ms) {
-                send_json(
-                    &mut stream,
-                    400,
-                    "Bad Request",
-                    &json!({ "ok": false, "error": "waitFor.timeoutMs must be between 100 and 15000." }),
-                );
-                return;
-            }
-            let poll_ms = wf.poll_ms.unwrap_or(150);
-            if !(50..=1000).contains(&poll_ms) {
-                send_json(
-                    &mut stream,
-                    400,
-                    "Bad Request",
-                    &json!({ "ok": false, "error": "waitFor.pollMs must be between 50 and 1000." }),
-                );
-                return;
-            }
-            let start_epoch = epoch_seq();
-            let mut baseline_dhash: Option<u64> = None;
-            if want_visual {
-                if let Some(fid) = wf.source_frame_id {
-                    let Some(frame) = state.get_frame(raw_sid, fid) else {
-                        send_json(
-                            &mut stream,
-                            409,
-                            "Conflict",
-                            &json!({ "ok": false, "kind": "paused", "error": "waitFor sourceFrameId is unavailable." }),
-                        );
-                        return;
-                    };
-                    if frame.epoch != start_epoch || frame.captured_at.elapsed() > FRAME_TTL {
-                        send_json(
-                            &mut stream,
-                            409,
-                            "Conflict",
-                            &json!({ "ok": false, "kind": "paused", "error": "waitFor sourceFrameId expired." }),
-                        );
-                        return;
-                    }
-                    baseline_dhash = Some(frame.dhash);
-                }
-            }
-            let controls_mode = if req.controls_mode.as_deref() == Some("skeleton") {
-                "skeleton"
-            } else {
-                "interactive"
-            };
-            let params = ObserveParams {
-                include_image: req.include_image,
-                include_controls: req.include_controls,
-                include_windows: req.include_windows,
-                include_ocr: req.include_ocr_text,
-                annotate: req.annotate,
-                diff_controls_flag: req.diff_controls,
-                compact_controls: req.compact_controls,
-                controls_mode,
-                display_id: req.display_id,
-                region: req.region,
-            };
-            let monitor = resolve_monitor_bounds(req.display_id);
-            let started = Instant::now();
-            let mut attempts = 0u32;
-            let round_ms = |d: Duration| (d.as_secs_f64() * 1000.0 * 10.0).round() / 10.0;
-            let mut matched = false;
-            let mut stopped = false;
-
-            loop {
-                if epoch_seq() != start_epoch {
-                    stopped = true;
-                    break;
-                }
-                attempts += 1;
-                let mut ok = true;
-                if let Some(ref target_app) = want_app {
-                    if !front_app().to_ascii_lowercase().contains(target_app) {
-                        ok = false;
-                    }
-                }
-                if ok && want_ctrl.is_some() {
-                    let target_ctrl = want_ctrl.as_deref().unwrap();
-                    let (controls, _, _, _) = snapshot_controls_for_session(
-                        raw_sid,
-                        96,
-                        start_epoch,
-                        None,
-                        controls_mode == "skeleton",
-                    );
-                    if !controls
-                        .iter()
-                        .any(|c| c.name.to_ascii_lowercase().contains(target_ctrl))
-                    {
-                        ok = false;
-                    }
-                }
-                let mut polled_frame = None;
-                if ok && (want_visual || want_ocr.is_some()) {
-                    if let Ok(f) = capture_screen_on(monitor, req.region, 1440) {
-                        polled_frame = Some(f);
-                    } else {
-                        ok = false;
-                    }
-                }
-                if ok && want_visual {
-                    if let Some(ref f) = polled_frame {
-                        let dh = compute_dhash(&f.bgra, f.width, f.height);
-                        match baseline_dhash {
-                            None => {
-                                baseline_dhash = Some(dh);
-                                ok = false;
-                            }
-                            Some(base) => {
-                                ok = hamming_distance(base, dh) >= 3;
-                            }
-                        }
-                    } else {
-                        ok = false;
-                    }
-                }
-                if ok && want_ocr.is_some() {
-                    let target_ocr = want_ocr.as_deref().unwrap();
-                    if let Some(ref f) = polled_frame {
-                        let ocr = ocr_native::recognize_bgra(&f.bgra, f.width, f.height, f.region, 80);
-                        if !ocr
-                            .items
-                            .iter()
-                            .any(|item| item.text.to_ascii_lowercase().contains(target_ocr))
-                        {
-                            ok = false;
-                        }
-                    } else {
-                        ok = false;
-                    }
-                }
-                if epoch_seq() != start_epoch {
-                    stopped = true;
-                    break;
-                }
-                if ok {
-                    matched = true;
-                    break;
-                }
-                let elapsed = started.elapsed().as_millis() as u64;
-                if elapsed >= timeout_ms {
-                    break;
-                }
-                let mut remain = (timeout_ms - elapsed).min(poll_ms);
-                while remain > 0 {
-                    if epoch_seq() != start_epoch {
-                        stopped = true;
-                        break;
-                    }
-                    let slice = remain.min(25);
-                    thread::sleep(Duration::from_millis(slice));
-                    remain -= slice;
-                }
-                if stopped {
-                    break;
-                }
-            }
-
-            if stopped {
-                send_json(
-                    &mut stream,
-                    200,
-                    "OK",
-                    &json!({
-                        "ok": false,
-                        "kind": "stopped",
-                        "backend": "rust-c2",
-                        "sessionId": raw_sid,
-                        "epochSeq": epoch_seq(),
-                        "waitFor": {
-                            "matched": false,
-                            "reason": "stopped",
-                            "attempts": attempts,
-                            "elapsedMs": round_ms(started.elapsed()),
-                        },
-                    }),
-                );
-                return;
-            }
-            match build_observe_response(&state, raw_sid, &params) {
-                Ok(mut resp) => {
-                    resp["waitFor"] = json!({
-                        "matched": matched,
-                        "reason": if matched { "matched" } else { "timeout" },
-                        "attempts": attempts,
-                        "elapsedMs": round_ms(started.elapsed()),
-                    });
-                    send_json(&mut stream, 200, "OK", &resp);
-                }
-                Err(e) => send_json(
-                    &mut stream,
-                    500,
-                    "Internal Server Error",
-                    &json!({ "ok": false, "error": e }),
-                ),
-            }
-        }
-        ("GET", "/notes") => {
-            let Some(path) = notes_native::notes_file_path() else {
-                send_json(&mut stream, 500, "Internal Server Error", &json!({ "ok": false, "error": "APPDATA is not set." }));
-                return;
-            };
-            let app_filter = query.get("app").map(|s| s.as_str());
-            match notes_native::list_notes_from(&path, app_filter) {
-                Ok(val) => send_json(&mut stream, 200, "OK", &val),
-                Err(e) => send_json(&mut stream, 400, "Bad Request", &json!({ "ok": false, "error": e })),
-            }
-        }
-        ("POST", "/notes") => {
-            let Some(path) = notes_native::notes_file_path() else {
-                send_json(&mut stream, 500, "Internal Server Error", &json!({ "ok": false, "error": "APPDATA is not set." }));
-                return;
-            };
-            let val: Value = match serde_json::from_slice(&body) {
-                Ok(v) => v,
-                Err(_) => {
-                    send_json(&mut stream, 400, "Bad Request", &json!({ "ok": false, "error": "Invalid JSON body." }));
                     return;
                 }
             };
@@ -1643,40 +2088,14 @@ fn handle_client(mut stream: TcpStream, state: Arc<DaemonState>) {
             let app = val.get("app").and_then(|v| v.as_str());
             let note = val.get("note").and_then(|v| v.as_str());
             let index = val.get("index").and_then(|v| v.as_u64()).map(|n| n as usize);
-            let res = match action {
-                "list" => notes_native::list_notes_from(&path, app),
-                "add" => match (app, note) {
-                    (Some(a), Some(n)) => notes_native::add_note_to(&path, a, n),
-                    _ => Err("app and note are required.".to_string()),
-                },
-                "remove" => match app {
-                    Some(a) => notes_native::remove_note_from(&path, a, index, note),
-                    None => Err("app is required.".to_string()),
-                },
-                "clear" => notes_native::clear_notes_from(&path, app),
-                _ => Err("Unsupported notes action.".to_string()),
-            };
-            match res {
-                Ok(v) => send_json(&mut stream, 200, "OK", &v),
-                Err(e) => send_json(&mut stream, 400, "Bad Request", &json!({ "ok": false, "error": e })),
-            }
+            let (status, resp) = exec_notes(action, app, note, index);
+            send_json(&mut stream, status, http_reason(status), &resp);
         }
         ("POST", "/stop") => {
-            let new_epoch = bump_epoch();
-            release_all();
-            overlay_d2d::hide_reticle();
-            release_capture_surface();
-            state.clear_all();
-            send_json(
-                &mut stream,
-                200,
-                "OK",
-                &json!({ "ok": true, "stopped": true, "epochSeq": new_epoch }),
-            );
+            let resp = exec_stop(&state);
+            send_json(&mut stream, 200, "OK", &resp);
         }
         ("POST", "/act") => {
-            let created_at = now_unix_ms();
-            let act_start = Instant::now();
             let req: ActRequest = match serde_json::from_slice(&body) {
                 Ok(r) => r,
                 Err(_) => {
@@ -1689,510 +2108,12 @@ fn handle_client(mut stream: TcpStream, state: Arc<DaemonState>) {
                     return;
                 }
             };
-            if req.steps.is_empty() || req.steps.len() > 8 {
-                send_json(
-                    &mut stream,
-                    400,
-                    "Bad Request",
-                    &json!({ "ok": false, "error": "steps must contain 1-8 items." }),
-                );
-                return;
-            }
             let raw_sid = header_session
                 .as_deref()
                 .or(req.session_id.as_deref())
                 .unwrap_or("default");
-            if !valid_session_id(raw_sid) {
-                send_json(
-                    &mut stream,
-                    400,
-                    "Bad Request",
-                    &json!({ "ok": false, "error": "Invalid sessionId." }),
-                );
-                return;
-            }
-            let epoch = epoch_seq();
-            let mut source_frame: Option<RingFrame> = None;
-            if let Some(fid) = req.source_frame_id {
-                let Some(frame) = state.get_frame(raw_sid, fid) else {
-                    send_json(
-                        &mut stream,
-                        409,
-                        "Conflict",
-                        &json!({ "ok": false, "kind": "paused", "error": "Referenced frame is unavailable." }),
-                    );
-                    return;
-                };
-                if frame.epoch != epoch || frame.captured_at.elapsed() > FRAME_TTL {
-                    send_json(
-                        &mut stream,
-                        409,
-                        "Conflict",
-                        &json!({ "ok": false, "kind": "paused", "error": "Referenced frame expired." }),
-                    );
-                    return;
-                }
-                source_frame = Some(frame);
-            }
-
-            let validated = match validate_batch(
-                &req.steps,
-                raw_sid,
-                epoch,
-                req.controls_lease_id,
-                req.source_frame_id,
-            ) {
-                Ok(v) => v,
-                Err((status, kind, msg)) => {
-                    let reason = if status == 409 { "Conflict" } else { "Bad Request" };
-                    send_json(
-                        &mut stream,
-                        status,
-                        reason,
-                        &json!({ "ok": false, "kind": kind, "error": msg }),
-                    );
-                    return;
-                }
-            };
-
-            if req.dry_run {
-                let analyzed: Vec<Value> = validated
-                    .iter()
-                    .enumerate()
-                    .map(|(i, v)| {
-                        json!({
-                            "index": i,
-                            "action": v.raw.action,
-                            "effect": v.raw.effect,
-                            "needsApproval": v.raw.effect != "none",
-                            "x": v.target_xy.map(|p| p.0),
-                            "y": v.target_xy.map(|p| p.1),
-                            "controlFound": v.leased.is_some(),
-                            "keys": if v.keys.is_empty() { Value::Null } else { json!(v.keys) },
-                        })
-                    })
-                    .collect();
-                send_json(
-                    &mut stream,
-                    200,
-                    "OK",
-                    &json!({
-                        "ok": true,
-                        "kind": "dry_run",
-                        "dryRun": true,
-                        "executed": false,
-                        "sessionId": raw_sid,
-                        "steps": analyzed,
-                    }),
-                );
-                return;
-            }
-
-            // Fail closed: standalone daemon has no interactive consent popup.
-            if let Some(risky) = validated.iter().find(|v| v.raw.effect != "none") {
-                send_json(
-                    &mut stream,
-                    403,
-                    "Forbidden",
-                    &json!({
-                        "ok": false,
-                        "kind": "approval_required",
-                        "error": format!("Step '{}' with effect '{}' requires interactive approval in the GUI.", risky.raw.action, risky.raw.effect),
-                    }),
-                );
-                return;
-            }
-
-            let Ok(_guard) = state.exec_lock.lock() else {
-                send_json(
-                    &mut stream,
-                    500,
-                    "Internal Server Error",
-                    &json!({ "ok": false, "error": "Execution lock poisoned." }),
-                );
-                return;
-            };
-
-            let mutates_desktop = validated.iter().any(|v| step_mutates_desktop(&v.raw));
-            let needs_uipi = validated.iter().any(|v| !matches!(v.raw.action.as_str(), "wait"));
-            if needs_uipi {
-                let fg = unsafe { GetForegroundWindow() };
-                if !check_uipi_allowed(fg) {
-                    send_json(
-                        &mut stream,
-                        403,
-                        "Forbidden",
-                        &json!({
-                            "ok": false,
-                            "kind": "uipi_blocked",
-                            "error": "Target window runs at a higher integrity level.",
-                        }),
-                    );
-                    return;
-                }
-            }
-
-            let monitor = resolve_monitor_bounds(
-                req.display_id
-                    .or_else(|| source_frame.as_ref().map(|sf| sf.display_id).filter(|&id| id != 0)),
-            );
-            let before = if mutates_desktop {
-                capture_screen_on(monitor, None, 1440).ok()
-            } else {
-                None
-            };
-            let before_dhash = before
-                .as_ref()
-                .map(|f| compute_dhash(&f.bgra, f.width, f.height))
-                .unwrap_or(0);
-            let before_tiles = before
-                .as_ref()
-                .map(|f| compute_tile_dhashes(&f.bgra, f.width, f.height));
-
-            // Pre-exec 6x6 tile-grid visual drift gate for pointer steps backed by a full sourceFrameId.
-            if let (Some(ref sf), Some(ref bt)) = (&source_frame, &before_tiles) {
-                if sf.region.is_none() {
-                    if let Some(target_step) = validated.iter().find(|v| {
-                        matches!(
-                            v.raw.action.as_str(),
-                            "click" | "double_click" | "triple_click" | "right_click" | "middle_click" | "drag"
-                        )
-                    }) {
-                        if let Some((nx, ny)) = target_step.target_xy {
-                            if let Err(dist) =
-                                check_tile_drift(&sf.tile_dhashes, bt, nx, ny, TILE_DRIFT_MAX_HAMMING)
-                            {
-                                let msg = format!(
-                                    "Target region changed before execution (tile Hamming distance {dist})."
-                                );
-                                let tid = state.record_task(
-                                    raw_sid,
-                                    "act",
-                                    req.steps.iter().map(|s| s.action.as_str()).collect::<Vec<_>>().join(", "),
-                                    false,
-                                    "paused",
-                                    msg.clone(),
-                                    created_at,
-                                    Some(json!({ "outcome": "visual_drift", "tileHamming": dist })),
-                                );
-                                send_json(
-                                    &mut stream,
-                                    409,
-                                    "Conflict",
-                                    &json!({
-                                        "ok": false,
-                                        "taskId": tid,
-                                        "kind": "paused",
-                                        "outcome": "visual_drift",
-                                        "tileHamming": dist,
-                                        "error": msg,
-                                    }),
-                                );
-                                return;
-                            }
-                        }
-                    }
-                }
-            }
-
-            let start_fg_hwnd = unsafe { GetForegroundWindow().0 as isize };
-            let mut results = Vec::new();
-            let mut prev_action = "";
-            for (step_idx, v) in validated.iter().enumerate() {
-                if epoch_seq() != epoch {
-                    send_json(
-                        &mut stream,
-                        409,
-                        "Conflict",
-                        &json!({ "ok": false, "kind": "stopped", "error": "Cancelled: epoch changed.", "results": results }),
-                    );
-                    return;
-                }
-                if step_idx > 0 {
-                    let cur_fg_hwnd = unsafe { GetForegroundWindow().0 as isize };
-                    if should_abort_mid_batch_window_change(
-                        prev_action,
-                        &v.raw.action,
-                        start_fg_hwnd,
-                        cur_fg_hwnd,
-                    ) {
-                        send_json(
-                            &mut stream,
-                            409,
-                            "Conflict",
-                            &json!({
-                                "ok": false,
-                                "kind": "paused",
-                                "outcome": "window_changed",
-                                "executedSteps": step_idx,
-                                "results": results,
-                                "error": "Active window changed mid-batch. Remaining steps aborted."
-                            }),
-                        );
-                        return;
-                    }
-                }
-                prev_action = v.raw.action.as_str();
-                let s = &v.raw;
-                let outcome = match s.action.as_str() {
-                    "wait" => wait_interruptible(v.wait_ms, epoch)
-                        .map(|_| format!("waited:{}ms", v.wait_ms)),
-                    "move" => {
-                        let (nx, ny) = v.target_xy.unwrap();
-                        move_normalized_on(nx, ny, monitor, epoch).map(|_| "moved".to_string())
-                    }
-                    "drag" => {
-                        let (x1, y1) = v.target_xy.unwrap();
-                        overlay_d2d::show_reticle(x1, y1, monitor, 48, 350);
-                        drag_normalized_on(
-                            x1,
-                            y1,
-                            s.x2.unwrap(),
-                            s.y2.unwrap(),
-                            s.button.as_deref().unwrap_or("left"),
-                            10,
-                            monitor,
-                            epoch,
-                        )
-                        .map(|_| "dragged".to_string())
-                    }
-                    "click" | "double_click" | "triple_click" | "right_click" | "middle_click" => {
-                        let count = match s.action.as_str() {
-                            "double_click" => 2,
-                            "triple_click" => 3,
-                            _ => s.count.unwrap_or(1),
-                        };
-                        let button = match s.action.as_str() {
-                            "right_click" => "right",
-                            "middle_click" => "middle",
-                            _ => s.button.as_deref().unwrap_or("left"),
-                        };
-                        let (nx, ny) = v.target_xy.unwrap();
-                        if let Some(cid) = s.control_id.as_deref() {
-                            if s.headless {
-                                match headless_click(raw_sid, cid, epoch) {
-                                    HeadlessOutcome::Invoked(via) => Ok(format!("headless:{via}")),
-                                    HeadlessOutcome::Stale => {
-                                        Err("Paused · control lease expired.".to_string())
-                                    }
-                                    HeadlessOutcome::PointerFallback => {
-                                        overlay_d2d::show_reticle(nx, ny, monitor, 48, 320);
-                                        click_normalized_on(nx, ny, button, count, monitor, epoch)
-                                            .map(|_| "pointer_fallback".to_string())
-                                    }
-                                }
-                            } else {
-                                overlay_d2d::show_reticle(nx, ny, monitor, 48, 320);
-                                click_normalized_on(nx, ny, button, count, monitor, epoch)
-                                    .map(|_| "clicked_control".to_string())
-                            }
-                        } else {
-                            overlay_d2d::show_reticle(nx, ny, monitor, 48, 320);
-                            click_normalized_on(nx, ny, button, count, monitor, epoch)
-                                .map(|_| "clicked".to_string())
-                        }
-                    }
-                    "scroll" => {
-                        let (nx, ny) = v.target_xy.unwrap();
-                        scroll_on(nx, ny, s.dx.unwrap_or(0), s.dy.unwrap_or(0), monitor, epoch)
-                            .map(|_| "scrolled".to_string())
-                    }
-                    "key" | "hotkey" | "press" => {
-                        let refs: Vec<&str> = v.keys.iter().map(|k| k.as_str()).collect();
-                        press_chord(&refs, epoch).map(|_| "pressed".to_string())
-                    }
-                    "hold" => hold_input(s.text.as_deref().unwrap_or(""), epoch)
-                        .map(|_| "held".to_string()),
-                    "release" => release_input(s.text.as_deref().unwrap_or(""))
-                        .map(|_| "released".to_string()),
-                    "type" => {
-                        let text = s.text.as_deref().unwrap_or("");
-                        if s.headless {
-                            if let Some(cid) = s.control_id.as_deref() {
-                                match headless_set_value(raw_sid, cid, text, epoch) {
-                                    HeadlessOutcome::Invoked(via) => Ok(format!("headless:{via}")),
-                                    HeadlessOutcome::Stale => {
-                                        Err("Paused · control lease expired.".to_string())
-                                    }
-                                    HeadlessOutcome::PointerFallback => {
-                                        type_text(text, epoch).map(|_| "typed_fallback".to_string())
-                                    }
-                                }
-                            } else {
-                                type_text(text, epoch).map(|_| "typed".to_string())
-                            }
-                        } else {
-                            type_text(text, epoch).map(|_| "typed".to_string())
-                        }
-                    }
-                    other => Err(format!("Unsupported action: {other}")),
-                };
-                match outcome {
-                    Ok(via) => results.push(via),
-                    Err(e) => {
-                        send_json(
-                            &mut stream,
-                            409,
-                            "Conflict",
-                            &json!({ "ok": false, "kind": "paused", "error": e, "results": results }),
-                        );
-                        return;
-                    }
-                }
-            }
-
-            if mutates_desktop {
-                state.invalidate_others(raw_sid);
-            }
-
-            let want_verify = mutates_desktop && req.verify.unwrap_or(true);
-            let mut after = None;
-            let mut diff_res = None;
-            if want_verify || req.include_image {
-                let waits: &[u64] = if want_verify { &[45, 90, 150] } else { &[0] };
-                for &w_ms in waits {
-                    if w_ms > 0 {
-                        if wait_interruptible(w_ms, epoch).is_err() {
-                            break;
-                        }
-                    }
-                    let shot = capture_screen_on(monitor, None, 1440).ok();
-                    if let (Some(ref b), Some(ref a)) = (&before, &shot) {
-                        if b.width == a.width && b.height == a.height {
-                            let d = analyze_diff_u32(&b.bgra, &a.bgra, b.width, b.height, 16);
-                            let changed = d.changed;
-                            diff_res = Some(d);
-                            after = shot;
-                            if changed {
-                                break;
-                            }
-                            continue;
-                        }
-                    }
-                    after = shot;
-                    if !want_verify {
-                        break;
-                    }
-                }
-            }
-
-            let diff_changed = diff_res.as_ref().map(|d| d.changed);
-            let (ok, kind, outcome_label) = classify_act_outcome(mutates_desktop, diff_changed);
-            let loop_info = if mutates_desktop {
-                let sig = batch_signature_rust(&req.steps);
-                let app_now = front_app();
-                state
-                    .loops
-                    .lock()
-                    .ok()
-                    .map(|mut lt| lt.record(raw_sid, sig, &app_now, diff_changed.unwrap_or(true)))
-            } else {
-                None
-            };
-            let is_looping = loop_info
-                .as_ref()
-                .and_then(|v| v.get("looping").and_then(|b| b.as_bool()))
-                .unwrap_or(false);
-            let dhash_dist = match (&before, &after) {
-                (Some(_), Some(a)) => {
-                    hamming_distance(before_dhash, compute_dhash(&a.bgra, a.width, a.height))
-                }
-                _ => 0,
-            };
-            let source_dhash_distance = source_frame
-                .as_ref()
-                .map(|sf| hamming_distance(sf.dhash, before_dhash));
-            let display_id = req.display_id.unwrap_or_else(|| {
-                list_displays()
-                    .into_iter()
-                    .find(|d| d.bounds == monitor)
-                    .map(|d| d.id)
-                    .unwrap_or(0)
-            });
-
-            let mut frame_id_opt = None;
-            let mut image_url_opt = None;
-            if req.include_image {
-                if let Some(ref a) = after {
-                    let adhash = compute_dhash(&a.bgra, a.width, a.height);
-                    let atiles = compute_tile_dhashes(&a.bgra, a.width, a.height);
-                    let fid = next_frame_id();
-                    let _ = state.push_frame(
-                        raw_sid,
-                        fid,
-                        epoch,
-                        display_id,
-                        adhash,
-                        atiles,
-                        a.width,
-                        a.height,
-                        None,
-                    );
-                    frame_id_opt = Some(fid);
-                    image_url_opt = encode_jpeg_data_url(&a.bgra, a.width, a.height).ok();
-                }
-            }
-
-            let total_ms = (act_start.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0;
-            let summary = req
-                .steps
-                .iter()
-                .map(|s| s.action.as_str())
-                .collect::<Vec<_>>()
-                .join(", ");
-            let text = if ok {
-                results.join(", ")
-            } else {
-                "No visible change detected after action. Observe the screen before continuing."
-                    .to_string()
-            };
-            let meta = json!({
-                "outcome": outcome_label,
-                "results": results,
-                "dhashDistance": dhash_dist,
-                "sourceDhashDistance": source_dhash_distance,
-                "diff": diff_res,
-                "frameId": frame_id_opt,
-                "timings": { "totalMs": total_ms },
-            });
-            let task_id = state.record_task(
-                raw_sid,
-                "act",
-                summary,
-                ok,
-                kind,
-                text.clone(),
-                created_at,
-                Some(meta.clone()),
-            );
-
-            let _ = state.latest_frame(raw_sid);
-            let mut resp = json!({
-                "ok": ok,
-                "taskId": task_id,
-                "kind": kind,
-                "outcome": outcome_label,
-                "text": text,
-                "sessionId": raw_sid,
-                "epochSeq": epoch,
-                "results": results,
-                "dhashDistance": dhash_dist,
-                "sourceDhashDistance": source_dhash_distance,
-                "diff": diff_res,
-                "timings": { "totalMs": total_ms },
-            });
-            if let Some(fid) = frame_id_opt {
-                resp["frameId"] = json!(fid);
-            }
-            if let Some(url) = image_url_opt {
-                resp["imageDataUrl"] = json!(url);
-            }
-            if is_looping {
-                if let Some(li) = loop_info {
-                    resp["loopWarning"] = li;
-                }
-            }
-            send_json(&mut stream, 200, "OK", &resp);
+            let (status, resp) = exec_act(&state, raw_sid, &req);
+            send_json(&mut stream, status, http_reason(status), &resp);
         }
         _ => {
             send_json(
