@@ -27,6 +27,7 @@ use crate::uia_native::{
 const MAX_BODY_BYTES: usize = 64 * 1024;
 const MAX_SESSIONS: usize = 16;
 const MAX_FRAMES_PER_SESSION: usize = 8;
+const MAX_TOTAL_FRAMES: usize = 64;
 const FRAME_TTL: Duration = Duration::from_secs(15);
 
 #[allow(dead_code)]
@@ -39,7 +40,6 @@ struct RingFrame {
     dhash: u64,
     width: u32,
     height: u32,
-    bgra: Vec<u8>,
     region: Option<NormRegion>,
 }
 
@@ -73,7 +73,6 @@ impl DaemonState {
         dhash: u64,
         width: u32,
         height: u32,
-        bgra: Vec<u8>,
         region: Option<NormRegion>,
     ) -> u64 {
         let now_ms = SystemTime::now()
@@ -81,6 +80,10 @@ impl DaemonState {
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
         if let Ok(mut map) = self.sessions.lock() {
+            // Prune expired frames first to keep metadata memory bounded.
+            for s in map.values_mut() {
+                s.frames.retain(|f| f.captured_at.elapsed() <= FRAME_TTL);
+            }
             let entry = map.entry(session_id.to_string()).or_insert_with(|| SessionState {
                 last_used: Instant::now(),
                 frames: VecDeque::new(),
@@ -94,7 +97,6 @@ impl DaemonState {
                 dhash,
                 width,
                 height,
-                bgra,
                 region,
             });
             while entry.frames.len() > MAX_FRAMES_PER_SESSION {
@@ -107,6 +109,25 @@ impl DaemonState {
                     .map(|(k, _)| k.clone());
                 if let Some(k) = oldest {
                     map.remove(&k);
+                } else {
+                    break;
+                }
+            }
+            // Global frame cap across all sessions.
+            loop {
+                let total: usize = map.values().map(|s| s.frames.len()).sum();
+                if total <= MAX_TOTAL_FRAMES {
+                    break;
+                }
+                let oldest_sid = map
+                    .iter()
+                    .filter(|(_, s)| !s.frames.is_empty())
+                    .min_by_key(|(_, s)| s.frames.front().map(|f| f.captured_at))
+                    .map(|(k, _)| k.clone());
+                if let Some(k) = oldest_sid {
+                    if let Some(s) = map.get_mut(&k) {
+                        s.frames.pop_front();
+                    }
                 } else {
                     break;
                 }
@@ -449,7 +470,6 @@ fn handle_client(mut stream: TcpStream, state: Arc<DaemonState>) {
                             dhash,
                             frame.width,
                             frame.height,
-                            frame.bgra,
                             frame.region,
                         );
                         resp["frameId"] = json!(frame_id);
@@ -912,5 +932,30 @@ mod tests {
         let (s8, b8) = send_http(port, "POST", "/stop", &[("Authorization", &auth)], "{}");
         assert_eq!(s8, 200);
         assert_eq!(b8["stopped"], true);
+    }
+
+    #[test]
+    fn daemon_frame_ring_enforces_global_cap_without_bgra() {
+        let state = DaemonState::new("tok".to_string(), 12345);
+        for sid_idx in 0..12 {
+            let sid = format!("s{sid_idx}");
+            for frame_idx in 0..MAX_FRAMES_PER_SESSION {
+                state.push_frame(
+                    &sid,
+                    (sid_idx * 100 + frame_idx + 1) as u64,
+                    1,
+                    0xdead_beef,
+                    1440,
+                    960,
+                    None,
+                );
+            }
+        }
+        let map = state.sessions.lock().unwrap();
+        let total: usize = map.values().map(|s| s.frames.len()).sum();
+        assert!(total <= MAX_TOTAL_FRAMES);
+        assert_eq!(total, MAX_TOTAL_FRAMES);
+        drop(map);
+        assert!(state.get_frame("s11", 1108).is_some());
     }
 }

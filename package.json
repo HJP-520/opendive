@@ -190,14 +190,6 @@
     "ws": "^8.23.2"
   },
   "license": "MIT",
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/saadkamal/opensky.git"
-  },
-  "homepage": "https://github.com/saadkamal/opensky",
-  "bugs": {
-    "url": "https://github.com/saadkamal/opensky/issues"
-  },
   "engines": {
     "node": ">=22.13.0"
   },

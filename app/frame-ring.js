@@ -1,6 +1,7 @@
-function createFrameRing({ capacity = 12 } = {}) {
+function createFrameRing({ capacity = 12, nextId = null } = {}) {
   const maxEntries = Number.isInteger(capacity) && capacity > 0 ? capacity : 12;
-  let nextId = 1;
+  let localNextId = 1;
+  const allocId = typeof nextId === "function" ? nextId : () => localNextId++;
   const entries = new Map();
 
   function push({
@@ -17,7 +18,7 @@ function createFrameRing({ capacity = 12 } = {}) {
       throw Error("Frame data is required.");
     }
     const entry = {
-      frameId: nextId++,
+      frameId: allocId(),
       frame,
       capturedAt,
       observedAt,
@@ -97,7 +98,9 @@ function publicControls(items, limit = 64, { includeContainers = false } = {}) {
     if (item.container && !includeContainers) continue;
     (item.role === "listitem" ? secondary : primary).push(item);
   }
+  const totalEligible = primary.length + secondary.length;
   const selectedItems = [...primary, ...secondary].slice(0, maxItems);
+  const clipped = totalEligible > maxItems;
   const list = [];
   const byId = new Map();
   for (let i = 0; i < selectedItems.length; i++) {
@@ -122,17 +125,26 @@ function publicControls(items, limit = 64, { includeContainers = false } = {}) {
     });
     byId.set(controlId, item);
   }
-  return { list, byId, items: selectedItems };
+  return {
+    list,
+    byId,
+    items: selectedItems,
+    clipped,
+    totalCount: totalEligible,
+  };
 }
 
 function createControlLeaseStore({
   capacity = 8,
   ttlMs = 15000,
   now = () => Date.now(),
+  nextId = null,
 } = {}) {
   const maxEntries = Number.isInteger(capacity) && capacity > 0 ? capacity : 8;
   const maxAgeMs = Number.isFinite(ttlMs) && ttlMs > 0 ? ttlMs : 15000;
-  let nextLeaseId = 1;
+  let localNextLeaseId = 1;
+  const allocLeaseId =
+    typeof nextId === "function" ? nextId : () => localNextLeaseId++;
   const leases = new Map();
   const frameIndex = new Map();
 
@@ -167,9 +179,10 @@ function createControlLeaseStore({
       list,
       byId,
       items: selectedItems,
+      clipped,
     } = publicControls(items, limit, { includeContainers });
     const lease = {
-      leaseId: nextLeaseId++,
+      leaseId: allocLeaseId(),
       frameId: Number.isInteger(frameId) ? frameId : null,
       lastImageFrameId: Number.isInteger(lastImageFrameId)
         ? lastImageFrameId
@@ -179,7 +192,8 @@ function createControlLeaseStore({
       capturedAt,
       windowId: String(windowId ?? ""),
       activeApp: String(activeApp ?? ""),
-      truncated: Boolean(truncated),
+      truncated: Boolean(truncated || clipped),
+      returnedCount: list.length,
       mode,
       rootControlId: rootControlId ?? null,
       list,
@@ -204,6 +218,14 @@ function createControlLeaseStore({
     let lease = null;
     if (leaseId != null && Number.isInteger(leaseId)) {
       lease = leases.get(leaseId) ?? null;
+      if (
+        lease &&
+        sourceFrameId != null &&
+        lease.frameId !== sourceFrameId &&
+        lease.lastImageFrameId !== sourceFrameId
+      ) {
+        return { ok: false, reason: "frame_mismatch" };
+      }
     } else if (sourceFrameId != null) {
       const last = latest();
       if (

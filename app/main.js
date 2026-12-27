@@ -264,6 +264,9 @@ let bar,
   busy = false,
   pausedTask = false,
   epoch = 0,
+  queueToken = 0,
+  activeQueueToken = 0,
+  lastFinishResult = null,
   previous,
   escapeTime = 0,
   escapeTimer,
@@ -1297,6 +1300,7 @@ const resourceGuard = createResourceGuard({
   rssSoftMb: 360,
   onTrim: ({ reason, rssMb }) => {
     clearFrameCache?.();
+    sessionManager.clearAll();
     winCapture.releaseSurface?.();
     guard?.access?.adapter?.trim?.();
     setBarThrottling(true);
@@ -1304,6 +1308,8 @@ const resourceGuard = createResourceGuard({
   },
 });
 function stop(message = "", { cancelNote = false, preempted = false } = {}) {
+  queueToken++;
+  activeQueueToken = 0;
   if (
     preempted ||
     (typeof message === "string" && message.includes("You took control"))
@@ -1353,8 +1359,9 @@ function listeningTip() {
     ? tr("OpenDive · Sharing screen and microphone")
     : tr("OpenDive · Listening");
 }
-function finish(message, kind = "done") {
-  if (guard.unverified || guard.unverifiedClick) {
+function finish(message, kind = "done", { suppressEnd = false } = {}) {
+  const unverified = Boolean(guard.unverified || guard.unverifiedClick);
+  if (unverified) {
     kind = "notice";
     // It held the rest back, because the keys would have gone somewhere else.
     message = guard.lost
@@ -1376,12 +1383,15 @@ function finish(message, kind = "done") {
   disarm();
   voiceHandoff = undefined;
   busy = false;
-  end(kind, message);
-  ui("busy", false);
-  ui("step", "");
-  setBarThrottling(!voice);
-  if (!voice) resourceGuard.markIdle();
-  sessionBus.emit("task:end", { kind });
+  const quietEnd = suppressEnd || activeQueueToken !== 0;
+  if (!quietEnd) {
+    end(kind, message);
+    ui("busy", false);
+    ui("step", "");
+    setBarThrottling(!voice);
+    if (!voice) resourceGuard.markIdle();
+    sessionBus.emit("task:end", { kind });
+  }
   if (!voice) {
     clearWinHooksIdle();
     winHooksIdleTimer = setTimeout(() => {
@@ -1397,6 +1407,13 @@ function finish(message, kind = "done") {
       live = null;
     }, 90000);
   }
+  lastFinishResult = {
+    ok: !unverified && kind !== "paused" && kind !== "notice",
+    kind,
+    paused: pausedTask || unverified,
+    message: typeof message === "string" ? message : message?.text || "",
+  };
+  return lastFinishResult;
 }
 // Only monitor physical input while a model is deciding what to do.
 const cursor = () =>
@@ -3069,29 +3086,32 @@ async function run(input, { external = false, inQueue = false } = {}) {
     else cancel();
     try {
       const reply = handleNoteCommand(appNotes, input);
-      finish(reply, "reply");
+      return finish(reply, "reply", { suppressEnd: inQueue });
     } catch (e) {
       stop(e.message);
+      return { ok: false, stopped: true, message: e.message };
     }
-    return;
   }
   const taskList =
     !inQueue && !saved && !step && !target && !lesson
       ? splitTaskList(input)
       : null;
   if (taskList) {
-    const queueEpoch = epoch;
+    const myQueue = ++queueToken;
+    activeQueueToken = myQueue;
     const summary = await runTaskQueue(taskList, {
-      isStopped: () => epoch !== queueEpoch,
+      isStopped: () => activeQueueToken !== myQueue,
       runOne: async (item) => {
-        const beforeEpoch = epoch;
-        await run(item, { external, inQueue: true });
-        if (epoch !== beforeEpoch && !busy && !voice)
+        lastFinishResult = null;
+        const res = await run(item, { external, inQueue: true });
+        if (activeQueueToken !== myQueue)
           return { ok: false, stopped: true, message: "Stopped" };
-        return { ok: !guard.unverified, paused: pausedTask };
+        return res || { ok: true };
       },
     });
-    if (epoch === queueEpoch) {
+    if (activeQueueToken === myQueue) {
+      activeQueueToken = 0;
+      const lastKind = summary.results.at(-1)?.kind;
       finish(
         tr(
           summary.aborted
@@ -3099,10 +3119,16 @@ async function run(input, { external = false, inQueue = false } = {}) {
             : "Completed {done} of {total} tasks.",
           { done: summary.completed, total: summary.total },
         ),
-        summary.ok ? "done" : "reply",
+        summary.aborted
+          ? lastKind === "notice"
+            ? "notice"
+            : "paused"
+          : summary.ok
+            ? "done"
+            : "reply",
       );
     }
-    return;
+    return summary;
   }
   if (live) live.interrupt();
   else cancel();
@@ -3139,21 +3165,28 @@ async function run(input, { external = false, inQueue = false } = {}) {
 
     if (saved) {
       await delay(35);
-      if (token !== epoch) return;
+      if (token !== epoch)
+        return { ok: false, stopped: true, message: "Stopped" };
       const { signal } = guard;
       let kind = "done";
       const result = await runWorkflow(input, false, () => (kind = "reply"));
-      if (token !== epoch || signal.aborted) return;
+      if (token !== epoch || signal.aborted)
+        return { ok: false, stopped: true, message: "Stopped" };
       // Taking over pauses a workflow like any other request.
-      if (result.startsWith("Paused · ")) stop(result);
-      else finish(tr(result), kind);
+      if (result.startsWith("Paused · ")) {
+        stop(result);
+        return { ok: false, paused: true, message: result };
+      }
+      return finish(tr(result), kind, { suppressEnd: inQueue });
     } else if (step) {
       if (!["label", "open", "record"].includes(step.action)) await delay(35);
-      if (token !== epoch) return;
+      if (token !== epoch)
+        return { ok: false, stopped: true, message: "Stopped" };
       if (external && step.action !== "numbers" && needsReview(step)) {
         if (!reviewing() && visibility?.park()) {
           await delay(55);
-          if (token !== epoch) return;
+          if (token !== epoch)
+            return { ok: false, stopped: true, message: "Stopped" };
         }
       }
       const result =
@@ -3165,33 +3198,48 @@ async function run(input, { external = false, inQueue = false } = {}) {
         const done = tr("Done");
         // Advice about the numbers isn't a success. It goes in the bar.
         const note = step.action === "numbers" && result && result !== done;
-        finish(result || done, note ? "note" : "done");
+        return finish(result || done, note ? "note" : "done", {
+          suppressEnd: inQueue,
+        });
       }
+      return { ok: false, stopped: true, message: "Stopped" };
     } else {
       if (target) {
         arm();
         status(tr("Looking at your screen"));
       }
       if (await guard.point(input, config.language)) {
-        if (token === epoch) finish(tr("Marked"));
-        return;
+        if (token === epoch)
+          return finish(tr("Marked"), "done", { suppressEnd: inQueue });
+        return { ok: false, stopped: true, message: "Stopped" };
       }
-      if (token !== epoch) return;
+      if (token !== epoch)
+        return { ok: false, stopped: true, message: "Stopped" };
       if (!configured()) {
-        finish(tr("Couldn’t find that on your screen."), "reply");
-        return;
+        return finish(tr("Couldn’t find that on your screen."), "reply", {
+          suppressEnd: inQueue,
+        });
       }
       followActiveScreen();
       const client = connect();
       const request = client.ask(input);
       // Realtime starts its own epoch synchronously inside ask().
       const requestEpoch = epoch;
+      lastFinishResult = null;
       await request.catch((e) => {
         if (requestEpoch === epoch) client.fail(e.message);
       });
+      return (
+        lastFinishResult || {
+          ok: !guard.unverified && !guard.unverifiedClick && !pausedTask,
+          paused:
+            pausedTask || Boolean(guard.unverified || guard.unverifiedClick),
+        }
+      );
     }
   } catch (e) {
     if (token === epoch) stop(e.message);
+    return { ok: false, stopped: true, message: e?.message || "Failed" };
   }
 }
 function windowFor(file, options) {
@@ -3219,6 +3267,8 @@ function windowFor(file, options) {
   return win;
 }
 function cleanup() {
+  queueToken++;
+  activeQueueToken = 0;
   numbers.clear();
   sessionManager.clearAll();
   forgetLesson();

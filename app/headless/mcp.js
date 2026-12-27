@@ -370,6 +370,12 @@ const TOOLS = [
           description:
             "Optional frameId returned by an earlier opensky_observe or opensky_act call. If the frame was evicted, cancelled, or expired (>15s), execution pauses instead of acting on stale visuals.",
         },
+        controlsLeaseId: {
+          type: "integer",
+          minimum: 1,
+          description:
+            "Optional controlsLeaseId returned by an earlier opensky_observe call to bind controlId handles to that exact observation.",
+        },
         sessionId: {
           type: "string",
           description:
@@ -397,6 +403,11 @@ const TOOLS = [
           description:
             "Launch Opensky GUI automatically if it is not running yet (default false).",
         },
+        sessionId: {
+          type: "string",
+          description:
+            "Optional client session identifier to scope task status inspection.",
+        },
       },
       required: ["taskId"],
       additionalProperties: false,
@@ -419,6 +430,11 @@ const TOOLS = [
           type: "boolean",
           description:
             "Launch Opensky GUI automatically if it is not running yet (default false).",
+        },
+        sessionId: {
+          type: "string",
+          description:
+            "Optional client session identifier to filter listed tasks.",
         },
       },
       additionalProperties: false,
@@ -535,6 +551,12 @@ const TOOLS = [
             h: { type: "number", minimum: 0, maximum: 1000 },
           },
           additionalProperties: false,
+        },
+        controlsLeaseId: {
+          type: "integer",
+          minimum: 1,
+          description:
+            "Optional controlsLeaseId returned by an earlier opensky_observe call to bind controlRootId drill-down to that exact observation.",
         },
         sessionId: {
           type: "string",
@@ -695,10 +717,17 @@ function createHandlers({
         status: res.status,
       };
     },
-    async opensky_gui_send({ text, autoLaunch = true, waitMs = 60000 } = {}) {
+    async opensky_gui_send({
+      text,
+      autoLaunch = true,
+      waitMs = 60000,
+      sessionId = null,
+    } = {}) {
       if (typeof text !== "string" || !text.trim()) {
         throw Error("text must be a non-empty string.");
       }
+      const activeSession =
+        normalizeSessionId(sessionId) ?? normalizedDefaultSession;
       const { bridge, launched } = await ensureBridge(autoLaunch);
       const timeout =
         typeof waitMs === "number" && Number.isFinite(waitMs)
@@ -710,6 +739,7 @@ function createHandlers({
         "/run",
         { text: text.trim(), waitMs: timeout },
         timeout + 5000,
+        activeSession,
       );
       return { launched, httpStatus: res.status, ...res.data };
     },
@@ -720,6 +750,7 @@ function createHandlers({
       includeImage = false,
       dryRun = false,
       sourceFrameId = null,
+      controlsLeaseId = null,
       sessionId = null,
     } = {}) {
       if (!Array.isArray(steps) || !steps.length) {
@@ -730,6 +761,12 @@ function createHandlers({
         (!Number.isInteger(sourceFrameId) || sourceFrameId < 1)
       ) {
         throw Error("sourceFrameId must be a positive integer.");
+      }
+      if (
+        controlsLeaseId != null &&
+        (!Number.isInteger(controlsLeaseId) || controlsLeaseId < 1)
+      ) {
+        throw Error("controlsLeaseId must be a positive integer.");
       }
       const activeSession =
         normalizeSessionId(sessionId) ?? normalizedDefaultSession;
@@ -749,6 +786,7 @@ function createHandlers({
           includeImage: wantImage,
           dryRun: Boolean(dryRun),
           ...(sourceFrameId != null ? { sourceFrameId } : {}),
+          ...(controlsLeaseId != null ? { controlsLeaseId } : {}),
         },
         timeout + 5000,
         activeSession,
@@ -758,10 +796,16 @@ function createHandlers({
         wantImage,
       );
     },
-    async opensky_task_status({ taskId, autoLaunch = false } = {}) {
+    async opensky_task_status({
+      taskId,
+      autoLaunch = false,
+      sessionId = null,
+    } = {}) {
       if (!Number.isInteger(taskId) || taskId < 1) {
         throw Error("taskId must be a positive integer.");
       }
+      const activeSession =
+        normalizeSessionId(sessionId) ?? normalizedDefaultSession;
       const { bridge, launched } = await ensureBridge(autoLaunch);
       const res = await requestBridge(
         bridge.info,
@@ -769,16 +813,23 @@ function createHandlers({
         `/tasks/${taskId}`,
         null,
         10000,
+        activeSession,
       );
       return { launched, httpStatus: res.status, ...res.data };
     },
-    async opensky_tasks({ limit = 20, autoLaunch = false } = {}) {
+    async opensky_tasks({
+      limit = 20,
+      autoLaunch = false,
+      sessionId = null,
+    } = {}) {
       if (
         limit != null &&
         (!Number.isInteger(limit) || limit < 1 || limit > 50)
       ) {
         throw Error("limit must be an integer between 1 and 50.");
       }
+      const activeSession =
+        normalizeSessionId(sessionId) ?? normalizedDefaultSession;
       const { bridge, launched } = await ensureBridge(autoLaunch);
       const res = await requestBridge(
         bridge.info,
@@ -786,6 +837,7 @@ function createHandlers({
         `/tasks?limit=${limit ?? 20}`,
         null,
         10000,
+        activeSession,
       );
       return { launched, httpStatus: res.status, ...res.data };
     },
@@ -845,6 +897,7 @@ function createHandlers({
       includeWindows = false,
       controlsMode = "interactive",
       controlRootId = null,
+      controlsLeaseId = null,
       region = null,
       sessionId = null,
     } = {}) {
@@ -884,6 +937,12 @@ function createHandlers({
           throw Error("Invalid controlRootId.");
         }
       }
+      if (
+        controlsLeaseId != null &&
+        (!Number.isInteger(controlsLeaseId) || controlsLeaseId < 1)
+      ) {
+        throw Error("Invalid controlsLeaseId.");
+      }
       const activeSession =
         normalizeSessionId(sessionId) ?? normalizedDefaultSession;
       const query = new URLSearchParams();
@@ -894,6 +953,8 @@ function createHandlers({
       if (controlsMode !== "interactive")
         query.set("controlsMode", controlsMode);
       if (controlRootId != null) query.set("controlRootId", controlRootId);
+      if (controlsLeaseId != null)
+        query.set("controlsLeaseId", String(controlsLeaseId));
       if (region) {
         query.set("x", String(region.x));
         query.set("y", String(region.y));

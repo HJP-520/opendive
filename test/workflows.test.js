@@ -296,3 +296,132 @@ test("Chinese scroll phrases stay local and trailing punctuation does not hijack
     /Workflow not found|arguments|inputs/,
   );
 });
+
+test("P0-1: workflow replay uses full named scan with probe-capable Guard and rechecks uniqueness after approval", async (t) => {
+  const { Guard } = require("../app/controls/guard");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "workflows-p01-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const mapCalls = [];
+  let controls = [
+    {
+      id: "btn-next",
+      role: "button",
+      name: "Next",
+      x: 100,
+      y: 100,
+      width: 60,
+      height: 30,
+    },
+  ];
+  let truncated = false;
+  let addDuplicateDuringApproval = false;
+  const clicks = [];
+  const guard = new Guard({
+    access: {
+      can: (cap) => cap === "probe" || cap === "snapshot",
+      run: async (method, opts) => {
+        if (method === "snapshot") {
+          mapCalls.push(opts || {});
+          return { window: "w1", controls, truncated };
+        }
+        if (method === "matches") {
+          return controls.some((c) => c.id === opts.control.id);
+        }
+        if (method === "press") return true;
+        if (method === "probe") return null;
+        return null;
+      },
+      close: () => {},
+    },
+    bounds: () => ({ x: 0, y: 0, width: 1000, height: 1000 }),
+    read: async () => "frame-1",
+    saw: () => {},
+    patchMatches: () => true,
+    front: () => ({ id: "app", name: "Demo" }),
+    approve: async () => {
+      if (addDuplicateDuringApproval) {
+        controls = [
+          ...controls,
+          {
+            id: "btn-next-dup",
+            role: "button",
+            name: "Next",
+            x: 300,
+            y: 100,
+            width: 60,
+            height: 30,
+          },
+        ];
+      }
+      return true;
+    },
+    asks: () => true,
+    reviewMode: () => "all",
+  });
+  const runOpts = {
+    directory: dir,
+    guard,
+    async run(steps, resolveStep) {
+      for (const step of steps) {
+        const action = await resolveStep(step, async () => {});
+        if (!action) continue;
+        const dispatch = guard.bind(
+          "frame-1",
+          async (resolved, checkCapture) => {
+            await guard.before(resolved[0], checkCapture, {
+              requireReview: true,
+            });
+            clicks.push(resolved);
+            return "ok";
+          },
+        );
+        await dispatch([action]);
+      }
+    },
+  };
+  await workflow('save workflow go ["click Next"]', runOpts);
+
+  // Truncated snapshot must pause without clicking.
+  truncated = true;
+  await assert.rejects(
+    workflow("run workflow go", runOpts),
+    /Expected one matching control/,
+  );
+  assert.equal(clicks.length, 0);
+  assert.equal(mapCalls.at(-1).named, true);
+
+  // Duplicate button appearing during approval must pause with zero clicks.
+  truncated = false;
+  addDuplicateDuringApproval = true;
+  await assert.rejects(
+    workflow("run workflow go", runOpts),
+    /workflow target changed/,
+  );
+  assert.equal(clicks.length, 0);
+
+  // Single unique target passes even with probe-capable Guard.
+  controls = [controls[0]];
+  addDuplicateDuringApproval = false;
+  const { listWorkflows } = require("../app/workflows");
+  await workflow(
+    'save workflow v2 ["expect checked Agree","click Next"]',
+    runOpts,
+  );
+  assert.equal(listWorkflows(dir).find((w) => w.name === "v2").steps.length, 2);
+  controls = [
+    ...controls,
+    {
+      id: "chk-agree",
+      role: "checkbox",
+      name: "Agree",
+      state: true,
+      x: 100,
+      y: 200,
+      width: 24,
+      height: 24,
+    },
+  ];
+  await workflow("run workflow v2", runOpts);
+  assert.equal(clicks.length, 1);
+  assert.deepEqual(clicks[0], [{ action: "click", x: 130, y: 115 }]);
+});

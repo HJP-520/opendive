@@ -35,7 +35,10 @@ jobs:
         run: npm run audit:deps
       - name: Build native Windows helper
         run: npm run build:helper
-      - run: npm run check
+      - name: Check formatting
+        run: npx prettier --check app scripts test design/*.html design/*.json package.json
+      - name: Run unit tests
+        run: node --test --test-reporter=spec
       - name: Test Windows signature checks with simulated certificates
         shell: pwsh
         run: ./test/verify-windows.ps1
@@ -55,7 +58,10 @@ jobs:
       - name: Check package sources and install hooks before installation
         run: node scripts/check-lockfile.js
       - run: npm ci --ignore-scripts
-      - run: npm run check
+      - name: Check formatting
+        run: npx prettier --check app scripts test design/*.html design/*.json package.json
+      - name: Run unit tests
+        run: node --test --test-reporter=spec
 
   windows-rust-c2:
     name: Windows · Rust Stage C2

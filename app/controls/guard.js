@@ -626,7 +626,14 @@ class Guard {
         hover: this.patchMatches(observation.frame, now, asClick(step)),
       };
     }
-    if (!click && !review) return {};
+    const recheck = requireReview && observation?.recheckConditions;
+    if (!click && !review) {
+      if (recheck) {
+        await recheck();
+        signal.throwIfAborted();
+      }
+      return {};
+    }
     await check();
     const frameAt = observation ? (observation.at ?? this.now()) : null;
     const frame =
@@ -678,6 +685,10 @@ class Guard {
       if (app && this.front()?.id !== app.id) stale();
       // It also quoted words from one window, so the key must go to that one.
       if (words && !(await this.inWindow(await typed.window, item))) stale();
+      signal.throwIfAborted();
+    }
+    if (recheck) {
+      await recheck();
       signal.throwIfAborted();
     }
     const before = {

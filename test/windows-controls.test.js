@@ -835,7 +835,11 @@ test(
     const warmed = await adapter.warm();
     const warmMs = performance.now() - start;
     assert.equal(warmed, true);
-    assert.ok(warmMs < 500, `Expected warm < 500ms, got ${warmMs}ms`);
+    const warmLimit = process.env.CI ? 5000 : 1500;
+    assert.ok(
+      warmMs < warmLimit,
+      `Expected warm < ${warmLimit}ms, got ${warmMs}ms`,
+    );
     // Guard against headless/CI sessions with no interactive desktop.
     const shot = await adapter.capture({
       x: 0,

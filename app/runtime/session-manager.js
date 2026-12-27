@@ -33,6 +33,10 @@ function createSessionManager({
   const limit =
     Number.isInteger(maxSessions) && maxSessions > 0 ? maxSessions : 16;
   const sessions = new Map();
+  let sharedFrameId = 1;
+  let sharedLeaseId = 1;
+  const nextFrameId = () => sharedFrameId++;
+  const nextLeaseId = () => sharedLeaseId++;
 
   if (defaultFrameRing && defaultControlLeases) {
     sessions.set(DEFAULT_SESSION_ID, {
@@ -40,6 +44,7 @@ function createSessionManager({
       frameRing: defaultFrameRing,
       controlLeases: defaultControlLeases,
       lastUsedAt: now(),
+      generation: 1,
       isDefault: true,
     });
   }
@@ -59,6 +64,7 @@ function createSessionManager({
       const victim = sessions.get(oldestId);
       victim?.frameRing?.clear?.();
       victim?.controlLeases?.clear?.();
+      if (victim) victim.generation++;
       sessions.delete(oldestId);
     }
   }
@@ -72,7 +78,7 @@ function createSessionManager({
     }
     const frameRing =
       typeof createFrameRing === "function"
-        ? createFrameRing({ capacity: frameCapacity })
+        ? createFrameRing({ capacity: frameCapacity, nextId: nextFrameId })
         : defaultFrameRing;
     const controlLeases =
       typeof createControlLeaseStore === "function"
@@ -80,6 +86,7 @@ function createSessionManager({
             capacity: leaseCapacity,
             ttlMs: leaseTtlMs,
             now,
+            nextId: nextLeaseId,
           })
         : defaultControlLeases;
     const entry = {
@@ -87,11 +94,17 @@ function createSessionManager({
       frameRing,
       controlLeases,
       lastUsedAt: now(),
+      generation: 1,
       isDefault: false,
     };
     sessions.set(id, entry);
     evictIfNeeded();
     return entry;
+  }
+
+  function getGeneration(rawSessionId) {
+    const id = normalizeSessionId(rawSessionId) ?? DEFAULT_SESSION_ID;
+    return sessions.get(id)?.generation ?? 0;
   }
 
   function invalidateOthers(activeSessionId) {
@@ -101,6 +114,7 @@ function createSessionManager({
       if (id === keepId) continue;
       entry.frameRing?.clear?.();
       entry.controlLeases?.clear?.();
+      entry.generation++;
       invalidated++;
     }
     return invalidated;
@@ -110,6 +124,7 @@ function createSessionManager({
     for (const entry of sessions.values()) {
       entry.frameRing?.clear?.();
       entry.controlLeases?.clear?.();
+      entry.generation++;
     }
   }
 
@@ -132,6 +147,7 @@ function createSessionManager({
 
   return {
     get,
+    getGeneration,
     invalidateOthers,
     clearAll,
     stats,

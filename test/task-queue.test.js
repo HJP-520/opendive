@@ -61,3 +61,76 @@ test("runTaskQueue stops on takeover/pause even with keepGoing and continues onl
   assert.equal(res2.aborted, false);
   assert.equal(res2.completed, 1);
 });
+
+test("runTaskQueue isolates parent queue token from child epoch bumps and stops cleanly on hard-stop", async () => {
+  let queueToken = 1;
+  let activeQueueToken = 1;
+  let childEpoch = 1;
+  const ran = [];
+  const ended = [];
+
+  const myQueue = activeQueueToken;
+  const finishChild = (msg, kind, { suppressEnd = false } = {}) => {
+    if (!suppressEnd) ended.push({ msg, kind });
+    return {
+      ok: kind === "done",
+      kind,
+      paused: kind === "paused",
+      message: msg,
+    };
+  };
+
+  const okRes = await runTaskQueue(
+    { items: ["first", "second"], keepGoing: false },
+    {
+      isStopped: () => activeQueueToken !== myQueue,
+      runOne: async (item) => {
+        ran.push(item);
+        // Simulate child internal epoch bump (must not cancel parent queue)
+        childEpoch++;
+        return finishChild(`completed ${item} @${childEpoch}`, "done", {
+          suppressEnd: true,
+        });
+      },
+    },
+  );
+  assert.deepEqual(ran, ["first", "second"]);
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.completed, 2);
+  assert.equal(okRes.aborted, false);
+  assert.equal(ended.length, 0);
+  ended.push({ msg: "2/2 done", kind: "done" });
+  assert.equal(ended.length, 1);
+
+  // Hard-stop / unverified aborts queue cleanly with one final settlement
+  const ranAbort = [];
+  const endedAbort = [];
+  const myQueue2 = ++queueToken;
+  activeQueueToken = myQueue2;
+  const abortRes = await runTaskQueue(
+    { items: ["one", "two"], keepGoing: true },
+    {
+      isStopped: () => activeQueueToken !== myQueue2,
+      runOne: async (item) => {
+        ranAbort.push(item);
+        if (item === "one") {
+          return {
+            ok: false,
+            paused: true,
+            kind: "notice",
+            message: "Unverified click",
+          };
+        }
+        return { ok: true };
+      },
+    },
+  );
+  endedAbort.push({
+    msg: abortRes.aborted ? "stopped" : "done",
+    kind: abortRes.aborted ? "paused" : "done",
+  });
+  assert.deepEqual(ranAbort, ["one"]);
+  assert.equal(abortRes.aborted, true);
+  assert.equal(abortRes.ok, false);
+  assert.equal(endedAbort.length, 1);
+});

@@ -27,7 +27,8 @@ $("btn-observe").addEventListener("click", async () => {
     $("mem-pill").textContent = `${data.workingSetMb.toFixed(1)} MB`;
     $("m-app").textContent = data.activeApp || "--";
     $("m-wins").textContent = `${data.windows.length}`;
-    $("m-uia").textContent = `${data.controlsMs.toFixed(1)} ms (${data.controls.length})`;
+    $("m-uia").textContent =
+      `${data.controlsMs.toFixed(1)} ms (${data.controls.length})`;
     setOutput(data);
   } catch (err) {
     setOutput(`UIA 扫描失败：${err}`);
@@ -61,10 +62,12 @@ $("prompt-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const text = $("prompt-input").value.trim();
   if (!text) return;
-  $("prompt-input").value = "";
-  setOutput(`已发送至桥接服务：${text}`);
+  setOutput(`正在发送至桥接服务：${text}`);
   try {
     const res = await invoke("bridge_submit", { text });
+    if (res?.ok !== false) {
+      $("prompt-input").value = "";
+    }
     setOutput(res);
   } catch (err) {
     setOutput(`发送失败：${err}`);

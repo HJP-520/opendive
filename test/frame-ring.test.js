@@ -158,4 +158,45 @@ test("publicControls sanitizes UIA controls and createControlLeaseStore resolves
   assert.equal(skelLease.mode, "skeleton");
   assert.equal(skelLease.rootControlId, "c1");
   assert.ok(skelLease.list.some((c) => c.role === "panel"));
+
+  // P1-3: Clipping > 64 controls marks truncated=true and records returnedCount.
+  const manyButtons = Array.from({ length: 80 }, (_, i) => ({
+    name: `Btn ${i}`,
+    role: "button",
+    left: 10,
+    top: 10 + i * 5,
+    w: 20,
+    h: 4,
+    x: 20,
+    y: 12 + i * 5,
+    target: { window: "win-1", control: { id: `b-${i}` } },
+  }));
+  const clipped = store.save({
+    frameId: 30,
+    items: manyButtons,
+    truncated: false,
+  });
+  assert.equal(clipped.returnedCount, 64);
+  assert.equal(clipped.truncated, true);
+
+  // P1-1: Explicit leaseId + mismatched sourceFrameId fails closed.
+  assert.equal(
+    store.resolve("c1", { leaseId: clipped.leaseId, sourceFrameId: 999 })
+      .reason,
+    "frame_mismatch",
+  );
+  assert.equal(
+    store.resolve("c1", { leaseId: clipped.leaseId, sourceFrameId: 30 }).ok,
+    true,
+  );
+});
+
+test("session-scoped frameRing and lease allocators never collide after LRU eviction", () => {
+  let fid = 1;
+  const ringA = createFrameRing({ capacity: 2, nextId: () => fid++ });
+  const ringB = createFrameRing({ capacity: 2, nextId: () => fid++ });
+  const a1 = ringA.push({ frame: "data:image/jpeg;base64,A" });
+  const b1 = ringB.push({ frame: "data:image/jpeg;base64,B" });
+  assert.notEqual(a1.frameId, b1.frameId);
+  assert.deepEqual([a1.frameId, b1.frameId], [1, 2]);
 });

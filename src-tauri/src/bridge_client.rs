@@ -203,21 +203,24 @@ pub fn bridge_status() -> BridgeStatus {
 pub fn bridge_submit(text: &str) -> Result<Value, String> {
     let cfg = load_bridge_config()?;
     let body = json!({ "text": text, "waitMs": 15000 });
-    let (_, val) = http_json_at(
+    let (status, val) = http_json_at(
         cfg.port,
         &cfg.token,
         "POST",
-        "/commands",
+        "/run",
         Some(&body),
         Duration::from_secs(20),
     )?;
+    if !(200..300).contains(&status) {
+        return Err(format!("HTTP {status}: {val}"));
+    }
     Ok(val)
 }
 
 pub fn bridge_stop() -> Result<Value, String> {
     let cfg = load_bridge_config()?;
     let body = json!({});
-    let (_, val) = http_json_at(
+    let (status, val) = http_json_at(
         cfg.port,
         &cfg.token,
         "POST",
@@ -225,6 +228,9 @@ pub fn bridge_stop() -> Result<Value, String> {
         Some(&body),
         Duration::from_secs(5),
     )?;
+    if !(200..300).contains(&status) {
+        return Err(format!("HTTP {status}: {val}"));
+    }
     Ok(val)
 }
 
@@ -253,7 +259,7 @@ mod tests {
                 }
             }
             let req = String::from_utf8_lossy(&req_bytes).to_string();
-            assert!(req.contains("POST /commands HTTP/1.1"));
+            assert!(req.contains("POST /run HTTP/1.1"));
             assert!(req.contains("Authorization: Bearer secret-tok"));
             assert!(req.contains("\"text\":\"hello\""));
             let body = r#"{"ok":true,"echo":"hello"}"#;
@@ -268,7 +274,7 @@ mod tests {
             port,
             "secret-tok",
             "POST",
-            "/commands",
+            "/run",
             Some(&json!({ "text": "hello" })),
             Duration::from_secs(3),
         )

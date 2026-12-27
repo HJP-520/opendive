@@ -154,15 +154,18 @@ function createMcpBridge({
       text: task.text,
       createdAt: task.createdAt,
       finishedAt: task.finishedAt,
+      ...(task.sessionId ? { sessionId: task.sessionId } : {}),
       ...(task.notice ? { notice: task.notice } : {}),
+      ...(task.meta || {}),
     };
   }
 
-  function createTask(type, summary) {
+  function createTask(type, summary, sessionId = null) {
     const task = {
       id: nextTaskId++,
       type,
       summary,
+      sessionId: sessionId || null,
       status: "running",
       ok: null,
       kind: "running",
@@ -170,6 +173,7 @@ function createMcpBridge({
       createdAt: Date.now(),
       finishedAt: null,
       notice: undefined,
+      meta: null,
       waiters: [],
     };
     tasks.set(task.id, task);
@@ -187,6 +191,10 @@ function createMcpBridge({
     task.status = statusFromKind(task.ok, task.kind);
     task.finishedAt = Date.now();
     if (payload.notice) task.notice = payload.notice;
+    if (extraResponse && typeof extraResponse === "object") {
+      const { imageDataUrl: _omit, ...meta } = extraResponse;
+      task.meta = Object.keys(meta).length ? meta : null;
+    }
     const response = {
       ok: task.ok,
       taskId: task.id,
@@ -210,6 +218,7 @@ function createMcpBridge({
         kind: task.kind,
         text: task.text,
         ...(task.notice ? { notice: task.notice } : {}),
+        ...(task.meta || {}),
       });
     }
     return new Promise((resolve) => {
@@ -313,12 +322,24 @@ function createMcpBridge({
       }
     }
     if (req.method === "GET" && pathname === "/tasks") {
+      let sessionId = null;
+      try {
+        sessionId = normalizeSessionId(
+          req.headers["x-opensky-session"] ?? url.searchParams.get("sessionId"),
+        );
+      } catch (error) {
+        return sendJson(res, error.status || 400, {
+          ok: false,
+          error: error.message,
+        });
+      }
       const rawLimit = url.searchParams.get("limit");
       const parsed = rawLimit === null ? 20 : Number(rawLimit);
       const limit = Number.isInteger(parsed)
         ? Math.max(1, Math.min(MAX_TASKS, parsed))
         : 20;
       const list = [...tasks.values()]
+        .filter((t) => !sessionId || t.sessionId === sessionId)
         .reverse()
         .slice(0, limit)
         .map(snapshotTask);
@@ -327,8 +348,20 @@ function createMcpBridge({
     if (req.method === "GET") {
       const match = /^\/tasks\/(\d+)$/.exec(pathname);
       if (match) {
+        let sessionId = null;
+        try {
+          sessionId = normalizeSessionId(
+            req.headers["x-opensky-session"] ??
+              url.searchParams.get("sessionId"),
+          );
+        } catch (error) {
+          return sendJson(res, error.status || 400, {
+            ok: false,
+            error: error.message,
+          });
+        }
         const task = tasks.get(Number(match[1]));
-        if (!task)
+        if (!task || (sessionId && task.sessionId !== sessionId))
           return sendJson(res, 404, { ok: false, error: "Task not found." });
         return sendJson(res, 200, { ok: true, task: snapshotTask(task) });
       }
@@ -394,6 +427,20 @@ function createMcpBridge({
           error: error.message,
         });
       }
+      const rawControlsLeaseId = url.searchParams.get("controlsLeaseId");
+      const controlsLeaseId =
+        rawControlsLeaseId == null || rawControlsLeaseId === ""
+          ? null
+          : Number(rawControlsLeaseId);
+      if (
+        controlsLeaseId !== null &&
+        (!Number.isInteger(controlsLeaseId) || controlsLeaseId < 1)
+      ) {
+        return sendJson(res, 400, {
+          ok: false,
+          error: "Invalid controlsLeaseId.",
+        });
+      }
       if (region && !includeImage && !includeOcrText) {
         return sendJson(res, 400, {
           ok: false,
@@ -409,6 +456,7 @@ function createMcpBridge({
           ...(includeWindows ? { includeWindows: true } : {}),
           ...(controlsMode !== "interactive" ? { controlsMode } : {}),
           ...(controlRootId !== null ? { controlRootId } : {}),
+          ...(controlsLeaseId !== null ? { controlsLeaseId } : {}),
           ...(sessionId ? { sessionId } : {}),
         });
         return sendJson(res, 200, { ok: true, ...state(), ...snapshot });
@@ -520,8 +568,19 @@ function createMcpBridge({
           error: "Opensky GUI is currently busy with another request.",
         });
       }
+      let sessionId = null;
+      try {
+        sessionId = normalizeSessionId(
+          req.headers["x-opensky-session"] ?? body.sessionId,
+        );
+      } catch (error) {
+        return sendJson(res, error.status || 400, {
+          ok: false,
+          error: error.message,
+        });
+      }
       const waitMs = clampWait(body.waitMs, DEFAULT_WAIT_MS);
-      const task = createTask("run", text);
+      const task = createTask("run", `run (${text.length} chars)`, sessionId);
       const pendingPromise = waitMs > 0 ? waitTask(task, waitMs) : null;
 
       Promise.resolve(submit(text))
@@ -606,12 +665,24 @@ function createMcpBridge({
           error: "Invalid sourceFrameId.",
         });
       }
+      const controlsLeaseId =
+        body.controlsLeaseId == null ? null : body.controlsLeaseId;
+      if (
+        controlsLeaseId !== null &&
+        (!Number.isInteger(controlsLeaseId) || controlsLeaseId < 1)
+      ) {
+        return sendJson(res, 400, {
+          ok: false,
+          error: "Invalid controlsLeaseId.",
+        });
+      }
       if (Boolean(body.dryRun)) {
         try {
           const preview = await act(body.steps, {
             includeImage: false,
             dryRun: true,
             ...(sourceFrameId !== null ? { sourceFrameId } : {}),
+            ...(controlsLeaseId !== null ? { controlsLeaseId } : {}),
             ...(sessionId ? { sessionId } : {}),
           });
           return sendJson(res, 200, {
@@ -640,7 +711,7 @@ function createMcpBridge({
       }
       const waitMs = clampWait(body.waitMs, DEFAULT_ACT_WAIT_MS);
       const summary = body.steps.map((s) => s.action).join(", ");
-      const task = createTask("act", summary);
+      const task = createTask("act", summary, sessionId);
       const pendingPromise = waitMs > 0 ? waitTask(task, waitMs) : null;
 
       Promise.resolve(
@@ -648,6 +719,7 @@ function createMcpBridge({
           includeImage: Boolean(body.includeImage),
           dryRun: false,
           ...(sourceFrameId !== null ? { sourceFrameId } : {}),
+          ...(controlsLeaseId !== null ? { controlsLeaseId } : {}),
           ...(sessionId ? { sessionId } : {}),
         }),
       )

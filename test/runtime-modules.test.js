@@ -479,3 +479,224 @@ test("mcp-controller isolates sessions and invalidates others on mutating act", 
   assert.equal(sessionManager.get("client-a").frameRing.size, 1);
   assert.equal(sessionManager.get("client-b").frameRing.size, 0);
 });
+
+test("mcp-controller handles unverifiedClick, dryRun frame checks, stale observe discard, wait-only non-invalidation, and ocrStatus", async (t) => {
+  const origPlatform = process.platform;
+  Object.defineProperty(process, "platform", { value: "win32" });
+  t.after(() =>
+    Object.defineProperty(process, "platform", { value: origPlatform }),
+  );
+  const { createSessionManager } = require("../app/runtime/session-manager");
+  const {
+    createFrameRing,
+    createControlLeaseStore,
+  } = require("../app/frame-ring");
+
+  const defaultFrameRing = createFrameRing({ capacity: 4 });
+  const defaultControlLeases = createControlLeaseStore({
+    capacity: 4,
+    ttlMs: 15000,
+  });
+  const sessionManager = createSessionManager({
+    defaultFrameRing,
+    defaultControlLeases,
+    createFrameRing,
+    createControlLeaseStore,
+    maxSessions: 8,
+  });
+
+  let ocrCapable = true;
+  let captureReturnsBitmap = true;
+  let clearDuringCapture = false;
+  let guardState = {
+    unverified: false,
+    unverifiedClick: false,
+    reason: "no_change",
+  };
+
+  const controller = createMcpController({
+    app: { getVersion: () => "0.9.0" },
+    screen: {
+      dipToScreenPoint: (p) => p,
+      dipToScreenRect: (_w, b) => b,
+      getAllDisplays: () => [],
+      getPrimaryDisplay: () => null,
+    },
+    driver: {
+      isElevated: () => false,
+      active: () => "w1",
+      monitorPixels: (b) => b,
+    },
+    guard: {
+      access: {
+        can: (cap) => cap === "ocr" && ocrCapable,
+        ocr: async () => [{ text: "OK" }],
+      },
+      asks: () => false,
+      bounds: () => ({ x: 0, y: 0, width: 1000, height: 1000 }),
+      now: () => 0,
+      observe: async () => {},
+      bind: (_frame, fn) => async (steps) => {
+        await fn(steps[0], async () => true);
+        return "Clicked";
+      },
+      get unverified() {
+        return guardState.unverified;
+      },
+      get unverifiedClick() {
+        return guardState.unverifiedClick;
+      },
+      get reason() {
+        return guardState.reason;
+      },
+      lastOutcome: { status: "confirmed" },
+    },
+    frameRing: defaultFrameRing,
+    controlLeases: defaultControlLeases,
+    sessionManager,
+    winCapture: {
+      available: () => true,
+      captureFrame: () => {
+        if (clearDuringCapture) {
+          clearDuringCapture = false;
+          sessionManager.clearAll();
+        }
+        return captureReturnsBitmap
+          ? {
+              dataUrl: "data:image/jpeg;base64,FULL",
+              image: null,
+              bitmap: Buffer.alloc(16),
+              width: 2,
+              height: 2,
+            }
+          : {
+              dataUrl: "data:image/jpeg;base64,FULL",
+              image: null,
+              bitmap: null,
+              width: 0,
+              height: 0,
+            };
+      },
+    },
+    winHooks: { failed: () => false },
+    visibility: { park: () => false, restore: () => {} },
+    notes: null,
+    mac: false,
+    compositor: false,
+    waylandOnly: false,
+    config: { voice: true },
+    whisper: null,
+    tr: (s) => s,
+    shared: () => ({
+      id: 1,
+      bounds: { x: 0, y: 0, width: 1000, height: 1000 },
+      scaleFactor: 1,
+    }),
+    frontApp: () => ({ name: "Calc" }),
+    listWindows: () => [],
+    followActiveScreen: () => {},
+    desktopState: async () => ({
+      activeApp: "Calc",
+      bounds: { x: 0, y: 0, width: 1000, height: 1000 },
+    }),
+    captureStill: async () => "data:image/jpeg;base64,FULL",
+    releaseScreen: () => {},
+    cacheDecodedImage: () => {},
+    permissionState: () => ({}),
+    reviewMode: () => "matters",
+    reviewing: () => false,
+    formatOcrLines: (words) => ({
+      items: words.map((w) => ({ text: w.text, x: 0, y: 0 })),
+      truncated: false,
+    }),
+    roundMs: (v) => Math.round(v * 10) / 10,
+    delay: async () => {},
+    unsure: (_tr, reason) => ({ title: "Not sure", text: `reason=${reason}` }),
+    getState: () => ({ ok: true }),
+    runTask: async () => ({ ok: true }),
+    stopTask: () => {},
+    cancelTask: () => {},
+    watchEscape: () => {},
+    clearIdleTimer: () => {},
+    beginDirect: () => ({ visible: () => false, bounds: () => null }),
+    endDirect: () => true,
+    getEpoch: () => 1,
+    releaseKeys: async () => {},
+    executeDirect: async () => "ok",
+    finishDirect: () => {},
+    getLastScrollAt: () => 0,
+    getCooldownUntil: () => 0,
+    isBusy: () => false,
+    isVoice: () => false,
+    isExecuting: () => null,
+    userDataDir: ".",
+  });
+
+  // 1. unverifiedClick returns ok: false, kind: "notice", outcome: "unverified"
+  const obsA = await controller.observe({ sessionId: "s-a" });
+  const obsB = await controller.observe({ sessionId: "s-b" });
+  // wait-only act does NOT invalidate other sessions
+  const waitRes = await controller.act([{ action: "wait", effect: "none" }], {
+    sessionId: "s-a",
+  });
+  assert.equal(waitRes.ok, true);
+  assert.equal(sessionManager.get("s-b").frameRing.size, 1);
+
+  guardState = { unverified: false, unverifiedClick: true, reason: "click" };
+  const unvRes = await controller.act(
+    [{ action: "click", x: 50, y: 50, effect: "none" }],
+    { sessionId: "s-a", sourceFrameId: obsA.frameId },
+  );
+  assert.equal(unvRes.ok, false);
+  assert.equal(unvRes.kind, "notice");
+  assert.equal(unvRes.outcome, "unverified");
+  guardState = { unverified: false, unverifiedClick: false, reason: "ok" };
+
+  // 2. previewSteps (dryRun) rejects missing/expired sourceFrameId
+  await assert.rejects(
+    () =>
+      controller.previewSteps(
+        [{ action: "click", x: 10, y: 10, effect: "none" }],
+        {
+          sessionId: "s-a",
+          sourceFrameId: 99999,
+        },
+      ),
+    /no longer available/,
+  );
+
+  // 3. observe discarded if sessionManager.clearAll() runs during async capture
+  sessionManager.clearAll();
+  clearDuringCapture = true;
+  const staleObs = await controller.observe({ sessionId: "s-c" });
+  assert.equal(staleObs.stale, true);
+  assert.equal("frameId" in staleObs, false);
+  assert.equal(sessionManager.get("s-c").frameRing.size, 0);
+
+  // 4. ocrStatus distinguishes "ok" / "unavailable" / "capture_failed"
+  ocrCapable = true;
+  captureReturnsBitmap = true;
+  const ocrOk = await controller.observe({
+    includeImage: true,
+    includeOcrText: true,
+    sessionId: "s-c",
+  });
+  assert.equal(ocrOk.ocrStatus, "ok");
+
+  ocrCapable = false;
+  const ocrUnavail = await controller.observe({
+    includeImage: false,
+    includeOcrText: true,
+    sessionId: "s-c",
+  });
+  assert.equal(ocrUnavail.ocrStatus, "unavailable");
+
+  ocrCapable = true;
+  captureReturnsBitmap = false;
+  const ocrFailed = await controller.observe({
+    includeImage: false,
+    includeOcrText: true,
+    sessionId: "s-c",
+  });
+  assert.equal(ocrFailed.ocrStatus, "capture_failed");
+});

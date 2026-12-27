@@ -1347,3 +1347,159 @@ test("MCP bridge isolates sessionId headers and allows region OCR with image=fal
   assert.equal(obsRes.ok, true);
   assert.equal(obsRes.sessionId, "mcp-default");
 });
+
+test("MCP bridge preserves task meta without imageDataUrl, redacts /run summary, scopes tasks by session, and forwards controlsLeaseId", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "opensky-mcp-p0p1-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const observeCalls = [];
+  const actCalls = [];
+
+  const bridge = createMcpBridge({
+    userDataDir: dir,
+    state: () => ({ busy: false, configured: true, version: "0.9.0" }),
+    submit: async () => {
+      setTimeout(() => {
+        bridge.notifyEnd("done", "Finished secret task");
+      }, 15);
+    },
+    act: async (steps, opts) => {
+      actCalls.push({ steps, opts });
+      return {
+        ok: false,
+        kind: "notice",
+        outcome: "unverified",
+        verification: { matched: false, reason: "no_change" },
+        timings: { totalMs: 42 },
+        frameId: 7,
+        imageDataUrl: "data:image/jpeg;base64,HUGE",
+        text: "Could not verify click",
+        sessionId: opts.sessionId,
+      };
+    },
+    observe: async (opts) => {
+      observeCalls.push(opts);
+      return {
+        activeApp: "Calc",
+        frameId: 7,
+        controlsLeaseId: opts.controlsLeaseId ?? 3,
+        sessionId: opts.sessionId,
+      };
+    },
+    halt: async () => {},
+  });
+  t.after(() => bridge.close());
+
+  const addr = await bridge.start();
+  const info = JSON.parse(fs.readFileSync(bridge.filePath, "utf8"));
+  const auth = { Authorization: "Bearer " + info.token };
+
+  // P1-2: /run summary redacted & session scoped
+  const secretPrompt = "my-very-secret-prompt-12345";
+  const runRes = await fetch(`http://127.0.0.1:${addr.port}/run`, {
+    method: "POST",
+    headers: {
+      ...auth,
+      "Content-Type": "application/json",
+      "X-Opensky-Session": "sess-a",
+    },
+    body: JSON.stringify({ text: secretPrompt, waitMs: 5000 }),
+  });
+  assert.equal(runRes.status, 200);
+  const runData = await runRes.json();
+
+  const tasksA = await fetch(`http://127.0.0.1:${addr.port}/tasks`, {
+    headers: { ...auth, "X-Opensky-Session": "sess-a" },
+  });
+  const tasksAJson = await tasksA.json();
+  assert.equal(tasksAJson.tasks.length, 1);
+  assert.equal(
+    tasksAJson.tasks[0].summary,
+    `run (${secretPrompt.length} chars)`,
+  );
+  assert.equal(tasksAJson.tasks[0].summary.includes(secretPrompt), false);
+
+  const tasksB = await fetch(`http://127.0.0.1:${addr.port}/tasks`, {
+    headers: { ...auth, "X-Opensky-Session": "sess-b" },
+  });
+  const tasksBJson = await tasksB.json();
+  assert.equal(tasksBJson.tasks.length, 0);
+
+  const crossSessionTask = await fetch(
+    `http://127.0.0.1:${addr.port}/tasks/${runData.taskId}`,
+    { headers: { ...auth, "X-Opensky-Session": "sess-b" } },
+  );
+  assert.equal(crossSessionTask.status, 404);
+
+  // P1-1 / P1-3: controlsLeaseId forwarded on GET /observe & POST /act; invalid -> 400
+  const obsRes = await fetch(
+    `http://127.0.0.1:${addr.port}/observe?image=false&controls=true&controlsLeaseId=9`,
+    { headers: { ...auth, "X-Opensky-Session": "sess-a" } },
+  );
+  assert.equal(obsRes.status, 200);
+  assert.equal(observeCalls[0].controlsLeaseId, 9);
+
+  const badObsLease = await fetch(
+    `http://127.0.0.1:${addr.port}/observe?image=false&controlsLeaseId=0`,
+    { headers: { ...auth, "X-Opensky-Session": "sess-a" } },
+  );
+  assert.equal(badObsLease.status, 400);
+
+  const badActLease = await fetch(`http://127.0.0.1:${addr.port}/act`, {
+    method: "POST",
+    headers: {
+      ...auth,
+      "Content-Type": "application/json",
+      "X-Opensky-Session": "sess-a",
+    },
+    body: JSON.stringify({
+      controlsLeaseId: -1,
+      steps: [{ action: "click", x: 10, y: 10, effect: "none" }],
+    }),
+  });
+  assert.equal(badActLease.status, 400);
+
+  // P0-2: unverifiedClick returns ok:false, kind:notice, outcome:unverified and retains meta without imageDataUrl
+  const actRes = await fetch(`http://127.0.0.1:${addr.port}/act`, {
+    method: "POST",
+    headers: {
+      ...auth,
+      "Content-Type": "application/json",
+      "X-Opensky-Session": "sess-a",
+    },
+    body: JSON.stringify({
+      controlsLeaseId: 9,
+      steps: [{ action: "click", x: 50, y: 50, effect: "none" }],
+    }),
+  });
+  assert.equal(actRes.status, 200);
+  const actJson = await actRes.json();
+  assert.equal(actCalls[0].opts.controlsLeaseId, 9);
+  assert.equal(actJson.ok, false);
+  assert.equal(actJson.kind, "notice");
+  assert.equal(actJson.outcome, "unverified");
+
+  const actTaskRes = await fetch(
+    `http://127.0.0.1:${addr.port}/tasks/${actJson.taskId}`,
+    { headers: { ...auth, "X-Opensky-Session": "sess-a" } },
+  );
+  assert.equal(actTaskRes.status, 200);
+  const actTaskJson = await actTaskRes.json();
+  assert.equal(actTaskJson.task.outcome, "unverified");
+  assert.deepEqual(actTaskJson.task.verification, {
+    matched: false,
+    reason: "no_change",
+  });
+  assert.deepEqual(actTaskJson.task.timings, { totalMs: 42 });
+  assert.equal(actTaskJson.task.frameId, 7);
+  assert.equal("imageDataUrl" in actTaskJson.task, false);
+});
+
+test("package.json metadata points exclusively to HJP-520/opendive", () => {
+  const pkg = require("../package.json");
+  assert.match(String(pkg.repository?.url || ""), /HJP-520\/opendive/);
+  assert.match(String(pkg.homepage || ""), /HJP-520\/opendive/);
+  assert.match(String(pkg.bugs?.url || ""), /HJP-520\/opendive/);
+  assert.doesNotMatch(String(pkg.repository?.url || ""), /saadkamal\/opensky/);
+  assert.doesNotMatch(String(pkg.homepage || ""), /saadkamal\/opensky/);
+  assert.doesNotMatch(String(pkg.bugs?.url || ""), /saadkamal\/opensky/);
+});

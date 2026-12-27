@@ -72,9 +72,25 @@ function createMcpController(deps) {
     };
   }
 
+  function validateSourceFrame(session, sourceFrameId) {
+    if (sourceFrameId == null) return null;
+    const ref = session.frameRing.get(sourceFrameId);
+    if (!ref) {
+      throw Error(
+        "Paused · The referenced frame is no longer available. Observe the screen again.",
+      );
+    }
+    if (Date.now() - ref.capturedAt > 15000) {
+      throw Error(
+        "Paused · The referenced frame expired. Observe the screen again.",
+      );
+    }
+    return ref;
+  }
+
   function resolveControlSteps(
     rawSteps,
-    { sourceFrameId = null, sessionId = null } = {},
+    { sourceFrameId = null, controlsLeaseId = null, sessionId = null } = {},
   ) {
     const session = getSession(sessionId);
     const resolvedByIndex = new Map();
@@ -85,6 +101,7 @@ function createMcpController(deps) {
       if (!s || s.controlId == null) return s;
       const res = session.controlLeases.resolve(s.controlId, {
         sourceFrameId,
+        leaseId: controlsLeaseId,
       });
       if (!res.ok) {
         throw Error(
@@ -123,15 +140,18 @@ function createMcpController(deps) {
 
   async function previewSteps(
     rawSteps,
-    { sourceFrameId = null, sessionId = null } = {},
+    { sourceFrameId = null, controlsLeaseId = null, sessionId = null } = {},
   ) {
+    const session = getSession(sessionId);
+    validateSourceFrame(session, sourceFrameId);
     const cloned = Array.isArray(rawSteps)
       ? rawSteps.map((s) => (s && typeof s === "object" ? { ...s } : s))
       : rawSteps;
     const validated = validate(cloned, { requireEffect: true });
     const resolved = resolveControlSteps(validated, {
       sourceFrameId,
-      sessionId,
+      controlsLeaseId,
+      sessionId: session.id,
     });
     const steps = resolved.steps;
     const appInfo = await Promise.resolve(frontApp?.()).catch(() => null);
@@ -235,14 +255,21 @@ function createMcpController(deps) {
       includeImage = false,
       dryRun = false,
       sourceFrameId = null,
+      controlsLeaseId = null,
       sessionId = null,
     } = {},
   ) {
-    if (dryRun) return previewSteps(steps, { sourceFrameId, sessionId });
+    if (dryRun)
+      return previewSteps(steps, {
+        sourceFrameId,
+        controlsLeaseId,
+        sessionId,
+      });
     const session = getSession(sessionId);
     const validatedSteps = validate(steps, { requireEffect: true });
     const resolved = resolveControlSteps(validatedSteps, {
       sourceFrameId,
+      controlsLeaseId,
       sessionId: session.id,
     });
     if (Date.now() < getCooldownUntil()) {
@@ -254,17 +281,7 @@ function createMcpController(deps) {
       throw Error("Paused · Another action is pending.");
     let priorObservation = null;
     if (sourceFrameId != null) {
-      const ref = session.frameRing.get(sourceFrameId);
-      if (!ref) {
-        throw Error(
-          "Paused · The referenced frame is no longer available. Observe the screen again.",
-        );
-      }
-      if (Date.now() - ref.capturedAt > 15000) {
-        throw Error(
-          "Paused · The referenced frame expired. Observe the screen again.",
-        );
-      }
+      const ref = validateSourceFrame(session, sourceFrameId);
       priorObservation = {
         frame: ref.frame,
         at: ref.observedAt ?? 0,
@@ -375,7 +392,10 @@ function createMcpController(deps) {
       const result = await dispatch(resolved.steps);
       if (token !== getEpoch())
         return { ok: false, kind: "stopped", text: "Stopped" };
-      sessionManager?.invalidateOthers(session.id);
+      const mutatesDesktop = resolved.steps.some(
+        (s) => s.action !== "wait" && s.action !== "label",
+      );
+      if (mutatesDesktop) sessionManager?.invalidateOthers(session.id);
       let snapshotPayload = {};
       if (includeImage) {
         const postStarted = performance.now();
@@ -406,7 +426,7 @@ function createMcpController(deps) {
       }
       if (token !== getEpoch())
         return { ok: false, kind: "stopped", text: "Stopped" };
-      const halted = guard.unverified;
+      const halted = Boolean(guard.unverified || guard.unverifiedClick);
       const notice = halted ? deps.unsure(tr, guard.reason) : null;
       const outcome = halted
         ? "unverified"
@@ -426,12 +446,8 @@ function createMcpController(deps) {
         steps: timings.steps,
       };
       finishDirect(result || tr("Done"), endDirect() ? "done" : "reply");
-      sessionBus?.emit("task:end", {
-        source: "mcp",
-        outcome,
-        totalMs: roundedTimings.totalMs,
-      });
       resourceGuard?.markIdle();
+      resourceGuard?.checkPressure?.();
       return {
         ok: !halted,
         kind: halted ? "notice" : "done",
@@ -522,9 +538,14 @@ function createMcpController(deps) {
     includeWindows = false,
     controlsMode = "interactive",
     controlRootId = null,
+    controlsLeaseId = null,
     sessionId = null,
   } = {}) {
     const session = getSession(sessionId);
+    const obsGen = sessionManager?.getGeneration?.(session.id) ?? 0;
+    const isStaleObs = () =>
+      sessionManager?.getGeneration?.(session.id) !== undefined &&
+      sessionManager.getGeneration(session.id) !== obsGen;
     const observeStarted = performance.now();
     let parkMs = 0,
       captureMs = 0,
@@ -539,7 +560,10 @@ function createMcpController(deps) {
     const capturedAt = Date.now();
     const includeContainers = controlsMode === "skeleton";
     const runOcr = async (shot, activeRegion) => {
-      if (!includeOcrText || !guard.access?.can?.("ocr")) return null;
+      if (!includeOcrText) return null;
+      if (!guard.access?.can?.("ocr")) {
+        return { items: [], truncated: false, status: "unavailable" };
+      }
       const t0 = performance.now();
       try {
         let bitmap = shot?.bitmap ?? null;
@@ -572,15 +596,18 @@ function createMcpController(deps) {
           }
         }
         if (!bitmap || !width || !height)
-          return { items: [], truncated: false };
+          return { items: [], truncated: false, status: "capture_failed" };
         const words = await guard.access.ocr({
           width,
           height,
           bgra: bitmap.toString("base64"),
         });
-        return formatOcrLines(words, width, height, activeRegion);
+        return {
+          ...formatOcrLines(words, width, height, activeRegion),
+          status: "ok",
+        };
       } catch {
-        return { items: [], truncated: false };
+        return { items: [], truncated: false, status: "error" };
       } finally {
         ocrMs = performance.now() - t0;
       }
@@ -590,7 +617,9 @@ function createMcpController(deps) {
       const t0 = performance.now();
       let rootId = null;
       if (controlRootId != null) {
-        const resolved = session.controlLeases.resolve(controlRootId);
+        const resolved = session.controlLeases.resolve(controlRootId, {
+          leaseId: controlsLeaseId,
+        });
         if (!resolved.ok) {
           throw Object.assign(
             Error(
@@ -679,6 +708,7 @@ function createMcpController(deps) {
       lease
         ? {
             controls: lease.list,
+            controlsReturned: lease.returnedCount ?? lease.list.length,
             controlsTruncated: lease.truncated,
             controlsLeaseId: lease.leaseId,
             controlsMode,
@@ -689,6 +719,7 @@ function createMcpController(deps) {
       ocr
         ? {
             ocrText: ocr.items,
+            ...(ocr.status ? { ocrStatus: ocr.status } : {}),
             ...(ocr.truncated ? { ocrTruncated: true } : {}),
           }
         : {};
@@ -697,20 +728,22 @@ function createMcpController(deps) {
         captureControls(),
         includeOcrText ? runOcr(null, region) : Promise.resolve(null),
       ]);
-      const lease = ctrl
-        ? session.controlLeases.save({
-            frameId: null,
-            lastImageFrameId: session.frameRing.latest()?.frameId ?? null,
-            items: ctrl.items,
-            truncated: ctrl.truncated,
-            windowId: ctrl.windowId,
-            activeApp: snapshot.activeApp,
-            capturedAt,
-            mode: controlsMode,
-            rootControlId: controlRootId,
-            includeContainers,
-          })
-        : null;
+      const lease =
+        ctrl && !isStaleObs()
+          ? session.controlLeases.save({
+              frameId: null,
+              lastImageFrameId: session.frameRing.latest()?.frameId ?? null,
+              items: ctrl.items,
+              truncated: ctrl.truncated,
+              windowId: ctrl.windowId,
+              activeApp: snapshot.activeApp,
+              capturedAt,
+              mode: controlsMode,
+              rootControlId: controlRootId,
+              includeContainers,
+            })
+          : null;
+      resourceGuard?.checkPressure?.();
       return {
         ...snapshot,
         ...(region ? { region } : {}),
@@ -777,58 +810,59 @@ function createMcpController(deps) {
         ? await Promise.all([grabShot(null), captureControls()])
         : [await grabShot(null), null];
       const imageDataUrl = shot.dataUrl;
-      if (!isBusy() && !reviewing()) {
+      const stale = isStaleObs();
+      if (!stale && !isBusy() && !reviewing()) {
         await guard.observe(imageDataUrl, false).catch(() => {});
       }
-      const entry = session.frameRing.push({
-        frame: imageDataUrl,
-        capturedAt,
-        observedAt: guard.now(),
-        windowId: driver.active?.() ?? "",
-        activeApp: snapshot.activeApp,
-        displayId,
-        bounds: snapshot.bounds,
-        scaleFactor,
-      });
+      const entry = !stale
+        ? session.frameRing.push({
+            frame: imageDataUrl,
+            capturedAt,
+            observedAt: guard.now(),
+            windowId: driver.active?.() ?? "",
+            activeApp: snapshot.activeApp,
+            displayId,
+            bounds: snapshot.bounds,
+            scaleFactor,
+          })
+        : null;
       const [ctrl, ocr] = await Promise.all([
         parallelCtrl ? Promise.resolve(parallelCtrl) : captureControls(),
         includeOcrText ? runOcr(shot, null) : Promise.resolve(null),
       ]);
-      const lease = ctrl
-        ? session.controlLeases.save({
-            frameId: entry.frameId,
-            items: ctrl.items,
-            truncated: ctrl.truncated,
-            windowId: ctrl.windowId,
-            activeApp: snapshot.activeApp,
-            capturedAt: entry.capturedAt,
-            mode: controlsMode,
-            rootControlId: controlRootId,
-            includeContainers,
-          })
-        : null;
+      const lease =
+        ctrl && !isStaleObs() && entry
+          ? session.controlLeases.save({
+              frameId: entry.frameId,
+              items: ctrl.items,
+              truncated: ctrl.truncated,
+              windowId: ctrl.windowId,
+              activeApp: snapshot.activeApp,
+              capturedAt: entry.capturedAt,
+              mode: controlsMode,
+              rootControlId: controlRootId,
+              includeContainers,
+            })
+          : null;
       if (!isBusy() && !isVoice() && !compositor) releaseScreen();
+      resourceGuard?.checkPressure?.();
       return {
         ...snapshot,
         ...(sessionId ? { sessionId: session.id } : {}),
         imageDataUrl,
-        frameId: entry.frameId,
-        capturedAt: entry.capturedAt,
+        ...(entry
+          ? {
+              frameId: entry.frameId,
+              capturedAt: entry.capturedAt,
+            }
+          : { capturedAt, stale: true }),
         displayId,
         scaleFactor,
         timings: buildTimings(),
         ...(windowsList ? { windows: windowsList } : {}),
         ...formatOcr(ocr),
-        ...(lease
-          ? {
-              controls: lease.list,
-              controlsTruncated: lease.truncated,
-              controlsLeaseId: lease.leaseId,
-              controlsFrameId: lease.frameId,
-              controlsMode,
-              ...(controlRootId ? { controlRootId } : {}),
-            }
-          : {}),
+        ...formatLease(lease),
+        ...(lease ? { controlsFrameId: lease.frameId } : {}),
       };
     } finally {
       if (shouldRestore) visibility.restore();
