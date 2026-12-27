@@ -18,7 +18,7 @@ use windows::Win32::Security::{
 };
 use windows::Win32::System::DataExchange::{
     CloseClipboard, CountClipboardFormats, EmptyClipboard, GetClipboardData,
-    IsClipboardFormatAvailable, OpenClipboard, SetClipboardData,
+    GetClipboardSequenceNumber, IsClipboardFormatAvailable, OpenClipboard, SetClipboardData,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{
@@ -720,10 +720,24 @@ pub fn drag_normalized_on(
         mouse_input(sx1, sy1, 0, abs_flags),
         mouse_input(sx1, sy1, 0, down),
     ])?;
+    struct DragReleaseGuard {
+        up_flag: windows::Win32::UI::Input::KeyboardAndMouse::MOUSE_EVENT_FLAGS,
+        active: bool,
+    }
+    impl Drop for DragReleaseGuard {
+        fn drop(&mut self) {
+            if self.active {
+                let _ = dispatch_inputs(&[mouse_input(0, 0, 0, self.up_flag)]);
+            }
+        }
+    }
+    let mut guard = DragReleaseGuard {
+        up_flag: up,
+        active: true,
+    };
     let n = steps.clamp(2, 24);
     for i in 1..=n {
         if epoch_seq() != expected_epoch {
-            let _ = dispatch_inputs(&[mouse_input(0, 0, 0, up)]);
             return Err("Cancelled: epoch changed".to_string());
         }
         let t = (i as f64) / (n as f64);
@@ -731,8 +745,11 @@ pub fn drag_normalized_on(
         let ny = y1 + (y2 - y1) * t;
         let (sx, sy) = map_norm_to_send_input(nx, ny, monitor, vdesk);
         dispatch_inputs(&[mouse_input(sx, sy, 0, abs_flags)])?;
-        thread::sleep(Duration::from_millis(8));
+        if wait_interruptible(8, expected_epoch).is_err() {
+            return Err("Cancelled: epoch changed".to_string());
+        }
     }
+    guard.active = false;
     dispatch_inputs(&[mouse_input(0, 0, 0, up)])
 }
 
@@ -1062,6 +1079,17 @@ unsafe fn set_clipboard_utf16(units: &[u16]) -> Result<(), String> {
     Ok(())
 }
 
+pub fn is_clipboard_safe_to_overwrite(fmt_count: i32, has_unicode: bool, has_rich: bool) -> bool {
+    if has_rich {
+        return false;
+    }
+    !(fmt_count > 0 && !has_unicode)
+}
+
+pub fn should_restore_clipboard(seq_after_write: u32, seq_now: u32) -> bool {
+    seq_after_write != 0 && seq_now == seq_after_write
+}
+
 pub fn paste_text_preserving_clipboard(text: &str, expected_epoch: u64) -> Result<&'static str, String> {
     if epoch_seq() != expected_epoch {
         return Err("Cancelled: epoch changed".to_string());
@@ -1073,8 +1101,12 @@ pub fn paste_text_preserving_clipboard(text: &str, expected_epoch: u64) -> Resul
         }
         let fmt_count = CountClipboardFormats();
         let has_unicode = IsClipboardFormatAvailable(13).is_ok();
-        // Never overwrite non-text clipboard contents (images, files, rich objects).
-        if fmt_count > 0 && !has_unicode {
+        // Protect CF_HDROP (15), CF_BITMAP (2), CF_DIB (8), CF_DIBV5 (17) even when text is co-present.
+        let has_rich = IsClipboardFormatAvailable(15).is_ok()
+            || IsClipboardFormatAvailable(2).is_ok()
+            || IsClipboardFormatAvailable(8).is_ok()
+            || IsClipboardFormatAvailable(17).is_ok();
+        if !is_clipboard_safe_to_overwrite(fmt_count, has_unicode, has_rich) {
             let _ = CloseClipboard();
             type_text(text, expected_epoch)?;
             return Ok("typed_fallback_non_text_clip");
@@ -1104,11 +1136,17 @@ pub fn paste_text_preserving_clipboard(text: &str, expected_epoch: u64) -> Resul
             return Ok("typed_fallback_clip_write");
         }
         let _ = CloseClipboard();
+        let seq_after_write = GetClipboardSequenceNumber();
 
+        if !should_restore_clipboard(seq_after_write, GetClipboardSequenceNumber()) {
+            return Err("Paused · clipboard changed before paste.".to_string());
+        }
         let paste_res = press_chord(&["ctrl", "v"], expected_epoch);
-        // Always wait briefly and restore the user's original clipboard even if cancelled.
+        // Always wait briefly and restore only if clipboard still holds our own write (ACT-6).
         let _ = wait_interruptible(60, expected_epoch);
-        if open_clipboard_retry() {
+        if should_restore_clipboard(seq_after_write, GetClipboardSequenceNumber())
+            && open_clipboard_retry()
+        {
             if let Some(ref prev) = saved {
                 let _ = set_clipboard_utf16(prev);
             } else {
@@ -1231,5 +1269,16 @@ mod tests {
         assert!(!eval_uipi_token_result(Some(0x2000), Some(0x3000), false));
         assert!(!eval_uipi_token_result(Some(0x2000), None, true));
         assert!(eval_uipi_token_result(Some(0x2000), None, false));
+    }
+
+    #[test]
+    fn clipboard_safety_and_sequence_guards_follow_act6() {
+        assert!(is_clipboard_safe_to_overwrite(0, false, false));
+        assert!(is_clipboard_safe_to_overwrite(2, true, false));
+        assert!(!is_clipboard_safe_to_overwrite(1, false, false));
+        assert!(!is_clipboard_safe_to_overwrite(3, true, true));
+        assert!(should_restore_clipboard(42, 42));
+        assert!(!should_restore_clipboard(42, 43));
+        assert!(!should_restore_clipboard(0, 0));
     }
 }

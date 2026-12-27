@@ -31,7 +31,7 @@ use crate::input_native::{
 use crate::overlay_d2d;
 use crate::uia_native::{
     active_lease_session_count, clear_all_leases, diff_controls, filter_controls,
-    format_compact_controls, front_app, headless_click, headless_set_value,
+    format_compact_controls, front_app, headless_click_leased, headless_set_value_leased,
     invalidate_session_leases, focus_window_by_query, latest_controls_for_session,
     list_visible_windows, match_visible_windows, probe_controls, process_memory_mb,
     resolve_lease_checked, snapshot_controls_for_session, HeadlessOutcome, LeasedControl,
@@ -1763,9 +1763,15 @@ pub(crate) fn exec_act(state: &DaemonState, raw_sid: &str, req: &ActRequest) -> 
                     _ => s.button.as_deref().unwrap_or("left"),
                 };
                 let (nx, ny) = v.target_xy.unwrap();
-                if let Some(cid) = s.control_id.as_deref() {
+                if s.control_id.is_some() {
                     if s.headless {
-                        match headless_click(raw_sid, cid, epoch) {
+                        let Some(ref leased) = v.leased else {
+                            return (
+                                409,
+                                json!({ "ok": false, "kind": "paused", "error": "Paused · control lease missing." }),
+                            );
+                        };
+                        match headless_click_leased(leased, epoch) {
                             HeadlessOutcome::Invoked(via) => Ok(format!("headless:{via}")),
                             HeadlessOutcome::Stale => {
                                 Err("Paused · control lease expired.".to_string())
@@ -1806,8 +1812,8 @@ pub(crate) fn exec_act(state: &DaemonState, raw_sid: &str, req: &ActRequest) -> 
             "type" => {
                 let text = s.text.as_deref().unwrap_or("");
                 if s.headless {
-                    if let Some(cid) = s.control_id.as_deref() {
-                        match headless_set_value(raw_sid, cid, text, epoch) {
+                    if let Some(ref leased) = v.leased {
+                        match headless_set_value_leased(leased, text, epoch) {
                             HeadlessOutcome::Invoked(via) => Ok(format!("headless:{via}")),
                             HeadlessOutcome::Stale => {
                                 Err("Paused · control lease expired.".to_string())

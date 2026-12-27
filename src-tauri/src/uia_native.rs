@@ -1293,6 +1293,13 @@ fn snapshot_controls_inner(
     (out, ms, truncated, lease_id)
 }
 
+pub fn lease_rect_matches(expected: RECT, live: RECT, tol_px: i32) -> bool {
+    (live.left - expected.left).abs() <= tol_px
+        && (live.top - expected.top).abs() <= tol_px
+        && (live.right - expected.right).abs() <= tol_px
+        && (live.bottom - expected.bottom).abs() <= tol_px
+}
+
 unsafe fn match_element_at_lease(target: &LeasedControl) -> Option<IUIAutomationElement> {
     let hwnd = HWND(target.hwnd as *mut c_void);
     if hwnd.0.is_null() || !IsWindow(hwnd).as_bool() {
@@ -1314,11 +1321,7 @@ unsafe fn match_element_at_lease(target: &LeasedControl) -> Option<IUIAutomation
         let ctype = el.CachedControlType().map(|c| c.0).unwrap_or(0);
         if ctype == target.control_type {
             if let Ok(r) = el.CachedBoundingRectangle() {
-                let close = (r.left - target.rect.left).abs() <= 4
-                    && (r.top - target.rect.top).abs() <= 4
-                    && (r.right - target.rect.right).abs() <= 4
-                    && (r.bottom - target.rect.bottom).abs() <= 4;
-                if close {
+                if lease_rect_matches(target.rect, r, 4) {
                     let enabled = el.CachedIsEnabled().map(|b| b.as_bool()).unwrap_or(false);
                     let is_pw = el.CachedIsPassword().map(|b| b.as_bool()).unwrap_or(true);
                     let el_pid = el.CachedProcessId().unwrap_or(0) as u32;
@@ -1357,18 +1360,20 @@ unsafe fn match_element_at_lease(target: &LeasedControl) -> Option<IUIAutomation
     None
 }
 
-pub fn headless_click(
-    session_id: &str,
-    control_id: &str,
-    expected_epoch: u64,
-) -> HeadlessOutcome {
-    let Some(target) = resolve_lease(session_id, control_id, expected_epoch) else {
+pub fn headless_click_leased(target: &LeasedControl, expected_epoch: u64) -> HeadlessOutcome {
+    if epoch_seq() != expected_epoch
+        || target.epoch != expected_epoch
+        || target.captured_at.elapsed() > LEASE_TTL
+    {
         return HeadlessOutcome::Stale;
-    };
+    }
     unsafe {
-        let Some(el) = match_element_at_lease(&target) else {
+        let Some(el) = match_element_at_lease(target) else {
             return HeadlessOutcome::PointerFallback;
         };
+        if epoch_seq() != expected_epoch {
+            return HeadlessOutcome::Stale;
+        }
         if let Ok(pat) = el.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) {
             if pat.Invoke().is_ok() {
                 return HeadlessOutcome::Invoked("invoke");
@@ -1404,6 +1409,51 @@ pub fn headless_click(
     }
 }
 
+#[allow(dead_code)]
+pub fn headless_click(
+    session_id: &str,
+    control_id: &str,
+    expected_epoch: u64,
+) -> HeadlessOutcome {
+    let Some(target) = resolve_lease(session_id, control_id, expected_epoch) else {
+        return HeadlessOutcome::Stale;
+    };
+    headless_click_leased(&target, expected_epoch)
+}
+
+pub fn headless_set_value_leased(
+    target: &LeasedControl,
+    text: &str,
+    expected_epoch: u64,
+) -> HeadlessOutcome {
+    if epoch_seq() != expected_epoch
+        || target.epoch != expected_epoch
+        || target.captured_at.elapsed() > LEASE_TTL
+    {
+        return HeadlessOutcome::Stale;
+    }
+    unsafe {
+        let Some(el) = match_element_at_lease(target) else {
+            return HeadlessOutcome::PointerFallback;
+        };
+        let Ok(pat) = el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) else {
+            return HeadlessOutcome::PointerFallback;
+        };
+        if pat.CurrentIsReadOnly().map(|b| b.as_bool()).unwrap_or(true) {
+            return HeadlessOutcome::PointerFallback;
+        }
+        if epoch_seq() != expected_epoch {
+            return HeadlessOutcome::Stale;
+        }
+        if pat.SetValue(&BSTR::from(text)).is_ok() {
+            HeadlessOutcome::Invoked("value_set")
+        } else {
+            HeadlessOutcome::PointerFallback
+        }
+    }
+}
+
+#[allow(dead_code)]
 pub fn headless_set_value(
     session_id: &str,
     control_id: &str,
@@ -1413,22 +1463,7 @@ pub fn headless_set_value(
     let Some(target) = resolve_lease(session_id, control_id, expected_epoch) else {
         return HeadlessOutcome::Stale;
     };
-    unsafe {
-        let Some(el) = match_element_at_lease(&target) else {
-            return HeadlessOutcome::PointerFallback;
-        };
-        let Ok(pat) = el.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) else {
-            return HeadlessOutcome::PointerFallback;
-        };
-        if pat.CurrentIsReadOnly().map(|b| b.as_bool()).unwrap_or(true) {
-            return HeadlessOutcome::PointerFallback;
-        }
-        if pat.SetValue(&BSTR::from(text)).is_ok() {
-            HeadlessOutcome::Invoked("value_set")
-        } else {
-            HeadlessOutcome::PointerFallback
-        }
-    }
+    headless_set_value_leased(&target, text, expected_epoch)
 }
 
 pub fn capture_snapshot(limit: usize) -> NativeSnapshot {
@@ -1701,5 +1736,57 @@ mod tests {
         assert_eq!(btns.len(), 1);
         assert_eq!(btns[0].control_id.as_deref(), Some("c3"));
         assert!(filter_controls(&list, "role:btn checked").is_empty());
+    }
+
+    #[test]
+    fn lease_rect_matches_checks_tolerance_and_headless_rejects_stale_epoch() {
+        let r = RECT {
+            left: 100,
+            top: 200,
+            right: 220,
+            bottom: 240,
+        };
+        assert!(lease_rect_matches(
+            r,
+            RECT {
+                left: 104,
+                top: 196,
+                right: 218,
+                bottom: 244,
+            },
+            4
+        ));
+        assert!(!lease_rect_matches(
+            r,
+            RECT {
+                left: 105,
+                top: 200,
+                right: 220,
+                bottom: 240,
+            },
+            4
+        ));
+        let cur = epoch_seq();
+        let stale = LeasedControl {
+            control_id: "c1".to_string(),
+            role: "button".to_string(),
+            name: "Save".to_string(),
+            control_type: 50000,
+            rect: r,
+            nx: 100.0,
+            ny: 100.0,
+            left: 80.0,
+            top: 80.0,
+            w: 40.0,
+            h: 40.0,
+            hwnd: 0,
+            epoch: cur.wrapping_add(999),
+            captured_at: Instant::now(),
+        };
+        assert_eq!(headless_click_leased(&stale, cur), HeadlessOutcome::Stale);
+        assert_eq!(
+            headless_set_value_leased(&stale, "hi", cur),
+            HeadlessOutcome::Stale
+        );
     }
 }
