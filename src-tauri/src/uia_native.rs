@@ -1,7 +1,8 @@
 use serde::Serialize;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use windows::core::{BSTR, PWSTR};
@@ -28,10 +29,12 @@ use windows::Win32::UI::Accessibility::{
     UIA_EditControlTypeId, UIA_ExpandCollapsePatternId, UIA_GroupControlTypeId,
     UIA_HyperlinkControlTypeId, UIA_ImageControlTypeId, UIA_InvokePatternId,
     UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId,
-    UIA_ListItemControlTypeId, UIA_MenuItemControlTypeId, UIA_NamePropertyId,
+    UIA_ListControlTypeId, UIA_ListItemControlTypeId, UIA_MenuBarControlTypeId,
+    UIA_MenuItemControlTypeId, UIA_NamePropertyId, UIA_PaneControlTypeId,
     UIA_ProcessIdPropertyId, UIA_RadioButtonControlTypeId, UIA_SelectionItemPatternId,
-    UIA_TabItemControlTypeId, UIA_TextControlTypeId, UIA_TogglePatternId,
-    UIA_TreeItemControlTypeId, UIA_ValuePatternId, UIA_WindowControlTypeId,
+    UIA_TabControlTypeId, UIA_TabItemControlTypeId, UIA_TextControlTypeId, UIA_TogglePatternId,
+    UIA_ToolBarControlTypeId, UIA_TreeControlTypeId, UIA_TreeItemControlTypeId,
+    UIA_ValuePatternId, UIA_WindowControlTypeId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowExW, GetAncestor, GetClassNameW, GetForegroundWindow,
@@ -106,17 +109,34 @@ pub enum HeadlessOutcome {
 }
 
 const MAX_LEASE_SESSIONS: usize = 16;
+const MAX_LEASES_PER_SESSION: usize = 8;
 const LEASE_TTL: Duration = Duration::from_secs(15);
 
-struct SessionLease {
+static LEASE_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+fn next_lease_id() -> u64 {
+    LEASE_COUNTER.fetch_add(1, Ordering::AcqRel)
+}
+
+#[allow(dead_code)]
+struct ControlLease {
+    lease_id: u64,
+    frame_id: Option<u64>,
     epoch: u64,
-    last_used: Instant,
+    captured_at: Instant,
+    mode: String,
+    truncated: bool,
     controls: HashMap<String, LeasedControl>,
 }
 
-static SESSION_LEASES: OnceLock<Mutex<HashMap<String, SessionLease>>> = OnceLock::new();
+struct SessionLeaseRing {
+    last_used: Instant,
+    leases: VecDeque<ControlLease>,
+}
 
-fn lease_store() -> &'static Mutex<HashMap<String, SessionLease>> {
+static SESSION_LEASES: OnceLock<Mutex<HashMap<String, SessionLeaseRing>>> = OnceLock::new();
+
+fn lease_store() -> &'static Mutex<HashMap<String, SessionLeaseRing>> {
     SESSION_LEASES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -139,9 +159,9 @@ fn normalize_rect(rect: RECT, monitor: (i32, i32, i32, i32)) -> (f64, f64, f64, 
 
 pub fn invalidate_session_leases(keep_session: &str) {
     if let Ok(mut map) = lease_store().lock() {
-        for (id, lease) in map.iter_mut() {
+        for (id, ring) in map.iter_mut() {
             if id != keep_session {
-                lease.controls.clear();
+                ring.leases.clear();
             }
         }
     }
@@ -156,8 +176,49 @@ pub fn clear_all_leases() {
 pub fn active_lease_session_count() -> usize {
     lease_store()
         .lock()
-        .map(|m| m.values().filter(|l| !l.controls.is_empty()).count())
+        .map(|m| m.values().filter(|r| !r.leases.is_empty()).count())
         .unwrap_or(0)
+}
+
+pub fn resolve_lease_checked(
+    session_id: &str,
+    control_id: &str,
+    expected_epoch: u64,
+    lease_id: Option<u64>,
+    source_frame_id: Option<u64>,
+) -> Result<LeasedControl, &'static str> {
+    let map = lease_store().lock().map_err(|_| "missing")?;
+    let ring = map.get(session_id).ok_or("missing")?;
+    let lease = if let Some(lid) = lease_id {
+        let found = ring
+            .leases
+            .iter()
+            .rev()
+            .find(|l| l.lease_id == lid)
+            .ok_or("missing")?;
+        if let (Some(lfid), Some(sfid)) = (found.frame_id, source_frame_id) {
+            if lfid != sfid {
+                return Err("frame_mismatch");
+            }
+        }
+        found
+    } else if let Some(sfid) = source_frame_id {
+        ring.leases
+            .iter()
+            .rev()
+            .find(|l| l.frame_id == Some(sfid))
+            .ok_or("frame_mismatch")?
+    } else {
+        ring.leases.back().ok_or("missing")?
+    };
+    if lease.epoch != expected_epoch || lease.captured_at.elapsed() > LEASE_TTL {
+        return Err("expired");
+    }
+    let item = lease.controls.get(control_id).ok_or("missing")?;
+    if item.epoch != expected_epoch || item.captured_at.elapsed() > LEASE_TTL {
+        return Err("expired");
+    }
+    Ok(item.clone())
 }
 
 pub fn resolve_lease(
@@ -165,32 +226,38 @@ pub fn resolve_lease(
     control_id: &str,
     expected_epoch: u64,
 ) -> Option<LeasedControl> {
-    let map = lease_store().lock().ok()?;
-    let lease = map.get(session_id)?;
-    if lease.epoch != expected_epoch {
-        return None;
-    }
-    let item = lease.controls.get(control_id)?;
-    if item.epoch != expected_epoch || item.captured_at.elapsed() > LEASE_TTL {
-        return None;
-    }
-    Some(item.clone())
+    resolve_lease_checked(session_id, control_id, expected_epoch, None, None).ok()
 }
 
 fn save_session_lease(
     session_id: &str,
     epoch: u64,
+    frame_id: Option<u64>,
+    mode: &str,
+    truncated: bool,
     controls: HashMap<String, LeasedControl>,
-) {
+) -> u64 {
+    let lease_id = next_lease_id();
     if let Ok(mut map) = lease_store().lock() {
-        map.insert(
-            session_id.to_string(),
-            SessionLease {
-                epoch,
-                last_used: Instant::now(),
-                controls,
-            },
-        );
+        let ring = map.entry(session_id.to_string()).or_insert_with(|| SessionLeaseRing {
+            last_used: Instant::now(),
+            leases: VecDeque::new(),
+        });
+        ring.last_used = Instant::now();
+        ring.leases
+            .retain(|l| l.captured_at.elapsed() <= LEASE_TTL);
+        ring.leases.push_back(ControlLease {
+            lease_id,
+            frame_id,
+            epoch,
+            captured_at: Instant::now(),
+            mode: mode.to_string(),
+            truncated,
+            controls,
+        });
+        while ring.leases.len() > MAX_LEASES_PER_SESSION {
+            ring.leases.pop_front();
+        }
         while map.len() > MAX_LEASE_SESSIONS {
             let oldest = map
                 .iter()
@@ -203,6 +270,7 @@ fn save_session_lease(
             }
         }
     }
+    lease_id
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -443,6 +511,28 @@ pub fn list_visible_windows() -> (Vec<VisibleWindow>, f64) {
     (ctx.rows, ms)
 }
 
+pub fn role_for_control_type_mode(
+    control_type: i32,
+    include_containers: bool,
+) -> Option<&'static str> {
+    if let Some(r) = role_for_control_type(control_type) {
+        return Some(r);
+    }
+    if !include_containers {
+        return None;
+    }
+    match control_type {
+        x if x == UIA_PaneControlTypeId.0 => Some("pane"),
+        x if x == UIA_ToolBarControlTypeId.0 => Some("toolbar"),
+        x if x == UIA_MenuBarControlTypeId.0 => Some("menubar"),
+        x if x == UIA_ListControlTypeId.0 => Some("list"),
+        x if x == UIA_TabControlTypeId.0 => Some("tablist"),
+        x if x == UIA_TreeControlTypeId.0 => Some("tree"),
+        x if x == UIA_GroupControlTypeId.0 => Some("group"),
+        _ => None,
+    }
+}
+
 pub fn role_for_control_type(control_type: i32) -> Option<&'static str> {
     match control_type {
         x if x == UIA_ButtonControlTypeId.0 => Some("button"),
@@ -535,6 +625,7 @@ unsafe fn walk_controls(
     fg_hwnd: isize,
     monitor: (i32, i32, i32, i32),
     epoch: u64,
+    include_containers: bool,
     depth: usize,
     limit: usize,
     budget_nodes: &mut usize,
@@ -574,7 +665,7 @@ unsafe fn walk_controls(
         };
 
         if pid > 0 && pid != self_pid && enabled && !offscreen && !is_pw {
-            if let Some(role) = role_for_control_type(ctype) {
+            if let Some(role) = role_for_control_type_mode(ctype, include_containers) {
                 if let Ok(rect) = el.CachedBoundingRectangle() {
                     let w = rect.right - rect.left;
                     let h = rect.bottom - rect.top;
@@ -637,6 +728,7 @@ unsafe fn walk_controls(
                     fg_hwnd,
                     monitor,
                     epoch,
+                    include_containers,
                     depth + 1,
                     limit,
                     budget_nodes,
@@ -656,19 +748,24 @@ pub fn snapshot_controls_for_session(
     session_id: &str,
     limit: usize,
     epoch: u64,
-) -> (Vec<NativeControl>, f64, bool) {
-    snapshot_controls_inner(Some(session_id), limit, epoch)
+    frame_id: Option<u64>,
+    include_containers: bool,
+) -> (Vec<NativeControl>, f64, bool, u64) {
+    snapshot_controls_inner(Some(session_id), limit, epoch, frame_id, include_containers)
 }
 
 pub fn snapshot_controls(limit: usize) -> (Vec<NativeControl>, f64, bool) {
-    snapshot_controls_inner(None, limit, 0)
+    let (controls, ms, truncated, _) = snapshot_controls_inner(None, limit, 0, None, false);
+    (controls, ms, truncated)
 }
 
 fn snapshot_controls_inner(
     session_id: Option<&str>,
     limit: usize,
     epoch: u64,
-) -> (Vec<NativeControl>, f64, bool) {
+    frame_id: Option<u64>,
+    include_containers: bool,
+) -> (Vec<NativeControl>, f64, bool, u64) {
     let start = Instant::now();
     let mut out = Vec::new();
     let mut truncated = false;
@@ -676,15 +773,15 @@ fn snapshot_controls_inner(
     unsafe {
         let fg = GetForegroundWindow();
         if fg.0.is_null() {
-            return (out, 0.0, false);
+            return (out, 0.0, false, 0);
         }
         let monitor = monitor_bounds_for_window(fg);
         let self_pid = GetCurrentProcessId() as i32;
         let Some((uia, walker, cache)) = get_uia_session() else {
-            return (out, 0.0, false);
+            return (out, 0.0, false, 0);
         };
         let Ok(root) = uia.ElementFromHandleBuildCache(fg, &cache) else {
-            return (out, 0.0, false);
+            return (out, 0.0, false, 0);
         };
         let mut budget_nodes = 320usize;
         walk_controls(
@@ -695,6 +792,7 @@ fn snapshot_controls_inner(
             fg.0 as isize,
             monitor,
             epoch,
+            include_containers,
             0,
             limit,
             &mut budget_nodes,
@@ -704,11 +802,18 @@ fn snapshot_controls_inner(
             &mut truncated,
         );
     }
-    if let (Some(sid), Some(map)) = (session_id, leased) {
-        save_session_lease(sid, epoch, map);
-    }
+    let mode = if include_containers {
+        "skeleton"
+    } else {
+        "interactive"
+    };
+    let lease_id = if let (Some(sid), Some(map)) = (session_id, leased) {
+        save_session_lease(sid, epoch, frame_id, mode, truncated, map)
+    } else {
+        0
+    };
     let ms = (start.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0;
-    (out, ms, truncated)
+    (out, ms, truncated, lease_id)
 }
 
 unsafe fn match_element_at_lease(target: &LeasedControl) -> Option<IUIAutomationElement> {
@@ -719,6 +824,8 @@ unsafe fn match_element_at_lease(target: &LeasedControl) -> Option<IUIAutomation
     let (uia, walker, cache) = get_uia_session()?;
     let cx = (target.rect.left + target.rect.right) / 2;
     let cy = (target.rect.top + target.rect.bottom) / 2;
+    let mut expected_pid = 0u32;
+    GetWindowThreadProcessId(hwnd, Some(&mut expected_pid));
     let mut el = uia
         .ElementFromPointBuildCache(POINT { x: cx, y: cy }, &cache)
         .ok()?;
@@ -735,9 +842,25 @@ unsafe fn match_element_at_lease(target: &LeasedControl) -> Option<IUIAutomation
                     && (r.right - target.rect.right).abs() <= 4
                     && (r.bottom - target.rect.bottom).abs() <= 4;
                 if close {
+                    let enabled = el.CachedIsEnabled().map(|b| b.as_bool()).unwrap_or(false);
                     let is_pw = el.CachedIsPassword().map(|b| b.as_bool()).unwrap_or(true);
-                    if is_pw {
+                    let el_pid = el.CachedProcessId().unwrap_or(0) as u32;
+                    if !enabled || is_pw {
                         return None;
+                    }
+                    if expected_pid > 0 && el_pid > 0 && el_pid != expected_pid {
+                        // Allow UWP CoreWindow child PID mismatch only if parent is ApplicationFrameWindow.
+                        if class_name(hwnd) != "ApplicationFrameWindow" {
+                            return None;
+                        }
+                    }
+                    if !target.name.is_empty() {
+                        let live_name = sanitize_label(
+                            &el.CachedName().unwrap_or_else(|_| BSTR::new()).to_string(),
+                        );
+                        if !live_name.is_empty() && live_name != target.name {
+                            return None;
+                        }
                     }
                     return Some(el);
                 }
@@ -871,5 +994,84 @@ mod tests {
     #[test]
     fn reads_positive_process_memory() {
         assert!(process_memory_mb() > 0.0);
+    }
+
+    #[test]
+    fn ring_lease_store_evicts_and_checks_frame_mismatch() {
+        let make_ctrl = |id: &str, name: &str, epoch: u64| {
+            let mut m = HashMap::new();
+            m.insert(
+                id.to_string(),
+                LeasedControl {
+                    control_id: id.to_string(),
+                    role: "button".to_string(),
+                    name: name.to_string(),
+                    control_type: UIA_ButtonControlTypeId.0,
+                    rect: RECT { left: 10, top: 10, right: 60, bottom: 40 },
+                    nx: 35.0,
+                    ny: 25.0,
+                    left: 10.0,
+                    top: 10.0,
+                    w: 50.0,
+                    h: 30.0,
+                    hwnd: 0,
+                    epoch,
+                    captured_at: Instant::now(),
+                },
+            );
+            m
+        };
+        let sid_a = "ring-test-a";
+        let sid_b = "ring-test-b";
+        let mut last_id = 0u64;
+        for i in 1..=(MAX_LEASES_PER_SESSION + 2) {
+            let lid = save_session_lease(
+                sid_a,
+                10,
+                Some(i as u64),
+                "interactive",
+                false,
+                make_ctrl("c1", &format!("Btn{i}"), 10),
+            );
+            assert!(lid > last_id);
+            last_id = lid;
+        }
+        let lid_b = save_session_lease(
+            sid_b,
+            10,
+            Some(99),
+            "skeleton",
+            false,
+            make_ctrl("c1", "Other", 10),
+        );
+        assert!(lid_b > last_id);
+
+        // Latest lease matches frame 10; frame 11 mismatches.
+        let ok = resolve_lease_checked(sid_a, "c1", 10, Some(last_id), Some(10));
+        assert!(ok.is_ok());
+        assert_eq!(ok.unwrap().name, "Btn10");
+        assert_eq!(
+            resolve_lease_checked(sid_a, "c1", 10, Some(last_id), Some(999)).unwrap_err(),
+            "frame_mismatch"
+        );
+        assert_eq!(
+            resolve_lease_checked(sid_a, "c1", 11, Some(last_id), Some(10)).unwrap_err(),
+            "expired"
+        );
+
+        // Invalidating others clears sid_b while keeping sid_a.
+        invalidate_session_leases(sid_a);
+        assert!(resolve_lease_checked(sid_a, "c1", 10, Some(last_id), Some(10)).is_ok());
+        assert_eq!(
+            resolve_lease_checked(sid_b, "c1", 10, Some(lid_b), Some(99)).unwrap_err(),
+            "missing"
+        );
+
+        // Skeleton mode exposes container roles while interactive mode hides them.
+        assert_eq!(role_for_control_type_mode(UIA_ToolBarControlTypeId.0, false), None);
+        assert_eq!(
+            role_for_control_type_mode(UIA_ToolBarControlTypeId.0, true),
+            Some("toolbar")
+        );
     }
 }

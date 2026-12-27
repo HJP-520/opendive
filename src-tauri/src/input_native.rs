@@ -605,6 +605,7 @@ pub fn move_normalized_on(
     )])
 }
 
+#[allow(dead_code)]
 pub fn move_normalized(nx: f64, ny: f64, expected_epoch: u64) -> Result<(), String> {
     move_normalized_on(nx, ny, active_monitor_bounds(), expected_epoch)
 }
@@ -639,6 +640,7 @@ pub fn click_normalized_on(
     dispatch_inputs(&batch)
 }
 
+#[allow(dead_code)]
 pub fn click_normalized(
     nx: f64,
     ny: f64,
@@ -669,6 +671,7 @@ pub fn scroll_on(
     dispatch_inputs(&batch)
 }
 
+#[allow(dead_code)]
 pub fn scroll(nx: f64, ny: f64, dx: i32, dy: i32, expected_epoch: u64) -> Result<(), String> {
     scroll_on(nx, ny, dx, dy, active_monitor_bounds(), expected_epoch)
 }

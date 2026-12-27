@@ -92,6 +92,20 @@ function defaultBridgeFile(platform = process.platform, env = process.env) {
   );
 }
 
+function defaultDaemonFile(platform = process.platform, env = process.env) {
+  if (env.OPENSKY_DAEMON_FILE) return env.OPENSKY_DAEMON_FILE;
+  if (platform === "win32") {
+    const appData =
+      env.APPDATA || path.join(os.homedir(), "AppData", "Roaming");
+    return path.join(appData, "Opensky", "native-daemon.json");
+  }
+  return path.join(
+    env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"),
+    "Opensky",
+    "native-daemon.json",
+  );
+}
+
 function readBridgeInfo(bridgeFile) {
   try {
     if (!fs.existsSync(bridgeFile)) return null;
@@ -162,6 +176,18 @@ function requestBridge(
 
 async function liveBridge(bridgeFile) {
   const info = readBridgeInfo(bridgeFile);
+  if (!info) return null;
+  try {
+    const res = await requestBridge(info, "GET", "/status", null, 2500);
+    if (res.status === 200 && res.data?.ok) {
+      return { info, status: res.data };
+    }
+  } catch {}
+  return null;
+}
+
+async function liveDaemon(daemonFile) {
+  const info = readBridgeInfo(daemonFile);
   if (!info) return null;
   try {
     const res = await requestBridge(info, "GET", "/status", null, 2500);
@@ -621,11 +647,24 @@ function createHandlers({
   },
   runCli = runCliProcess,
   sessionId: defaultSessionId = null,
+  backend = env.OPENSKY_BACKEND || "electron",
+  daemonFile = defaultDaemonFile(platform, env),
 } = {}) {
   const normalizedDefaultSession = normalizeSessionId(defaultSessionId);
+  const useRustDaemon = String(backend).toLowerCase() === "rust-c2";
+
+  async function liveEndpoint() {
+    return useRustDaemon ? liveDaemon(daemonFile) : liveBridge(bridgeFile);
+  }
+
   async function launchAndWait(waitMs = 15000) {
-    const existing = await liveBridge(bridgeFile);
+    const existing = await liveEndpoint();
     if (existing) return { launched: false, ...existing };
+    if (useRustDaemon) {
+      throw Error(
+        `Rust C2 daemon is not running (expected ${daemonFile}). Start opensky-native.exe --daemon first.`,
+      );
+    }
     if (path.isAbsolute(guiPath) && !fs.existsSync(guiPath)) {
       throw Error(`Opensky GUI executable not found at ${guiPath}`);
     }
@@ -642,8 +681,13 @@ function createHandlers({
   }
 
   async function ensureBridge(autoLaunch) {
-    const existing = await liveBridge(bridgeFile);
+    const existing = await liveEndpoint();
     if (existing) return { bridge: existing, launched: false };
+    if (useRustDaemon) {
+      throw Error(
+        `Rust C2 daemon is not running (expected ${daemonFile}). Start opensky-native.exe --daemon first.`,
+      );
+    }
     if (!autoLaunch) {
       throw Error(
         "Opensky GUI is not running. Start it with opensky_gui_launch or pass autoLaunch=true.",
@@ -675,7 +719,10 @@ function createHandlers({
 
   return {
     async opensky_status({ diagnostics = false } = {}) {
-      const bridge = await liveBridge(bridgeFile);
+      const bridge = await liveEndpoint();
+      const rustDaemonRunning = useRustDaemon
+        ? Boolean(bridge)
+        : Boolean(await liveDaemon(daemonFile));
       let diag = null;
       if (diagnostics) {
         if (bridge) {
@@ -696,12 +743,17 @@ function createHandlers({
             bridgeRunning: false,
           };
         }
+        if (diag && typeof diag === "object") {
+          diag = { ...diag, rustDaemonRunning };
+        }
       }
       return {
         guiInstalled: path.isAbsolute(guiPath) ? fs.existsSync(guiPath) : true,
         guiPath,
         guiRunning: Boolean(bridge),
         guiState: bridge?.status || null,
+        backend: useRustDaemon ? "rust-c2" : "electron",
+        rustDaemonRunning,
         cliInstalled: fs.existsSync(cliPath),
         cliEntry: cliPath,
         envConfigured: envSummary(env),
@@ -878,7 +930,7 @@ function createHandlers({
       );
     },
     async opensky_stop() {
-      const bridge = await liveBridge(bridgeFile);
+      const bridge = await liveEndpoint();
       if (bridge) {
         const res = await requestBridge(bridge.info, "POST", "/stop", {}, 5000);
         return { ok: true, method: "bridge", ...res.data };
@@ -1144,6 +1196,7 @@ module.exports = {
   createHandlers,
   createMcpServer,
   defaultBridgeFile,
+  defaultDaemonFile,
   defaultGuiPath,
   runCliProcess,
 };

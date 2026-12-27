@@ -383,6 +383,78 @@ pub fn compute_patch_dhash(
     hash
 }
 
+pub const TILE_GRID: usize = 6;
+pub const TILE_COUNT: usize = TILE_GRID * TILE_GRID;
+
+pub fn tile_index_for_norm(nx: f64, ny: f64) -> usize {
+    let col = ((nx.clamp(0.0, 999.999) / 1000.0) * (TILE_GRID as f64))
+        .floor()
+        .clamp(0.0, (TILE_GRID - 1) as f64) as usize;
+    let row = ((ny.clamp(0.0, 999.999) / 1000.0) * (TILE_GRID as f64))
+        .floor()
+        .clamp(0.0, (TILE_GRID - 1) as f64) as usize;
+    row * TILE_GRID + col
+}
+
+pub fn compute_tile_dhashes(bgra: &[u8], width: u32, height: u32) -> [u64; TILE_COUNT] {
+    let mut out = [0u64; TILE_COUNT];
+    if width < 2 || height < 1 || bgra.len() < (width as usize) * (height as usize) * 4 {
+        return out;
+    }
+    let w = width as usize;
+    let h = height as usize;
+    for row in 0..TILE_GRID {
+        let y0 = (row * h) / TILE_GRID;
+        let y1 = (((row + 1) * h) / TILE_GRID).max(y0 + 1).min(h);
+        let th = y1 - y0;
+        for col in 0..TILE_GRID {
+            let x0 = (col * w) / TILE_GRID;
+            let x1 = (((col + 1) * w) / TILE_GRID).max(x0 + 1).min(w);
+            let tw = x1 - x0;
+            let mut luma = [0u32; 9 * 8];
+            for r in 0..8usize {
+                let sy = (y0 + (r * th) / 8).min(h - 1);
+                for c in 0..9usize {
+                    let sx = (x0 + (c * tw) / 9).min(w - 1);
+                    let idx = (sy * w + sx) * 4;
+                    let b = bgra[idx] as u32;
+                    let g = bgra[idx + 1] as u32;
+                    let red = bgra[idx + 2] as u32;
+                    luma[r * 9 + c] = (red * 77 + g * 150 + b * 29) >> 8;
+                }
+            }
+            let mut hash = 0u64;
+            let mut bit = 0u32;
+            for r in 0..8usize {
+                for c in 0..8usize {
+                    if luma[r * 9 + c] > luma[r * 9 + c + 1] {
+                        hash |= 1u64 << bit;
+                    }
+                    bit += 1;
+                }
+            }
+            out[row * TILE_GRID + col] = hash;
+        }
+    }
+    out
+}
+
+pub fn check_tile_drift(
+    expected: &[u64; TILE_COUNT],
+    actual: &[u64; TILE_COUNT],
+    nx: f64,
+    ny: f64,
+    max_hamming: u32,
+) -> Result<u32, u32> {
+    let idx = tile_index_for_norm(nx, ny);
+    let dist = hamming_distance(expected[idx], actual[idx]);
+    if dist <= max_hamming {
+        Ok(dist)
+    } else {
+        Err(dist)
+    }
+}
+
 pub fn compute_dhash(bgra: &[u8], width: u32, height: u32) -> u64 {
     if width < 2 || height < 1 || bgra.len() < (width as usize) * (height as usize) * 4 {
         return 0;
@@ -648,5 +720,35 @@ mod tests {
         }
         let h_local = compute_patch_dhash(&local, 200, 200, 250.0, 250.0, 64);
         assert!(hamming_distance(h_base, h_local) > 0);
+    }
+
+    #[test]
+    fn tile_grid_drift_gate_isolates_target_tile() {
+        let mut base = vec![60u8; 240 * 240 * 4];
+        for y in 0..240 {
+            for x in 0..240 {
+                let i = (y * 240 + x) * 4;
+                base[i] = ((x * 3) % 256) as u8;
+                base[i + 1] = ((y * 5) % 256) as u8;
+                base[i + 2] = 90;
+                base[i + 3] = 255;
+            }
+        }
+        let expected = compute_tile_dhashes(&base, 240, 240);
+
+        // Mutate bottom-right corner with a contrasting pattern; top-left tile (nx=80, ny=80) must pass.
+        let mut far = base.clone();
+        for y in 205..238 {
+            for x in 205..238 {
+                let i = (y * 240 + x) * 4;
+                let v = if ((x / 4) + (y / 4)) % 2 == 0 { 255 } else { 0 };
+                far[i] = v;
+                far[i + 1] = 255 - v;
+                far[i + 2] = v;
+            }
+        }
+        let far_tiles = compute_tile_dhashes(&far, 240, 240);
+        assert_eq!(check_tile_drift(&expected, &far_tiles, 80.0, 80.0, 8), Ok(0));
+        assert!(check_tile_drift(&expected, &far_tiles, 920.0, 920.0, 8).is_err());
     }
 }

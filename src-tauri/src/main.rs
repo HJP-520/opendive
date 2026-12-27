@@ -4,6 +4,7 @@ mod bridge_client;
 mod capture_native;
 mod daemon;
 mod input_native;
+mod overlay_d2d;
 mod pill_d2d;
 mod uia_native;
 
