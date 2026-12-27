@@ -308,6 +308,37 @@ test(
     assert.equal(ctrlObs.controlsLeaseId >= 1, true);
     assert.equal(typeof ctrlObs.controlsCompact, "string");
 
+    // Set-of-Mark annotated full-frame observation
+    const somObs = await mcp.handlers.opensky_observe({
+      includeImage: true,
+      includeControls: true,
+      annotate: true,
+      sessionId: "e2e-a",
+    });
+    assert.equal(somObs.ok, true);
+    assert.equal(somObs._mcpImage?.mimeType, "image/jpeg");
+    if (Array.isArray(somObs.controls) && somObs.controls.length > 0) {
+      assert.equal(somObs.annotated, true);
+    }
+
+    // Shared app-notes parity inside isolated temp APPDATA
+    const addedNote = await mcp.handlers.opensky_app_notes({
+      action: "add",
+      app: "TestApp",
+      note: "Use Ctrl+S to save",
+    });
+    assert.equal(addedNote.ok, true);
+    const listedNote = await mcp.handlers.opensky_app_notes({
+      action: "list",
+      app: "TestApp",
+    });
+    assert.deepEqual(listedNote.notes, ["Use Ctrl+S to save"]);
+    const clearedNote = await mcp.handlers.opensky_app_notes({
+      action: "clear",
+      app: "TestApp",
+    });
+    assert.equal(clearedNote.ok, true);
+
     // Stop clears frames and bumps epoch
     const stopped = await mcp.handlers.opensky_stop();
     assert.equal(stopped.ok, true);

@@ -173,10 +173,14 @@ const { createProviderRegistry } = require("./runtime/provider-registry");
 const { createSessionBus } = require("./runtime/session-bus");
 const { createResourceGuard } = require("./runtime/resource-guard");
 const { createSessionManager } = require("./runtime/session-manager");
+const { createLoopDetector } = require("./runtime/loop-detector");
+const { createSessionMemory } = require("./runtime/session-memory");
 const { createMcpController } = require("./runtime/mcp-controller");
 const actionRegistry = createActionRegistry();
 const providerRegistry = createProviderRegistry();
 const sessionBus = createSessionBus({ maxHistory: 50 });
+const loopDetector = createLoopDetector();
+const sessionMemory = createSessionMemory();
 const { language, translate } = require("./i18n");
 let locale = "en";
 const tr = (text, values) => translate(locale, text, values);
@@ -1317,6 +1321,8 @@ function stop(message = "", { cancelNote = false, preempted = false } = {}) {
     cooldownUntil = Date.now() + PREEMPT_COOLDOWN_MS;
   }
   sessionManager.clearAll();
+  loopDetector.clearAll();
+  sessionMemory.clearAll();
   clearFrameCache?.();
   forgetLesson();
   const wasActive =
@@ -3271,6 +3277,8 @@ function cleanup() {
   activeQueueToken = 0;
   numbers.clear();
   sessionManager.clearAll();
+  loopDetector.clearAll();
+  sessionMemory.clearAll();
   forgetLesson();
   guard.reset(false, { keepWarm: false });
   epoch++;
@@ -3436,6 +3444,8 @@ else
         frameRing,
         controlLeases,
         sessionManager,
+        loopDetector,
+        sessionMemory,
         winCapture,
         winHooks,
         visibility,

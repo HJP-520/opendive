@@ -110,6 +110,148 @@ pub fn release_capture_surface() {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct SomBox {
+    pub label_num: usize,
+    pub left: f64,
+    pub top: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+const DIGIT_FONT_5X7: [[u8; 7]; 10] = [
+    [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110], // 0
+    [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110], // 1
+    [0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111], // 2
+    [0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110], // 3
+    [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010], // 4
+    [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110], // 5
+    [0b01110, 0b10000, 0b11110, 0b10001, 0b10001, 0b10001, 0b01110], // 6
+    [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000], // 7
+    [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110], // 8
+    [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b11100], // 9
+];
+
+#[inline]
+fn set_px(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, bgra: [u8; 4]) {
+    if x < 0 || y < 0 || x as usize >= w || y as usize >= h {
+        return;
+    }
+    let idx = (y as usize * w + x as usize) * 4;
+    if idx + 3 < buf.len() {
+        buf[idx] = bgra[0];
+        buf[idx + 1] = bgra[1];
+        buf[idx + 2] = bgra[2];
+        buf[idx + 3] = bgra[3];
+    }
+}
+
+fn fill_rect(buf: &mut [u8], w: usize, h: usize, x0: i32, y0: i32, rw: i32, rh: i32, bgra: [u8; 4]) {
+    let sx = x0.max(0);
+    let sy = y0.max(0);
+    let ex = (x0 + rw).min(w as i32);
+    let ey = (y0 + rh).min(h as i32);
+    for y in sy..ey {
+        for x in sx..ex {
+            set_px(buf, w, h, x, y, bgra);
+        }
+    }
+}
+
+fn draw_rect_outline(
+    buf: &mut [u8],
+    w: usize,
+    h: usize,
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+    thickness: i32,
+    bgra: [u8; 4],
+) {
+    let t = thickness.max(1);
+    let rw = (x1 - x0).max(1);
+    let rh = (y1 - y0).max(1);
+    fill_rect(buf, w, h, x0, y0, rw, t, bgra);
+    fill_rect(buf, w, h, x0, y1 - t, rw, t, bgra);
+    fill_rect(buf, w, h, x0, y0, t, rh, bgra);
+    fill_rect(buf, w, h, x1 - t, y0, t, rh, bgra);
+}
+
+fn draw_som_badge(buf: &mut [u8], w: usize, h: usize, x0: i32, y0: i32, label_num: usize) {
+    let digits: Vec<usize> = label_num
+        .to_string()
+        .bytes()
+        .filter_map(|b| if b.is_ascii_digit() { Some((b - b'0') as usize) } else { None })
+        .collect();
+    if digits.is_empty() {
+        return;
+    }
+    let scale = if w >= 1200 { 2 } else { 1 };
+    let pad_x = 3 * scale;
+    let pad_y = 2 * scale;
+    let glyph_w = 5 * scale;
+    let glyph_h = 7 * scale;
+    let gap = 1 * scale;
+    let badge_w = pad_x * 2 + (digits.len() as i32) * glyph_w + ((digits.len() as i32) - 1) * gap;
+    let badge_h = pad_y * 2 + glyph_h;
+    let bx = x0.clamp(0, (w as i32 - badge_w).max(0));
+    let by = (y0 - badge_h).max(0).min((h as i32 - badge_h).max(0));
+
+    // Abyssal Telemetry dark navy-teal pill + sonar border + crisp white digits
+    let bg = [0x25, 0x20, 0x07, 0xFF]; // #072025
+    let border = [0xC7, 0xF0, 0x3E, 0xFF]; // #3EF0C7
+    let fg = [0xF8, 0xFA, 0xF4, 0xFF]; // #F4FAF8
+    fill_rect(buf, w, h, bx, by, badge_w, badge_h, bg);
+    draw_rect_outline(buf, w, h, bx, by, bx + badge_w, by + badge_h, 1, border);
+    for (di, &d) in digits.iter().enumerate() {
+        let gx = bx + pad_x + (di as i32) * (glyph_w + gap);
+        let gy = by + pad_y;
+        let rows = DIGIT_FONT_5X7[d];
+        for (ry, &mask) in rows.iter().enumerate() {
+            for rx in 0..5 {
+                if (mask & (1 << (4 - rx))) != 0 {
+                    fill_rect(
+                        buf,
+                        w,
+                        h,
+                        gx + rx * scale,
+                        gy + (ry as i32) * scale,
+                        scale,
+                        scale,
+                        fg,
+                    );
+                }
+            }
+        }
+    }
+}
+
+pub fn annotate_som_bgra(bgra: &[u8], width: u32, height: u32, boxes: &[SomBox]) -> Vec<u8> {
+    let mut out = bgra.to_vec();
+    let w = width as usize;
+    let h = height as usize;
+    if w < 4 || h < 4 || out.len() < w * h * 4 {
+        return out;
+    }
+    let stroke = [0x9E, 0xB3, 0x19, 0xFF]; // #19B39E sonar teal in BGRA
+    for b in boxes.iter().take(64) {
+        if ![b.left, b.top, b.w, b.h].iter().all(|v| v.is_finite()) || b.w <= 0.0 || b.h <= 0.0 {
+            continue;
+        }
+        let x0 = ((b.left.clamp(0.0, 1000.0) / 1000.0) * (w as f64)).round() as i32;
+        let y0 = ((b.top.clamp(0.0, 1000.0) / 1000.0) * (h as f64)).round() as i32;
+        let x1 = (((b.left + b.w).clamp(0.0, 1000.0) / 1000.0) * (w as f64)).round() as i32;
+        let y1 = (((b.top + b.h).clamp(0.0, 1000.0) / 1000.0) * (h as f64)).round() as i32;
+        if x1 <= x0 + 2 || y1 <= y0 + 2 {
+            continue;
+        }
+        draw_rect_outline(&mut out, w, h, x0, y0, x1, y1, 2, stroke);
+        draw_som_badge(&mut out, w, h, x0, y0, b.label_num);
+    }
+    out
+}
+
 pub fn capture_screen_on(
     monitor: (i32, i32, i32, i32),
     region: Option<NormRegion>,
@@ -818,5 +960,21 @@ mod tests {
     fn release_capture_surface_is_idempotent() {
         release_capture_surface();
         release_capture_surface();
+    }
+
+    #[test]
+    fn annotates_som_boxes_without_mutating_source() {
+        let src = vec![0x20u8; 200 * 120 * 4];
+        let snap = src.clone();
+        let boxes = [
+            SomBox { label_num: 1, left: 100.0, top: 200.0, w: 300.0, h: 250.0 },
+            SomBox { label_num: 42, left: -50.0, top: -20.0, w: 2000.0, h: 2000.0 },
+        ];
+        let annotated = annotate_som_bgra(&src, 200, 120, &boxes);
+        assert_eq!(src, snap);
+        assert_ne!(annotated, src);
+        // Box 1 top edge at x=25, y=24 must be drawn in sonar teal (#19B39E -> BGRA [0x9E,0xB3,0x19,0xFF]).
+        let idx = (24 * 200 + 25) * 4;
+        assert_eq!(&annotated[idx..idx + 4], &[0x9E, 0xB3, 0x19, 0xFF]);
     }
 }

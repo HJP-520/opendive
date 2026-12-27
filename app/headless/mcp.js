@@ -594,6 +594,11 @@ const TOOLS = [
           description:
             "Include semantic control diff (added, removed, changed, unchangedCount) against the session's previous observation when includeControls is true.",
         },
+        annotate: {
+          type: "boolean",
+          description:
+            "When supported (rust-c2 backend), overlay numbered Set-of-Mark bounding boxes (1..64) onto the full-frame screenshot matching c1..c64.",
+        },
         sessionId: {
           type: "string",
           description:
@@ -962,6 +967,7 @@ function createHandlers({
       controlsLeaseId = null,
       compactControls = false,
       diffControls = false,
+      annotate = false,
       region = null,
       sessionId = null,
     } = {}) {
@@ -1021,6 +1027,7 @@ function createHandlers({
         query.set("controlsLeaseId", String(controlsLeaseId));
       if (compactControls) query.set("compactControls", "true");
       if (diffControls) query.set("diffControls", "true");
+      if (annotate) query.set("annotate", "true");
       if (region) {
         query.set("x", String(region.x));
         query.set("y", String(region.y));

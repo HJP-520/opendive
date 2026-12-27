@@ -4,6 +4,7 @@ mod bridge_client;
 mod capture_native;
 mod daemon;
 mod input_native;
+mod notes_native;
 mod ocr_native;
 mod overlay_d2d;
 mod pill_d2d;
@@ -220,18 +221,34 @@ fn run_benchmark_c2() {
     let warm_cap_ms = capture_native::capture_screen(None, 1440)
         .map(|f| f.capture_ms)
         .unwrap_or(0.0);
-    let (cap_ok, cap_w, cap_h, cap_ms, dhash, patch_dhash, jpg_bytes, jpg_ms) = match &full {
+    let (cap_ok, cap_w, cap_h, cap_ms, dhash, patch_dhash, jpg_bytes, jpg_ms, som_ms) = match &full {
         Ok(f) => {
             let dh = capture_native::compute_dhash(&f.bgra, f.width, f.height);
             let pdh = capture_native::compute_patch_dhash(&f.bgra, f.width, f.height, 500.0, 500.0, 64);
+            let t_som = std::time::Instant::now();
+            let boxes: Vec<capture_native::SomBox> = snap
+                .controls
+                .iter()
+                .take(32)
+                .enumerate()
+                .map(|(i, c)| capture_native::SomBox {
+                    label_num: i + 1,
+                    left: c.left,
+                    top: c.top,
+                    w: c.w,
+                    h: c.h,
+                })
+                .collect();
+            let _ = capture_native::annotate_som_bgra(&f.bgra, f.width, f.height, &boxes);
+            let sms = (t_som.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0;
             let t_enc = std::time::Instant::now();
             let jlen = capture_native::encode_jpeg_bytes(&f.bgra, f.width, f.height)
                 .map(|b| b.len())
                 .unwrap_or(0);
             let jms = (t_enc.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0;
-            (true, f.width, f.height, f.capture_ms, dh, pdh, jlen, jms)
+            (true, f.width, f.height, f.capture_ms, dh, pdh, jlen, jms, sms)
         }
-        Err(_) => (false, 0, 0, 0.0, 0, 0, 0, 0.0),
+        Err(_) => (false, 0, 0, 0.0, 0, 0, 0, 0.0, 0.0),
     };
     let cap_wall_ms = (t_cap.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0;
     let roi = capture_native::capture_screen(
@@ -283,6 +300,7 @@ fn run_benchmark_c2() {
         "displaysCount": displays.len(),
         "jpegBytes": jpg_bytes,
         "jpegEncodeMs": jpg_ms,
+        "somAnnotateMs": som_ms,
         "dhashHex": format!("{:016x}", dhash),
         "patchDhashHex": format!("{:016x}", patch_dhash),
         "diffSameMs": diff_ms,

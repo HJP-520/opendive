@@ -278,7 +278,11 @@ mod tests {
     fn recognizes_blank_bitmap_without_panicking() {
         let blank = vec![255u8; 64 * 32 * 4];
         let out = recognize_bgra(&blank, 64, 32, None, 20);
-        assert!(matches!(out.status, "ok" | "unavailable"));
+        assert!(
+            matches!(out.status, "ok" | "unavailable"),
+            "unexpected OCR status: {}",
+            out.status
+        );
         assert!(!out.truncated);
     }
 }

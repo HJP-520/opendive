@@ -12,10 +12,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
 use crate::capture_native::{
-    analyze_diff_u32, capture_screen_on, check_tile_drift, compute_dhash, compute_tile_dhashes,
-    encode_jpeg_data_url, encode_png_data_url, hamming_distance, release_capture_surface,
-    NormRegion, TILE_COUNT,
+    analyze_diff_u32, annotate_som_bgra, capture_screen_on, check_tile_drift, compute_dhash,
+    compute_tile_dhashes, encode_jpeg_data_url, encode_png_data_url, hamming_distance,
+    release_capture_surface, NormRegion, SomBox, TILE_COUNT,
 };
+use crate::notes_native;
 use crate::ocr_native;
 use crate::input_native::{
     bump_epoch, check_uipi_allowed, click_normalized_on, drag_normalized_on, epoch_seq,
@@ -1060,6 +1061,7 @@ fn handle_client(mut stream: TcpStream, state: Arc<DaemonState>) {
             let include_controls = query.get("controls").map(|v| v == "true").unwrap_or(false);
             let include_windows = query.get("windows").map(|v| v == "true").unwrap_or(false);
             let include_ocr = query.get("ocr").map(|v| v == "true").unwrap_or(false);
+            let annotate = query.get("annotate").map(|v| v == "true").unwrap_or(false);
             let diff_controls_flag = query
                 .get("diffControls")
                 .map(|v| v == "true")
@@ -1105,11 +1107,17 @@ fn handle_client(mut stream: TcpStream, state: Arc<DaemonState>) {
                 "displayId": resolved_display_id,
                 "activeApp": active_app,
             });
+            let app_notes = notes_native::get_notes_for_app(&active_app);
+            if !app_notes.is_empty() {
+                resp["notes"] = json!(app_notes);
+            }
             let mut capture_ms = 0.0f64;
             let mut encode_ms = 0.0f64;
             let mut ocr_ms = 0.0f64;
             let mut frame_id_opt: Option<u64> = None;
             let mut captured_for_ocr = None;
+            let mut pending_raw_frame = None;
+            let defer_encode = include_image && include_controls && annotate && region.is_none();
 
             if include_windows {
                 let (windows, windows_ms) = list_visible_windows();
@@ -1123,13 +1131,6 @@ fn handle_client(mut stream: TcpStream, state: Arc<DaemonState>) {
                         let dhash = compute_dhash(&frame.bgra, frame.width, frame.height);
                         let tile_dhashes =
                             compute_tile_dhashes(&frame.bgra, frame.width, frame.height);
-                        let t_enc = Instant::now();
-                        let encoded = if region.is_some() {
-                            encode_png_data_url(&frame.bgra, frame.width, frame.height)
-                        } else {
-                            encode_jpeg_data_url(&frame.bgra, frame.width, frame.height)
-                        };
-                        encode_ms = (t_enc.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0;
                         let frame_id = next_frame_id();
                         let captured_at_ms = state.push_frame(
                             raw_sid,
@@ -1149,14 +1150,27 @@ fn handle_client(mut stream: TcpStream, state: Arc<DaemonState>) {
                         resp["height"] = json!(frame.height);
                         resp["captureMs"] = json!(frame.capture_ms);
                         resp["dhash"] = json!(format!("{:016x}", dhash));
-                        if let Ok(url) = encoded {
-                            resp["imageDataUrl"] = json!(url);
-                        }
                         if let Some(r) = frame.region {
                             resp["region"] = serde_json::to_value(r).unwrap_or(Value::Null);
                         }
-                        if include_ocr {
-                            captured_for_ocr = Some(frame);
+                        if !defer_encode {
+                            let t_enc = Instant::now();
+                            let encoded = if region.is_some() {
+                                encode_png_data_url(&frame.bgra, frame.width, frame.height)
+                            } else {
+                                encode_jpeg_data_url(&frame.bgra, frame.width, frame.height)
+                            };
+                            encode_ms = (t_enc.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0;
+                            if let Ok(url) = encoded {
+                                resp["imageDataUrl"] = json!(url);
+                            }
+                        }
+                        if include_ocr || defer_encode {
+                            if defer_encode {
+                                pending_raw_frame = Some(frame);
+                            } else {
+                                captured_for_ocr = Some(frame);
+                            }
                         }
                     }
                     Err(e) => {
@@ -1176,8 +1190,9 @@ fn handle_client(mut stream: TcpStream, state: Arc<DaemonState>) {
                 }
             }
             if include_ocr {
-                let out = match captured_for_ocr {
-                    Some(ref f) => ocr_native::recognize_bgra(&f.bgra, f.width, f.height, f.region, 80),
+                let ocr_src = captured_for_ocr.as_ref().or(pending_raw_frame.as_ref());
+                let out = match ocr_src {
+                    Some(f) => ocr_native::recognize_bgra(&f.bgra, f.width, f.height, f.region, 80),
                     None => ocr_native::OcrOutput {
                         status: "capture_failed",
                         items: Vec::new(),
@@ -1207,6 +1222,34 @@ fn handle_client(mut stream: TcpStream, state: Arc<DaemonState>) {
                     controls_mode == "skeleton",
                 );
                 controls_ms = cms;
+                if defer_encode {
+                    if let Some(ref f) = pending_raw_frame {
+                        let t_enc = Instant::now();
+                        let encoded = if !controls.is_empty() {
+                            let boxes: Vec<SomBox> = controls
+                                .iter()
+                                .take(64)
+                                .enumerate()
+                                .map(|(i, c)| SomBox {
+                                    label_num: i + 1,
+                                    left: c.left,
+                                    top: c.top,
+                                    w: c.w,
+                                    h: c.h,
+                                })
+                                .collect();
+                            let som = annotate_som_bgra(&f.bgra, f.width, f.height, &boxes);
+                            resp["annotated"] = json!(true);
+                            encode_jpeg_data_url(&som, f.width, f.height)
+                        } else {
+                            encode_jpeg_data_url(&f.bgra, f.width, f.height)
+                        };
+                        encode_ms = (t_enc.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0;
+                        if let Ok(url) = encoded {
+                            resp["imageDataUrl"] = json!(url);
+                        }
+                    }
+                }
                 resp["controlsReturned"] = json!(controls.len());
                 if compact_controls {
                     resp["controlsCompact"] = json!(format_compact_controls(&controls));
@@ -1233,6 +1276,51 @@ fn handle_client(mut stream: TcpStream, state: Arc<DaemonState>) {
                 "totalMs": total_ms,
             });
             send_json(&mut stream, 200, "OK", &resp);
+        }
+        ("GET", "/notes") => {
+            let Some(path) = notes_native::notes_file_path() else {
+                send_json(&mut stream, 500, "Internal Server Error", &json!({ "ok": false, "error": "APPDATA is not set." }));
+                return;
+            };
+            let app_filter = query.get("app").map(|s| s.as_str());
+            match notes_native::list_notes_from(&path, app_filter) {
+                Ok(val) => send_json(&mut stream, 200, "OK", &val),
+                Err(e) => send_json(&mut stream, 400, "Bad Request", &json!({ "ok": false, "error": e })),
+            }
+        }
+        ("POST", "/notes") => {
+            let Some(path) = notes_native::notes_file_path() else {
+                send_json(&mut stream, 500, "Internal Server Error", &json!({ "ok": false, "error": "APPDATA is not set." }));
+                return;
+            };
+            let val: Value = match serde_json::from_slice(&body) {
+                Ok(v) => v,
+                Err(_) => {
+                    send_json(&mut stream, 400, "Bad Request", &json!({ "ok": false, "error": "Invalid JSON body." }));
+                    return;
+                }
+            };
+            let action = val.get("action").and_then(|v| v.as_str()).unwrap_or("list");
+            let app = val.get("app").and_then(|v| v.as_str());
+            let note = val.get("note").and_then(|v| v.as_str());
+            let index = val.get("index").and_then(|v| v.as_u64()).map(|n| n as usize);
+            let res = match action {
+                "list" => notes_native::list_notes_from(&path, app),
+                "add" => match (app, note) {
+                    (Some(a), Some(n)) => notes_native::add_note_to(&path, a, n),
+                    _ => Err("app and note are required.".to_string()),
+                },
+                "remove" => match app {
+                    Some(a) => notes_native::remove_note_from(&path, a, index, note),
+                    None => Err("app is required.".to_string()),
+                },
+                "clear" => notes_native::clear_notes_from(&path, app),
+                _ => Err("Unsupported notes action.".to_string()),
+            };
+            match res {
+                Ok(v) => send_json(&mut stream, 200, "OK", &v),
+                Err(e) => send_json(&mut stream, 400, "Bad Request", &json!({ "ok": false, "error": e })),
+            }
         }
         ("POST", "/stop") => {
             let new_epoch = bump_epoch();

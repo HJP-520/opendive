@@ -84,4 +84,15 @@ jobs:
           persist-credentials: false
       - name: Run Rust native execution plane tests
         working-directory: src-tauri
-        run: cargo test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $output = & cargo test -- --nocapture 2>&1
+          $exitCode = $LASTEXITCODE
+          $output | ForEach-Object { Write-Host $_ }
+          $hits = @($output | Select-String -Pattern 'FAILED|panicked at|^error(\[|:)|could not compile' | Select-Object -First 15)
+          foreach ($h in $hits) {
+            $msg = ($h.Line -replace "`r", '' -replace '%', '%25').Trim()
+            Write-Host "::error::$msg"
+          }
+          exit $exitCode
