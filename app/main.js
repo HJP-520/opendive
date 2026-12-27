@@ -175,12 +175,14 @@ const { createResourceGuard } = require("./runtime/resource-guard");
 const { createSessionManager } = require("./runtime/session-manager");
 const { createLoopDetector } = require("./runtime/loop-detector");
 const { createSessionMemory } = require("./runtime/session-memory");
+const { createPlaybookLibrary } = require("./runtime/playbook-library");
 const { createMcpController } = require("./runtime/mcp-controller");
 const actionRegistry = createActionRegistry();
 const providerRegistry = createProviderRegistry();
 const sessionBus = createSessionBus({ maxHistory: 50 });
 const loopDetector = createLoopDetector();
 const sessionMemory = createSessionMemory();
+let playbookLibrary = null;
 const { language, translate } = require("./i18n");
 let locale = "en";
 const tr = (text, values) => translate(locale, text, values);
@@ -3436,6 +3438,7 @@ else
         showBar: show,
         remember,
       });
+      playbookLibrary = createPlaybookLibrary(app.getPath("userData"));
       const mcpController = createMcpController({
         app,
         screen,
@@ -3446,6 +3449,7 @@ else
         sessionManager,
         loopDetector,
         sessionMemory,
+        playbookLibrary,
         winCapture,
         winHooks,
         visibility,

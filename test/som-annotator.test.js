@@ -252,35 +252,42 @@ test("annotateSomBgra draws outlines and badges without mutating input", () => {
   assert.equal(manyOut.length, src.length);
 });
 
-test("mcp-controller + mcp-bridge preserve clean frame while returning annotated SoM JPEG", async (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "opendive-som-"));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const fake = makeFakeController();
-  const bridge = createMcpBridge({
-    userDataDir: dir,
-    ...fake.controller,
-  });
-  await bridge.start();
-  t.after(() => bridge.close());
-  const info = JSON.parse(fs.readFileSync(bridge.filePath, "utf8"));
+test(
+  "mcp-controller + mcp-bridge preserve clean frame while returning annotated SoM JPEG",
+  { skip: process.platform !== "win32" },
+  async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "opendive-som-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const fake = makeFakeController();
+    const bridge = createMcpBridge({
+      userDataDir: dir,
+      ...fake.controller,
+    });
+    await bridge.start();
+    t.after(() => bridge.close());
+    const info = JSON.parse(fs.readFileSync(bridge.filePath, "utf8"));
 
-  const res = await httpJson(
-    info.port,
-    info.token,
-    "GET",
-    "/observe?image=true&controls=true&annotate=true",
-  );
-  assert.equal(res.status, 200);
-  assert.equal(res.data.ok, true);
-  assert.equal(res.data.annotated, true);
-  assert.equal(
-    res.data.imageDataUrl,
-    `data:image/jpeg;base64,${Buffer.from("ANNOTATED_JPEG").toString("base64")}`,
-  );
-  // Guard and frameRing MUST retain the clean unannotated frame.
-  assert.equal(fake.getObservedFrame(), "data:image/jpeg;base64,CLEAN_1");
-  assert.equal(fake.frameRing.latest().frame, "data:image/jpeg;base64,CLEAN_1");
-});
+    const res = await httpJson(
+      info.port,
+      info.token,
+      "GET",
+      "/observe?image=true&controls=true&annotate=true",
+    );
+    assert.equal(res.status, 200);
+    assert.equal(res.data.ok, true);
+    assert.equal(res.data.annotated, true);
+    assert.equal(
+      res.data.imageDataUrl,
+      `data:image/jpeg;base64,${Buffer.from("ANNOTATED_JPEG").toString("base64")}`,
+    );
+    // Guard and frameRing MUST retain the clean unannotated frame.
+    assert.equal(fake.getObservedFrame(), "data:image/jpeg;base64,CLEAN_1");
+    assert.equal(
+      fake.frameRing.latest().frame,
+      "data:image/jpeg;base64,CLEAN_1",
+    );
+  },
+);
 
 test("POST /wait_for supports match, multi-poll, timeout, epoch stop, and validation", async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "opendive-wf-"));

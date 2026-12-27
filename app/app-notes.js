@@ -264,6 +264,7 @@ function handleNoteCommand(store, input) {
 module.exports = {
   createAppNotes,
   normalizeApp,
+  appLookupKeys,
   sanitizeNote,
   isNoteCommand,
   handleNoteCommand,

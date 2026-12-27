@@ -13,6 +13,7 @@ const {
 const { patchesDiffer } = require("../controls/win-capture");
 const { createLoopDetector, batchSignature } = require("./loop-detector");
 const { createSessionMemory } = require("./session-memory");
+const { listAppShortcuts } = require("./app-shortcuts");
 
 function tryRequireElectronNativeImage() {
   try {
@@ -33,6 +34,7 @@ function createMcpController(deps) {
     sessionManager = null,
     loopDetector = createLoopDetector(),
     sessionMemory = createSessionMemory(),
+    playbookLibrary = null,
     winCapture,
     winHooks,
     visibility,
@@ -565,6 +567,7 @@ function createMcpController(deps) {
       ...(resourceGuard ? { resources: resourceGuard.stats() } : {}),
       ...(sessionManager ? { sessions: sessionManager.stats() } : {}),
       sessionMemory: sessionMemory.stats(),
+      ...(playbookLibrary ? { playbooks: playbookLibrary.stats() } : {}),
       ...(busStats ? { bus: busStats() } : {}),
     };
   }
@@ -605,6 +608,19 @@ function createMcpController(deps) {
     const scaleFactor = display?.scaleFactor ?? 1;
     const capturedAt = Date.now();
     const includeContainers = controlsMode === "skeleton";
+    const appShortcutsCount = listAppShortcuts(snapshot.activeApp).length;
+    const appContextExtras = () => {
+      const extra = {};
+      if (appShortcutsCount > 0) extra.appShortcutsCount = appShortcutsCount;
+      if (playbookLibrary) {
+        const pb = playbookLibrary.formatForPrompt(snapshot.activeApp, {
+          limit: 4,
+          maxChars: 400,
+        });
+        if (pb) extra.playbooks = pb;
+      }
+      return extra;
+    };
     const runOcr = async (shot, activeRegion) => {
       if (!includeOcrText) return null;
       if (!guard.access?.can?.("ocr")) {
@@ -809,6 +825,7 @@ function createMcpController(deps) {
         controlsFrameId: lease?.frameId ?? null,
         timings: buildTimings(),
         ...(windowsList ? { windows: windowsList } : {}),
+        ...appContextExtras(),
         ...formatOcr(ocr),
         ...formatLease(lease),
       };
@@ -953,6 +970,7 @@ function createMcpController(deps) {
         scaleFactor,
         timings: buildTimings(),
         ...(windowsList ? { windows: windowsList } : {}),
+        ...appContextExtras(),
         ...formatOcr(ocr),
         ...formatLease(lease),
         ...(lease ? { controlsFrameId: lease.frameId } : {}),

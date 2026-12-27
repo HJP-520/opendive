@@ -72,7 +72,19 @@ jobs:
       - name: Check formatting
         run: npx prettier --check app scripts test design/*.html design/*.json package.json
       - name: Run unit tests
-        run: node --test --test-reporter=spec
+        shell: bash
+        run: |
+          set +e
+          output="$(node --test --test-reporter=spec 2>&1)"
+          code=$?
+          printf '%s\n' "$output"
+          if [ "$code" -ne 0 ]; then
+            printf '%s\n' "$output" | grep -E '^\s*✖ |AssertionError|Error:' | head -n 15 | while IFS= read -r line; do
+              escaped="${line//%/%%}"
+              echo "::error::${escaped}"
+            done
+          fi
+          exit "$code"
 
   windows-rust-c2:
     name: Windows · Rust Stage C2
