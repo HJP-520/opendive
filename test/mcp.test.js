@@ -1202,18 +1202,26 @@ test("MCP v0.9.9+ extensions: diagnostics, skeleton/subtree observe, headless ac
   const wfData = await wfRes.json();
   assert.equal(wfData.workflows[0].name, "find-text");
 
-  // CLI --doctor --json runs without API keys
+  // CLI --doctor --json runs without API keys and reports privacy-safe capabilities
   const { main: cliMain } = require("../app/headless/cli");
+  const doctorDir = fs.mkdtempSync(path.join(os.tmpdir(), "opensky-doctor-"));
+  t.after(() => fs.rmSync(doctorDir, { recursive: true, force: true }));
   let out = "";
   const code = await cliMain({
     argv: ["--doctor", "--json"],
-    env: {},
+    env: { APPDATA: doctorDir, XDG_CONFIG_HOME: doctorDir },
     stdout: { write: (s) => (out += s) },
     stderr: { write: () => {} },
   });
   assert.equal(code, 0);
   const doctor = JSON.parse(out);
   assert.equal(doctor.platform, process.platform);
+  assert.equal(typeof doctor.nativeC2.binaryAvailable, "boolean");
+  assert.equal(typeof doctor.nativeC2.daemonRunning, "boolean");
+  assert.ok(doctor.capabilities.shortcutFamilies >= 5);
+  assert.equal(doctor.capabilities.playbooksTotal, 0);
+  assert.equal(out.includes(doctorDir), false);
+  assert.equal(out.includes("token"), false);
 });
 
 test("trouble.unsure tailors scroll/type/click messages and main.js passes controlRootId properly", () => {

@@ -442,3 +442,95 @@ test(
     }
   },
 );
+
+test(
+  "eval: Electron and Rust C2 share playbooks.json with exact scoring parity",
+  { skip: process.platform !== "win32" },
+  async (t) => {
+    const exe = resolveNativeExe();
+    if (!exe) return t.skip("opensky-native.exe not built yet");
+    const appData = fs.mkdtempSync(path.join(os.tmpdir(), "opendive-pb-sync-"));
+    const userData = path.join(appData, "Opensky");
+    const lib = createPlaybookLibrary(userData);
+    const created = lib.save({
+      app: "VSCode",
+      title: "Jump to symbol",
+      tags: ["symbol", "jump"],
+      steps: [
+        { action: "press", text: "primary+t", effect: "none" },
+        { action: "type", text: "{{sym}}", effect: "none" },
+      ],
+    });
+    const daemonFile = path.join(userData, "native-daemon.json");
+    const child = spawn(exe, ["--daemon"], {
+      env: { ...process.env, APPDATA: appData },
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    t.after(() => {
+      try {
+        child.kill();
+      } catch {}
+      setTimeout(() => {
+        try {
+          fs.rmSync(appData, { recursive: true, force: true });
+        } catch {}
+      }, 150);
+    });
+
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(Error("daemon ready timeout")),
+        8000,
+      );
+      const rl = createInterface({ input: child.stdout });
+      rl.once("line", (line) => {
+        clearTimeout(timer);
+        resolve(JSON.parse(line));
+      });
+    });
+    const info = JSON.parse(fs.readFileSync(daemonFile, "utf8"));
+
+    // Rust daemon reads & alias-matches playbook saved by Electron
+    const fetched = await daemonHttp(
+      info.port,
+      info.token,
+      "GET",
+      "/playbooks?app=code&query=symbol",
+      "pb-sync",
+    );
+    assert.equal(fetched.status, 200);
+    assert.equal(fetched.data.playbooks.length, 1);
+    assert.equal(fetched.data.playbooks[0].id, created.id);
+    assert.equal(fetched.data.stats.total, 1);
+
+    // Rust daemon records outcome & binds parameter
+    const outcome = await daemonHttp(
+      info.port,
+      info.token,
+      "POST",
+      "/playbooks",
+      "pb-sync",
+      { action: "recordOutcome", id: created.id, ok: true },
+    );
+    assert.equal(outcome.status, 200);
+    assert.equal(outcome.data.playbook.successCount, 1);
+    const rustConf = outcome.data.playbook.confidence;
+
+    const bound = await daemonHttp(
+      info.port,
+      info.token,
+      "POST",
+      "/playbooks",
+      "pb-sync",
+      { action: "bind", id: created.id, params: { sym: "DaemonState" } },
+    );
+    assert.equal(bound.status, 200);
+    assert.equal(bound.data.bound.steps[1].text, "DaemonState");
+
+    // Electron reloads the shared file and agrees on confidence & count
+    const reloaded = lib.get(created.id);
+    assert.equal(reloaded.successCount, 1);
+    assert.equal(reloaded.confidence, rustConf);
+  },
+);

@@ -53,7 +53,7 @@ pub fn normalize_app(raw: &str) -> Result<String, String> {
     Ok(collapsed)
 }
 
-fn app_lookup_keys(key: &str) -> Vec<String> {
+pub(crate) fn app_lookup_keys(key: &str) -> Vec<String> {
     let mut keys = vec![key.to_string()];
     for group in ALIAS_GROUPS {
         if group.contains(&key) {
@@ -81,7 +81,7 @@ fn app_lookup_keys(key: &str) -> Vec<String> {
     keys
 }
 
-fn contains_secret_or_url(s: &str) -> bool {
+pub(crate) fn contains_secret_or_url(s: &str) -> bool {
     let lower = s.to_ascii_lowercase();
     lower.contains("://")
         || lower.contains("sk-")

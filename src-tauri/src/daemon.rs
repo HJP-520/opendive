@@ -18,6 +18,7 @@ use crate::capture_native::{
 };
 use crate::notes_native;
 use crate::ocr_native;
+use crate::playbooks_native;
 use crate::shortcuts_native;
 use crate::input_native::{
     bump_epoch, check_uipi_allowed, click_normalized_on, drag_normalized_on, epoch_seq,
@@ -1122,6 +1123,9 @@ pub(crate) fn exec_status(state: &DaemonState, want_diag: bool) -> Value {
     });
     if want_diag {
         let sessions = state.session_ids();
+        let playbooks_stats = playbooks_native::playbooks_file_path()
+            .map(|p| playbooks_native::stats_from(&p, playbooks_native::now_ms()))
+            .unwrap_or_else(|| json!({ "total": 0, "apps": 0, "verifiedCount": 0 }));
         resp["diagnostics"] = json!({
             "backend": "rust-c2",
             "workingSetMb": process_memory_mb(),
@@ -1130,6 +1134,7 @@ pub(crate) fn exec_status(state: &DaemonState, want_diag: bool) -> Value {
             "userMoveSeq": user_move_seq(),
             "rawInputActive": raw_input_active(),
             "displays": list_displays(),
+            "playbooks": playbooks_stats,
             "sessions": {
                 "activeSessions": sessions.len(),
                 "sessionIds": sessions,
@@ -1368,6 +1373,58 @@ pub(crate) fn exec_wait_for(
             (200, resp)
         }
         Err(e) => (500, json!({ "ok": false, "error": e })),
+    }
+}
+
+pub(crate) fn exec_playbooks_get_at(
+    path: &std::path::Path,
+    app: Option<&str>,
+    query: Option<&str>,
+) -> (u16, Value) {
+    let now = playbooks_native::now_ms();
+    let q = query.map(str::trim).unwrap_or("");
+    let playbooks = if !q.is_empty() {
+        playbooks_native::match_playbooks_from(path, app, q, 0.5, 5, now)
+    } else {
+        playbooks_native::list_playbooks_from(path, app, now)
+    };
+    let stats = playbooks_native::stats_from(path, now);
+    (200, json!({ "ok": true, "playbooks": playbooks, "stats": stats }))
+}
+
+pub(crate) fn exec_playbooks_post_at(path: &std::path::Path, val: &Value) -> (u16, Value) {
+    let now = playbooks_native::now_ms();
+    let action = val.get("action").and_then(|v| v.as_str()).unwrap_or("");
+    match action {
+        "save" => match playbooks_native::save_playbook_to(path, val, now) {
+            Ok(pb) => (200, json!({ "ok": true, "playbook": pb })),
+            Err(e) => (400, json!({ "ok": false, "error": e })),
+        },
+        "remove" => {
+            let id = val.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            match playbooks_native::remove_playbook_from(path, id) {
+                Ok(removed) => (200, json!({ "ok": true, "removed": removed })),
+                Err(e) => (400, json!({ "ok": false, "error": e })),
+            }
+        }
+        "recordOutcome" => {
+            let id = val.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let ok = val.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+            match playbooks_native::record_outcome_in(path, id, ok, now) {
+                Ok(Some(pb)) => (200, json!({ "ok": true, "playbook": pb })),
+                Ok(None) => (404, json!({ "ok": false, "error": "Playbook not found." })),
+                Err(e) => (400, json!({ "ok": false, "error": e })),
+            }
+        }
+        "bind" => {
+            let id = val.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let params = val.get("params").cloned().unwrap_or_else(|| json!({}));
+            match playbooks_native::bind_playbook_from(path, id, &params, now) {
+                Ok(bound) => (200, json!({ "ok": true, "bound": bound })),
+                Err(e) => (400, json!({ "ok": false, "error": e })),
+            }
+        }
+        _ => (400, json!({ "ok": false, "error": "Unsupported playbook action." })),
     }
 }
 
@@ -2178,6 +2235,46 @@ fn handle_client(mut stream: TcpStream, state: Arc<DaemonState>) {
                 }),
             );
         }
+        ("GET", "/playbooks") => {
+            let Some(pb_path) = playbooks_native::playbooks_file_path() else {
+                send_json(
+                    &mut stream,
+                    500,
+                    "Internal Server Error",
+                    &json!({ "ok": false, "error": "APPDATA is not set." }),
+                );
+                return;
+            };
+            let app = query.get("app").map(|s| s.as_str());
+            let q = query.get("query").map(|s| s.as_str());
+            let (status, resp) = exec_playbooks_get_at(&pb_path, app, q);
+            send_json(&mut stream, status, http_reason(status), &resp);
+        }
+        ("POST", "/playbooks") => {
+            let Some(pb_path) = playbooks_native::playbooks_file_path() else {
+                send_json(
+                    &mut stream,
+                    500,
+                    "Internal Server Error",
+                    &json!({ "ok": false, "error": "APPDATA is not set." }),
+                );
+                return;
+            };
+            let val: Value = match serde_json::from_slice(&body) {
+                Ok(v) => v,
+                Err(_) => {
+                    send_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &json!({ "ok": false, "error": "Invalid JSON body." }),
+                    );
+                    return;
+                }
+            };
+            let (status, resp) = exec_playbooks_post_at(&pb_path, &val);
+            send_json(&mut stream, status, http_reason(status), &resp);
+        }
         ("GET", "/notes") => {
             let app_filter = query.get("app").map(|s| s.as_str());
             let (status, resp) = exec_notes("list", app_filter, None, None);
@@ -2764,6 +2861,51 @@ mod tests {
         assert_eq!(build_recovery_hint("confirmed", "done", true, Some("cycle")).unwrap()["strategy"], "break_loop");
         assert_eq!(build_recovery_hint("unverified", "notice", false, None).unwrap()["strategy"], "verify_or_fallback_uia");
         assert_eq!(build_recovery_hint("", "stopped", false, None).unwrap()["strategy"], "wait_for_user");
+
+        // Shared playbooks endpoint helpers (isolated temp path, zero env race)
+        let pb_file = dir.join("playbooks.json");
+        let (pbs, pbb) = exec_playbooks_post_at(
+            &pb_file,
+            &json!({
+                "action": "save",
+                "app": "Code.exe",
+                "title": "Open symbol",
+                "tags": ["symbol"],
+                "steps": [
+                    { "action": "press", "text": "primary+p", "effect": "none" },
+                    { "action": "type", "text": "{{name}}", "effect": "none" }
+                ]
+            }),
+        );
+        assert_eq!(pbs, 200);
+        let pb_id = pbb["playbook"]["id"].as_str().unwrap().to_string();
+        let (pgl, pgb) = exec_playbooks_get_at(&pb_file, Some("vscode"), Some("symbol"));
+        assert_eq!(pgl, 200);
+        assert_eq!(pgb["playbooks"].as_array().unwrap().len(), 1);
+        assert_eq!(pgb["stats"]["total"], 1);
+        let (pro, prb) = exec_playbooks_post_at(
+            &pb_file,
+            &json!({ "action": "recordOutcome", "id": pb_id, "ok": true }),
+        );
+        assert_eq!(pro, 200);
+        assert_eq!(prb["playbook"]["successCount"], 1);
+        let (p404, _) = exec_playbooks_post_at(
+            &pb_file,
+            &json!({ "action": "recordOutcome", "id": "missing", "ok": true }),
+        );
+        assert_eq!(p404, 404);
+        let (pbind, pbind_b) = exec_playbooks_post_at(
+            &pb_file,
+            &json!({ "action": "bind", "id": pb_id, "params": { "name": "foo" } }),
+        );
+        assert_eq!(pbind, 200);
+        assert_eq!(pbind_b["bound"]["steps"][1]["text"], "foo");
+        let (pbad, _) = exec_playbooks_post_at(&pb_file, &json!({ "action": "bogus" }));
+        assert_eq!(pbad, 400);
+        let (prm, prmb) =
+            exec_playbooks_post_at(&pb_file, &json!({ "action": "remove", "id": pb_id }));
+        assert_eq!(prm, 200);
+        assert_eq!(prmb["removed"], true);
 
         daemon.stop();
         assert!(!daemon.is_running());

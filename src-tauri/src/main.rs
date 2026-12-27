@@ -10,6 +10,7 @@ mod notes_native;
 mod ocr_native;
 mod overlay_d2d;
 mod pill_d2d;
+mod playbooks_native;
 mod shortcuts_native;
 mod uia_native;
 

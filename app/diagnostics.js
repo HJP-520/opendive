@@ -118,6 +118,8 @@ function machineDiagnostics({
   permissions = null,
   voice = null,
   workflows = [],
+  nativeC2 = null,
+  capabilities = null,
 } = {}) {
   const safeDisplays = Array.isArray(displays)
     ? displays.map((d) => ({
@@ -159,6 +161,33 @@ function machineDiagnostics({
         : null,
     voice: voice && typeof voice === "object" ? { ...voice } : null,
     savedWorkflows: safeWorkflows,
+    ...(nativeC2 && typeof nativeC2 === "object"
+      ? {
+          nativeC2: {
+            binaryAvailable: Boolean(nativeC2.binaryAvailable),
+            daemonRunning: Boolean(nativeC2.daemonRunning),
+            daemonVersion:
+              typeof nativeC2.daemonVersion === "string"
+                ? nativeC2.daemonVersion
+                : null,
+          },
+        }
+      : {}),
+    ...(capabilities && typeof capabilities === "object"
+      ? {
+          capabilities: {
+            shortcutFamilies: Number.isFinite(capabilities.shortcutFamilies)
+              ? capabilities.shortcutFamilies
+              : 0,
+            playbooksTotal: Number.isFinite(capabilities.playbooksTotal)
+              ? capabilities.playbooksTotal
+              : 0,
+            playbooksVerified: Number.isFinite(capabilities.playbooksVerified)
+              ? capabilities.playbooksVerified
+              : 0,
+          },
+        }
+      : {}),
   };
 }
 

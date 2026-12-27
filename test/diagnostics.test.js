@@ -81,6 +81,18 @@ test("machineDiagnostics emits privacy-safe structured fields", () => {
         fields: ["q"],
       },
     ],
+    nativeC2: {
+      binaryAvailable: true,
+      daemonRunning: false,
+      daemonVersion: "0.1.0",
+      token: "must-not-leak",
+      path: "C:/secret/path",
+    },
+    capabilities: {
+      shortcutFamilies: 5,
+      playbooksTotal: 3,
+      playbooksVerified: 2,
+    },
   });
   assert.equal(diag.elevated, true);
   assert.equal(diag.displays[0].selected, true);
@@ -88,4 +100,16 @@ test("machineDiagnostics emits privacy-safe structured fields", () => {
   assert.deepEqual(diag.savedWorkflows, [
     { name: "find-text", steps: 2, fields: ["q"] },
   ]);
+  assert.deepEqual(diag.nativeC2, {
+    binaryAvailable: true,
+    daemonRunning: false,
+    daemonVersion: "0.1.0",
+  });
+  assert.deepEqual(diag.capabilities, {
+    shortcutFamilies: 5,
+    playbooksTotal: 3,
+    playbooksVerified: 2,
+  });
+  assert.equal(JSON.stringify(diag).includes("must-not-leak"), false);
+  assert.equal(JSON.stringify(diag).includes("C:/secret"), false);
 });

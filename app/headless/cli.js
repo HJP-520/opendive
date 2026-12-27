@@ -1,3 +1,6 @@
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
 const { parseArgs } = require("node:util");
 const { createInterface } = require("node:readline");
 const { defaults, takeProviderEnvironment } = require("../providers");
@@ -9,6 +12,9 @@ const { watchMovement } = require("../input-guard");
 const { needsReview, mutates } = require("../controls/guard");
 const { acquireActingLock } = require("../acting-lock");
 const { machineDiagnostics } = require("../diagnostics");
+const { supportedApps } = require("../runtime/app-shortcuts");
+const { createPlaybookLibrary } = require("../runtime/playbook-library");
+const { defaultNativePath } = require("./mcp");
 const { version } = require("../../package.json");
 const { supported } = require("./runner");
 const { bindTarget, keyboard } = require("./target");
@@ -40,6 +46,50 @@ const providers = {
 };
 
 const usageError = (message) => Object.assign(Error(message), { exit: 2 });
+
+function probeDoctorExtras(env = process.env) {
+  const nativePath = defaultNativePath(process.platform, env);
+  const binaryAvailable =
+    nativePath !== "opensky-native" && fs.existsSync(nativePath);
+  const userDataDir =
+    process.platform === "win32"
+      ? path.join(
+          env.APPDATA || path.join(os.homedir(), "AppData", "Roaming"),
+          "Opensky",
+        )
+      : process.platform === "darwin"
+        ? path.join(os.homedir(), "Library", "Application Support", "Opensky")
+        : path.join(
+            env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"),
+            "Opensky",
+          );
+  let daemonRunning = false;
+  let daemonVersion = null;
+  try {
+    const info = JSON.parse(
+      fs.readFileSync(path.join(userDataDir, "native-daemon.json"), "utf8"),
+    );
+    if (Number.isInteger(info?.pid) && info.pid > 0) {
+      try {
+        process.kill(info.pid, 0);
+        daemonRunning = true;
+        daemonVersion = typeof info.version === "string" ? info.version : null;
+      } catch {}
+    }
+  } catch {}
+  let pbStats = { total: 0, verifiedCount: 0 };
+  try {
+    pbStats = createPlaybookLibrary(userDataDir).stats();
+  } catch {}
+  return {
+    nativeC2: { binaryAvailable, daemonRunning, daemonVersion },
+    capabilities: {
+      shortcutFamilies: supportedApps().length,
+      playbooksTotal: pbStats.total,
+      playbooksVerified: pbStats.verifiedCount,
+    },
+  };
+}
 
 function usage(table = providers) {
   return `Usage: opensky-cli [--provider <id>] [--model <id>] [--json] [--slow] [request…]
@@ -453,18 +503,20 @@ async function main({
     return 0;
   }
   if (options.doctor) {
+    const extras = probeDoctorExtras(env);
     const diag = machineDiagnostics({
       platform: process.platform,
       version,
       elevated:
         typeof process.geteuid === "function" ? process.geteuid() === 0 : null,
       uia: { available: process.platform === "win32" },
+      ...extras,
     });
     if (options.json) {
       stdout.write(JSON.stringify(diag) + "\n");
     } else {
       stdout.write(
-        `Opensky ${diag.version} (${diag.platform}) · elevated=${diag.elevated}\n`,
+        `Opensky ${diag.version} (${diag.platform}) · elevated=${diag.elevated} · nativeC2=${diag.nativeC2.binaryAvailable ? "ready" : "missing"} · daemon=${diag.nativeC2.daemonRunning ? "up" : "down"} · playbooks=${diag.capabilities.playbooksTotal} · shortcuts=${diag.capabilities.shortcutFamilies}\n`,
       );
     }
     return 0;
