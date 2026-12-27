@@ -50,6 +50,8 @@ jobs:
             Write-Host "::error::$msg"
           }
           exit $exitCode
+      - name: Run offline synthetic benchmark harness check
+        run: node scripts/bench-c2.js --offline-only --json
       - name: Test Windows signature checks with simulated certificates
         shell: pwsh
         run: ./test/verify-windows.ps1
@@ -108,3 +110,16 @@ jobs:
             Write-Host "::error::$msg"
           }
           exit $exitCode
+      - name: Build release binary and smoke test stdio MCP initialize
+        working-directory: src-tauri
+        shell: pwsh
+        run: |
+          cargo build --release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = Join-Path (Get-Location) "target\release\opensky-native.exe"
+          $reply = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}' | & $exe --mcp
+          Write-Host $reply
+          if ($reply -notmatch '"name"\s*:\s*"opensky-native"') {
+            Write-Host "::error::opensky-native.exe --mcp initialize smoke failed"
+            exit 1
+          }

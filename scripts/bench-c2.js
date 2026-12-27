@@ -76,6 +76,7 @@ function summarizeNativeRuns(runs, binaryBytes = 0) {
     runsCount: list.length,
     binaryMb,
     workingSetMb: pick("workingSetMb"),
+    workingSetMbPostVision: pick("workingSetMbPostVision"),
     captureBackend: last.captureBackend ?? "none",
     dxgiFallbackReason: last.dxgiFallbackReason ?? null,
     captureResolution: `${last.captureWidth ?? 0}x${last.captureHeight ?? 0}`,
@@ -189,14 +190,25 @@ function formatMarkdownReport(report) {
       typeof n.captureBackend === "string"
         ? n.captureBackend.toUpperCase()
         : "none";
-    lines.push(`## Native Stage C2 (median of ${n.runsCount} runs)`);
+    lines.push(
+      `## Native Stage C2 (local Windows measurement, median of ${n.runsCount} runs)`,
+    );
+    lines.push("");
+    lines.push(
+      "> Note: `warm capture` measures DXGI cached surface reuse on a static desktop, not sustained dynamic full-frame FPS.",
+    );
     lines.push("");
     lines.push("| Metric | Value |");
     lines.push("| --- | --- |");
     lines.push(
       `| Binary size (\`opensky-native.exe\`) | ${fmtVal(n.binaryMb, " MB")} |`,
     );
-    lines.push(`| Working Set RSS | ${fmtVal(n.workingSetMb, " MB")} |`);
+    lines.push(
+      `| Working Set RSS (startup) | ${fmtVal(n.workingSetMb, " MB")} |`,
+    );
+    lines.push(
+      `| Working Set RSS (post-vision) | ${fmtVal(n.workingSetMbPostVision, " MB")} |`,
+    );
     lines.push(
       `| Capture backend | \`${backendLabel}\` (fallback: \`${n.dxgiFallbackReason ?? "null"}\`) |`,
     );
@@ -210,7 +222,7 @@ function formatMarkdownReport(report) {
       `| ${n.captureResolution} cold capture | ${fmtVal(n.captureMs, " ms")} |`,
     );
     lines.push(
-      `| ${n.captureResolution} warm capture | ${fmtVal(n.captureWarmMs, " ms")} |`,
+      `| ${n.captureResolution} warm capture (static surface) | ${fmtVal(n.captureWarmMs, " ms")} |`,
     );
     lines.push(
       `| ${n.roiResolution} 1:1 physical ROI crop | ${fmtVal(n.roiMs, " ms")} |`,
@@ -228,7 +240,9 @@ function formatMarkdownReport(report) {
     lines.push("");
   }
   const o = report.offline;
-  lines.push("## Offline Runtime Metrics");
+  lines.push(
+    "## Offline Synthetic Runtime Eval (deterministic fixtures, not live-desktop benchmarks)",
+  );
   lines.push("");
   lines.push("| Metric | Value |");
   lines.push("| --- | --- |");

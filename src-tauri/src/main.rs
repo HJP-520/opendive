@@ -420,9 +420,11 @@ fn run_benchmark_c2() {
     } else {
         0.0
     };
+    let post_vision_mb = uia_native::process_memory_mb();
     let out = json!({
         "backend": "rust-c2",
         "workingSetMb": snap.working_set_mb,
+        "workingSetMbPostVision": post_vision_mb,
         "rawInputActive": raw_started || input_native::raw_input_active(),
         "eventTagNonZero": input_native::event_tag() != 0,
         "epochSeq": input_native::epoch_seq(),

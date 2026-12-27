@@ -644,6 +644,7 @@ test("eval: bench-c2 helpers compute exact medians, offline savings, and markdow
     [
       {
         workingSetMb: 21.0,
+        workingSetMbPostVision: 34.5,
         captureBackend: "dxgi",
         dxgiFallbackReason: null,
         captureWidth: 1440,
@@ -666,6 +667,7 @@ test("eval: bench-c2 helpers compute exact medians, offline savings, and markdow
       },
       {
         workingSetMb: 20.6,
+        workingSetMbPostVision: 33.2,
         captureBackend: "dxgi",
         dxgiFallbackReason: null,
         captureWidth: 1440,
@@ -688,6 +690,7 @@ test("eval: bench-c2 helpers compute exact medians, offline savings, and markdow
       },
       {
         workingSetMb: 20.4,
+        workingSetMbPostVision: 32.8,
         captureBackend: "dxgi",
         dxgiFallbackReason: null,
         captureWidth: 1440,
@@ -713,6 +716,7 @@ test("eval: bench-c2 helpers compute exact medians, offline savings, and markdow
   );
   assert.equal(summary.binaryMb, 3.5);
   assert.equal(summary.workingSetMb, 20.6);
+  assert.equal(summary.workingSetMbPostVision, 33.2);
   assert.equal(summary.captureWarmMs, 3);
   assert.equal(summary.controlsMs, 32);
   assert.equal(summary.ocrMs, 88);
