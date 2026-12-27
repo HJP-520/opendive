@@ -597,7 +597,54 @@ const TOOLS = [
         annotate: {
           type: "boolean",
           description:
-            "When supported (rust-c2 backend), overlay numbered Set-of-Mark bounding boxes (1..64) onto the full-frame screenshot matching c1..c64.",
+            "Overlay numbered Set-of-Mark bounding boxes (1..64) onto the full-frame screenshot matching c1..c64 (supported on Electron Windows GDI and rust-c2 backends). Clean unannotated frames remain in the guard/frame ring.",
+        },
+        waitFor: {
+          type: "object",
+          description:
+            "Optional epoch-fenced polling condition (routes to POST /wait_for) to wait until activeApp, controlName, ocrText, and/or visualChange matches (or timeout/stop occurs) before returning the observation.",
+          properties: {
+            activeApp: {
+              type: "string",
+              description: "Case-insensitive substring expected in activeApp.",
+            },
+            controlName: {
+              type: "string",
+              description:
+                "Case-insensitive substring expected in a UIA control name.",
+            },
+            ocrText: {
+              type: "string",
+              description:
+                "Case-insensitive substring expected in local WinRT OCR text.",
+            },
+            visualChange: {
+              type: "boolean",
+              description:
+                "Wait until screen content changes from sourceFrameId (or the first polled frame).",
+            },
+            sourceFrameId: {
+              type: "integer",
+              minimum: 1,
+              description:
+                "Optional baseline frameId for visualChange comparison.",
+            },
+            timeoutMs: {
+              type: "integer",
+              minimum: 100,
+              maximum: 15000,
+              description:
+                "Maximum wait time in milliseconds (default 5000, max 15000).",
+            },
+            pollMs: {
+              type: "integer",
+              minimum: 50,
+              maximum: 1000,
+              description:
+                "Polling interval in milliseconds (default 150, range 50-1000).",
+            },
+          },
+          additionalProperties: false,
         },
         sessionId: {
           type: "string",
@@ -968,9 +1015,53 @@ function createHandlers({
       compactControls = false,
       diffControls = false,
       annotate = false,
+      waitFor = null,
       region = null,
       sessionId = null,
     } = {}) {
+      if (waitFor != null) {
+        if (typeof waitFor !== "object" || Array.isArray(waitFor)) {
+          throw Error("waitFor must be an object.");
+        }
+        const hasApp =
+          typeof waitFor.activeApp === "string" &&
+          waitFor.activeApp.trim().length > 0;
+        const hasControl =
+          typeof waitFor.controlName === "string" &&
+          waitFor.controlName.trim().length > 0;
+        const hasOcr =
+          typeof waitFor.ocrText === "string" &&
+          waitFor.ocrText.trim().length > 0;
+        const hasVisual = waitFor.visualChange === true;
+        if (!hasApp && !hasControl && !hasOcr && !hasVisual) {
+          throw Error(
+            "waitFor requires at least one condition (activeApp, controlName, ocrText, or visualChange).",
+          );
+        }
+        if (
+          waitFor.sourceFrameId != null &&
+          (!Number.isInteger(waitFor.sourceFrameId) ||
+            waitFor.sourceFrameId < 1)
+        ) {
+          throw Error("waitFor.sourceFrameId must be a positive integer.");
+        }
+        if (
+          waitFor.timeoutMs != null &&
+          (!Number.isFinite(waitFor.timeoutMs) ||
+            waitFor.timeoutMs < 100 ||
+            waitFor.timeoutMs > 15000)
+        ) {
+          throw Error("waitFor.timeoutMs must be between 100 and 15000.");
+        }
+        if (
+          waitFor.pollMs != null &&
+          (!Number.isFinite(waitFor.pollMs) ||
+            waitFor.pollMs < 50 ||
+            waitFor.pollMs > 1000)
+        ) {
+          throw Error("waitFor.pollMs must be between 50 and 1000.");
+        }
+      }
       if (region != null) {
         if (!includeImage && !includeOcrText) {
           throw Error(
@@ -1015,6 +1106,43 @@ function createHandlers({
       }
       const activeSession =
         normalizeSessionId(sessionId) ?? normalizedDefaultSession;
+      if (waitFor != null) {
+        const { bridge, launched } = await ensureBridge(autoLaunch);
+        const waitTimeout =
+          typeof waitFor.timeoutMs === "number" &&
+          Number.isFinite(waitFor.timeoutMs)
+            ? waitFor.timeoutMs
+            : 5000;
+        const res = await requestBridge(
+          bridge.info,
+          "POST",
+          "/wait_for",
+          {
+            waitFor,
+            includeImage: Boolean(includeImage),
+            includeControls: Boolean(includeControls),
+            includeOcrText: Boolean(includeOcrText),
+            includeWindows: Boolean(includeWindows),
+            controlsMode,
+            ...(controlRootId != null ? { controlRootId } : {}),
+            ...(controlsLeaseId != null ? { controlsLeaseId } : {}),
+            compactControls: Boolean(compactControls),
+            diffControls: Boolean(diffControls),
+            annotate: Boolean(annotate),
+            ...(region ? { region } : {}),
+          },
+          waitTimeout + 10000,
+          activeSession,
+        );
+        const data = res.data || {};
+        if (res.status !== 200 || data.ok === false) {
+          return { ok: false, launched, httpStatus: res.status, ...data };
+        }
+        return extractImageResult(
+          { ok: true, launched, ...data },
+          Boolean(includeImage),
+        );
+      }
       const query = new URLSearchParams();
       if (!includeImage) query.set("image", "false");
       if (includeControls) query.set("controls", "true");

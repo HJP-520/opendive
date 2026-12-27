@@ -13,7 +13,7 @@ mod uia_native;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 use tauri::menu::{Menu, MenuItem};
@@ -24,6 +24,7 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 struct ShellState {
     pill: pill_d2d::PillHandle,
     sync_stop: Arc<AtomicBool>,
+    embedded_daemon: Mutex<Option<daemon::EmbeddedDaemon>>,
 }
 
 #[derive(Serialize)]
@@ -156,6 +157,70 @@ fn get_c2_telemetry() -> C2Telemetry {
         epoch_seq: input_native::epoch_seq(),
         displays: input_native::list_displays(),
     }
+}
+
+#[tauri::command]
+fn toggle_embedded_daemon(state: State<'_, ShellState>) -> Result<Value, String> {
+    let mut slot = state
+        .embedded_daemon
+        .lock()
+        .map_err(|_| "Daemon lock poisoned".to_string())?;
+    if let Some(mut existing) = slot.take() {
+        existing.stop();
+        capture_native::release_capture_surface();
+        uia_native::trim_working_set();
+        sync_pill_from_services(&state.pill);
+        return Ok(json!({
+            "running": false,
+            "managed": false,
+            "port": Value::Null,
+        }));
+    }
+    let external = bridge_client::daemon_status();
+    if external.reachable {
+        sync_pill_from_services(&state.pill);
+        return Ok(json!({
+            "running": true,
+            "managed": false,
+            "port": Value::Null,
+            "note": "External daemon already active",
+        }));
+    }
+    let started = daemon::start_embedded_daemon()?;
+    let port = started.port();
+    *slot = Some(started);
+    sync_pill_from_services(&state.pill);
+    Ok(json!({
+        "running": true,
+        "managed": true,
+        "port": port,
+    }))
+}
+
+#[tauri::command]
+fn run_c2_probe() -> Value {
+    let raw_active = input_native::raw_input_active();
+    let displays = input_native::list_displays();
+    let active_app = uia_native::front_app();
+    let ocr_available = ocr_native::ocr_available();
+    let cap_res = capture_native::capture_screen(None, 1440);
+    let (capture_ok, capture_width, capture_height, capture_ms) = match cap_res {
+        Ok(f) => (true, f.width, f.height, f.capture_ms),
+        Err(_) => (false, 0, 0, 0.0),
+    };
+    json!({
+        "ok": capture_ok,
+        "activeApp": active_app,
+        "displaysCount": displays.len(),
+        "ocrAvailable": ocr_available,
+        "rawInputActive": raw_active,
+        "epochSeq": input_native::epoch_seq(),
+        "captureOk": capture_ok,
+        "captureWidth": capture_width,
+        "captureHeight": capture_height,
+        "captureMs": capture_ms,
+        "workingSetMb": uia_native::process_memory_mb(),
+    })
 }
 
 #[tauri::command]
@@ -367,13 +432,20 @@ fn main() {
             app.manage(ShellState {
                 pill: pill.clone(),
                 sync_stop,
+                embedded_daemon: Mutex::new(None),
             });
 
             let open_item = MenuItem::with_id(app, "open", "Ask OpenDive", true, None::<&str>)?;
             let pill_item = MenuItem::with_id(app, "pill", "Toggle Pill", true, None::<&str>)?;
+            let daemon_item =
+                MenuItem::with_id(app, "daemon", "Toggle Native C2 Daemon", true, None::<&str>)?;
             let stop_item = MenuItem::with_id(app, "stop", "Stop Task", true, None::<&str>)?;
-            let quit_item = MenuItem::with_id(app, "quit", "Quit OpenDive Native", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open_item, &pill_item, &stop_item, &quit_item])?;
+            let quit_item =
+                MenuItem::with_id(app, "quit", "Quit OpenDive Native", true, None::<&str>)?;
+            let menu = Menu::with_items(
+                app,
+                &[&open_item, &pill_item, &daemon_item, &stop_item, &quit_item],
+            )?;
 
             let tray_icon = app.default_window_icon().cloned();
             let mut tray_builder = TrayIconBuilder::new()
@@ -386,12 +458,33 @@ fn main() {
                             state.pill.toggle_visibility();
                         }
                     }
+                    "daemon" => {
+                        if let Some(state) = app.try_state::<ShellState>() {
+                            if let Ok(mut slot) = state.embedded_daemon.lock() {
+                                if let Some(mut existing) = slot.take() {
+                                    existing.stop();
+                                    capture_native::release_capture_surface();
+                                    uia_native::trim_working_set();
+                                } else if !bridge_client::daemon_status().reachable {
+                                    if let Ok(started) = daemon::start_embedded_daemon() {
+                                        *slot = Some(started);
+                                    }
+                                }
+                            }
+                            sync_pill_from_services(&state.pill);
+                        }
+                    }
                     "stop" => {
                         let _ = bridge_client::bridge_stop();
                     }
                     "quit" => {
                         if let Some(state) = app.try_state::<ShellState>() {
                             state.sync_stop.store(true, Ordering::Release);
+                            if let Ok(mut slot) = state.embedded_daemon.lock() {
+                                if let Some(mut existing) = slot.take() {
+                                    existing.stop();
+                                }
+                            }
                             state.pill.close();
                         }
                         app.exit(0);
@@ -428,6 +521,8 @@ fn main() {
             get_shell_status,
             get_daemon_status,
             get_c2_telemetry,
+            toggle_embedded_daemon,
+            run_c2_probe,
             observe_native,
             bridge_submit,
             bridge_stop,

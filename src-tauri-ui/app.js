@@ -45,6 +45,29 @@ $("btn-observe").addEventListener("click", async () => {
   }
 });
 
+$("btn-daemon").addEventListener("click", async () => {
+  try {
+    const res = await invoke("toggle_embedded_daemon");
+    setOutput(res);
+  } catch (err) {
+    setOutput(`启停 C2 守护失败：${err}`);
+  }
+  refreshStatus();
+});
+
+$("btn-probe").addEventListener("click", async () => {
+  setOutput("正在执行原生 C2 只读自检…");
+  try {
+    const res = await invoke("run_c2_probe");
+    $("mem-pill").textContent = `${res.workingSetMb.toFixed(1)} MB`;
+    $("m-app").textContent = res.activeApp || "--";
+    $("m-displays").textContent = `${res.displaysCount} 屏`;
+    setOutput(res);
+  } catch (err) {
+    setOutput(`C2 自检失败：${err}`);
+  }
+});
+
 $("btn-pill").addEventListener("click", async () => {
   try {
     const visible = await invoke("toggle_pill");

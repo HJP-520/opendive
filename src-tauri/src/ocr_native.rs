@@ -94,8 +94,23 @@ pub fn map_ocr_box_to_norm(
     (round1(x), round1(y), round1(left), round1(top), round1(w), round1(h))
 }
 
+static OCR_AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
 pub fn ocr_available() -> bool {
-    OcrEngine::TryCreateFromUserProfileLanguages().is_ok()
+    *OCR_AVAILABLE.get_or_init(|| {
+        std::thread::Builder::new()
+            .name("opensky-ocr-probe".to_string())
+            .stack_size(4 * 1024 * 1024)
+            .spawn(|| {
+                unsafe {
+                    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                }
+                OcrEngine::TryCreateFromUserProfileLanguages().is_ok()
+            })
+            .ok()
+            .and_then(|h| h.join().ok())
+            .unwrap_or(false)
+    })
 }
 
 pub fn recognize_bgra(
@@ -117,16 +132,8 @@ pub fn recognize_bgra(
         };
     }
 
-    let Ok(engine) = OcrEngine::TryCreateFromUserProfileLanguages() else {
-        return OcrOutput {
-            status: "unavailable",
-            items: Vec::new(),
-            truncated: false,
-            ocr_ms: elapsed_ms(start),
-        };
-    };
-
-    let want_upscale = region.is_some() && (width < 480 || height < 480) && width <= 720 && height <= 720;
+    let want_upscale =
+        region.is_some() && (width < 480 || height < 480) && width <= 720 && height <= 720;
     let (owned_buf, eff_w, eff_h) = if want_upscale {
         upscale_bgra_2x(&bgra[..pixel_count * 4], width, height)
     } else {
@@ -137,88 +144,93 @@ pub fn recognize_bgra(
     } else {
         bgra[..pixel_count * 4].to_vec()
     };
-    let _ = engine; // Engine checked above; instantiate cleanly inside the dedicated MTA OCR thread.
 
+    // Run ALL WinRT OcrEngine calls strictly inside a dedicated 4MB MTA thread
+    // so callers never touch WinRT on arbitrary/uninitialized or small-stack threads.
     let worker = std::thread::Builder::new()
         .name("opensky-ocr-mta".to_string())
         .stack_size(4 * 1024 * 1024)
-        .spawn(move || -> windows::core::Result<(Vec<OcrLine>, bool)> {
+        .spawn(move || -> Result<(Vec<OcrLine>, bool), &'static str> {
             unsafe {
                 let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             }
-            let engine = OcrEngine::TryCreateFromUserProfileLanguages()?;
-            let writer = DataWriter::new()?;
-            writer.WriteBytes(&owned_input)?;
-            let buffer = writer.DetachBuffer()?;
-            let bitmap = SoftwareBitmap::CreateCopyFromBuffer(
-                &buffer,
-                BitmapPixelFormat::Bgra8,
-                eff_w as i32,
-                eff_h as i32,
-            )?;
-            let result = engine.RecognizeAsync(&bitmap)?.get()?;
-            let lines = result.Lines()?;
-            let count = lines.Size()? as usize;
-            let limit = max_lines.max(1);
-            let mut items = Vec::with_capacity(count.min(limit));
-            let mut truncated = false;
-            for i in 0..count {
-                if items.len() >= limit {
-                    truncated = true;
-                    break;
-                }
-                let line = lines.GetAt(i as u32)?;
-                let text = line.Text()?.to_string();
-                let trimmed = text.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                let words = line.Words()?;
-                let wcount = words.Size()? as usize;
-                let mut min_x = f64::INFINITY;
-                let mut min_y = f64::INFINITY;
-                let mut max_x = f64::NEG_INFINITY;
-                let mut max_y = f64::NEG_INFINITY;
-                for j in 0..wcount {
-                    if let Ok(word) = words.GetAt(j as u32) {
-                        if let Ok(r) = word.BoundingRect() {
-                            min_x = min_x.min(r.X as f64);
-                            min_y = min_y.min(r.Y as f64);
-                            max_x = max_x.max((r.X + r.Width) as f64);
-                            max_y = max_y.max((r.Y + r.Height) as f64);
+            let engine = match OcrEngine::TryCreateFromUserProfileLanguages() {
+                Ok(e) => e,
+                Err(_) => return Err("unavailable"),
+            };
+            let run_inner = || -> windows::core::Result<(Vec<OcrLine>, bool)> {
+                let writer = DataWriter::new()?;
+                writer.WriteBytes(&owned_input)?;
+                let buffer = writer.DetachBuffer()?;
+                let bitmap = SoftwareBitmap::CreateCopyFromBuffer(
+                    &buffer,
+                    BitmapPixelFormat::Bgra8,
+                    eff_w as i32,
+                    eff_h as i32,
+                )?;
+                let result = engine.RecognizeAsync(&bitmap)?.get()?;
+                let lines = result.Lines()?;
+                let count = lines.Size()? as usize;
+                let limit = max_lines.max(1);
+                let mut items = Vec::with_capacity(count.min(limit));
+                let mut truncated = false;
+                for i in 0..count {
+                    if items.len() >= limit {
+                        truncated = true;
+                        break;
+                    }
+                    let line = lines.GetAt(i as u32)?;
+                    let text = line.Text()?.to_string();
+                    let trimmed = text.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let words = line.Words()?;
+                    let wcount = words.Size()? as usize;
+                    let mut min_x = f64::INFINITY;
+                    let mut min_y = f64::INFINITY;
+                    let mut max_x = f64::NEG_INFINITY;
+                    let mut max_y = f64::NEG_INFINITY;
+                    for j in 0..wcount {
+                        if let Ok(word) = words.GetAt(j as u32) {
+                            if let Ok(r) = word.BoundingRect() {
+                                min_x = min_x.min(r.X as f64);
+                                min_y = min_y.min(r.Y as f64);
+                                max_x = max_x.max((r.X + r.Width) as f64);
+                                max_y = max_y.max((r.Y + r.Height) as f64);
+                            }
                         }
                     }
+                    if !min_x.is_finite() || !min_y.is_finite() {
+                        continue;
+                    }
+                    let (x, y, left, top, w, h) = map_ocr_box_to_norm(
+                        min_x,
+                        min_y,
+                        (max_x - min_x).max(0.0),
+                        (max_y - min_y).max(0.0),
+                        eff_w as f64,
+                        eff_h as f64,
+                        region,
+                    );
+                    items.push(OcrLine {
+                        text: trimmed.to_string(),
+                        x,
+                        y,
+                        left,
+                        top,
+                        w,
+                        h,
+                    });
                 }
-                if !min_x.is_finite() || !min_y.is_finite() {
-                    continue;
-                }
-                let (x, y, left, top, w, h) = map_ocr_box_to_norm(
-                    min_x,
-                    min_y,
-                    (max_x - min_x).max(0.0),
-                    (max_y - min_y).max(0.0),
-                    eff_w as f64,
-                    eff_h as f64,
-                    region,
-                );
-                items.push(OcrLine {
-                    text: trimmed.to_string(),
-                    x,
-                    y,
-                    left,
-                    top,
-                    w,
-                    h,
-                });
-            }
-            Ok((items, truncated))
+                Ok((items, truncated))
+            };
+            run_inner().map_err(|_| "error")
         });
 
     let run = match worker {
-        Ok(handle) => handle
-            .join()
-            .unwrap_or_else(|_| Err(windows::core::Error::from_win32())),
-        Err(_) => Err(windows::core::Error::from_win32()),
+        Ok(handle) => handle.join().unwrap_or(Err("error")),
+        Err(_) => Err("error"),
     };
 
     match run {
@@ -228,8 +240,8 @@ pub fn recognize_bgra(
             truncated,
             ocr_ms: elapsed_ms(start),
         },
-        Err(_) => OcrOutput {
-            status: "error",
+        Err(status) => OcrOutput {
+            status,
             items: Vec::new(),
             truncated: false,
             ocr_ms: elapsed_ms(start),

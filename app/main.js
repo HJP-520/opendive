@@ -3519,6 +3519,7 @@ else
         isExecuting: () => executing,
         sessionBus,
         resourceGuard,
+        nativeImage,
         userDataDir: app.getPath("userData"),
         busStats: () => sessionBus.stats(),
       });

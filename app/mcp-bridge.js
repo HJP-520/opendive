@@ -117,6 +117,7 @@ function createMcpBridge({
   act,
   halt,
   observe,
+  waitFor = null,
   notes,
   diagnostics = null,
   workflows = null,
@@ -378,6 +379,7 @@ function createMcpBridge({
       const compactControls =
         url.searchParams.get("compactControls") === "true";
       const diffControls = url.searchParams.get("diffControls") === "true";
+      const annotate = url.searchParams.get("annotate") === "true";
       const includeOcrText = url.searchParams.get("ocr") === "true";
       const includeWindows = url.searchParams.get("windows") === "true";
       const rawControlsMode = url.searchParams.get("controlsMode");
@@ -462,9 +464,133 @@ function createMcpBridge({
           ...(controlsLeaseId !== null ? { controlsLeaseId } : {}),
           ...(compactControls ? { compactControls: true } : {}),
           ...(diffControls ? { diffControls: true } : {}),
+          ...(annotate ? { annotate: true } : {}),
           ...(sessionId ? { sessionId } : {}),
         });
         return sendJson(res, 200, { ok: true, ...state(), ...snapshot });
+      } catch (error) {
+        const statusCode = error?.status || 500;
+        return sendJson(res, statusCode, { ok: false, error: error.message });
+      }
+    }
+    if (req.method === "POST" && pathname === "/wait_for") {
+      if (!waitFor) {
+        return sendJson(res, 501, {
+          ok: false,
+          error: "wait_for is unavailable.",
+        });
+      }
+      let body;
+      try {
+        body = await readJson(req);
+      } catch (error) {
+        return sendJson(res, error.status || 400, {
+          ok: false,
+          error: error.message,
+        });
+      }
+      const includeImage = body.includeImage !== false;
+      const includeControls = Boolean(body.includeControls);
+      const compactControls = Boolean(body.compactControls);
+      const diffControls = Boolean(body.diffControls);
+      const annotate = Boolean(body.annotate);
+      const includeOcrText = Boolean(body.includeOcrText);
+      const includeWindows = Boolean(body.includeWindows);
+      const controlsMode =
+        body.controlsMode == null || body.controlsMode === ""
+          ? "interactive"
+          : body.controlsMode;
+      if (!["interactive", "skeleton"].includes(controlsMode)) {
+        return sendJson(res, 400, {
+          ok: false,
+          error: "Invalid controlsMode.",
+        });
+      }
+      const controlRootId =
+        body.controlRootId == null || body.controlRootId === ""
+          ? null
+          : body.controlRootId;
+      if (controlRootId !== null) {
+        if (!includeControls) {
+          return sendJson(res, 400, {
+            ok: false,
+            error: "controlRootId requires includeControls=true.",
+          });
+        }
+        if (
+          typeof controlRootId !== "string" ||
+          !/^c[1-9]\d{0,3}$/.test(controlRootId)
+        ) {
+          return sendJson(res, 400, {
+            ok: false,
+            error: "Invalid controlRootId.",
+          });
+        }
+      }
+      const controlsLeaseId =
+        body.controlsLeaseId == null ? null : Number(body.controlsLeaseId);
+      if (
+        controlsLeaseId !== null &&
+        (!Number.isInteger(controlsLeaseId) || controlsLeaseId < 1)
+      ) {
+        return sendJson(res, 400, {
+          ok: false,
+          error: "Invalid controlsLeaseId.",
+        });
+      }
+      let region = null;
+      if (body.region != null) {
+        if (
+          typeof body.region !== "object" ||
+          Array.isArray(body.region) ||
+          ![body.region.x, body.region.y, body.region.w, body.region.h].every(
+            (n) => Number.isFinite(n),
+          ) ||
+          body.region.x < 0 ||
+          body.region.y < 0 ||
+          body.region.w <= 0 ||
+          body.region.h <= 0 ||
+          body.region.x + body.region.w > 1000 ||
+          body.region.y + body.region.h > 1000
+        ) {
+          return sendJson(res, 400, { ok: false, error: "Invalid region." });
+        }
+        region = {
+          x: body.region.x,
+          y: body.region.y,
+          w: body.region.w,
+          h: body.region.h,
+        };
+      }
+      let sessionId = null;
+      try {
+        sessionId = normalizeSessionId(
+          req.headers["x-opensky-session"] ?? body.sessionId,
+        );
+      } catch (error) {
+        return sendJson(res, error.status || 400, {
+          ok: false,
+          error: error.message,
+        });
+      }
+      try {
+        const resPayload = await waitFor({
+          waitFor: body.waitFor,
+          includeImage,
+          region,
+          ...(includeControls ? { includeControls: true } : {}),
+          ...(includeOcrText ? { includeOcrText: true } : {}),
+          ...(includeWindows ? { includeWindows: true } : {}),
+          ...(controlsMode !== "interactive" ? { controlsMode } : {}),
+          ...(controlRootId !== null ? { controlRootId } : {}),
+          ...(controlsLeaseId !== null ? { controlsLeaseId } : {}),
+          ...(compactControls ? { compactControls: true } : {}),
+          ...(diffControls ? { diffControls: true } : {}),
+          ...(annotate ? { annotate: true } : {}),
+          ...(sessionId ? { sessionId } : {}),
+        });
+        const ok = resPayload?.ok !== false;
+        return sendJson(res, 200, { ok, ...state(), ...resPayload });
       } catch (error) {
         const statusCode = error?.status || 500;
         return sendJson(res, statusCode, { ok: false, error: error.message });

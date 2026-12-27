@@ -6,8 +6,21 @@ const { displayPixels, normalizedToPoint } = require("../coordinates");
 const { controlMap } = require("../controls/map");
 const { listWorkflows } = require("../workflows");
 const { formatCompactControls, diffControlLists } = require("../frame-ring");
+const {
+  annotateSomBgra,
+  parseControlIndex,
+} = require("../controls/som-annotator");
+const { patchesDiffer } = require("../controls/win-capture");
 const { createLoopDetector, batchSignature } = require("./loop-detector");
 const { createSessionMemory } = require("./session-memory");
+
+function tryRequireElectronNativeImage() {
+  try {
+    return require("electron")?.nativeImage || null;
+  } catch {
+    return null;
+  }
+}
 
 function createMcpController(deps) {
   const {
@@ -64,6 +77,7 @@ function createMcpController(deps) {
     isExecuting,
     sessionBus,
     resourceGuard,
+    nativeImage = null,
     userDataDir,
     busStats,
   } = deps;
@@ -566,6 +580,7 @@ function createMcpController(deps) {
     controlsLeaseId = null,
     compactControls = false,
     diffControls = false,
+    annotate = false,
     sessionId = null,
   } = {}) {
     const session = getSession(sessionId);
@@ -883,12 +898,51 @@ function createMcpController(deps) {
               includeContainers,
             })
           : null;
+      let outputImageDataUrl = imageDataUrl;
+      let annotated = false;
+      if (
+        annotate &&
+        includeControls &&
+        lease &&
+        lease.list.length > 0 &&
+        shot?.bitmap &&
+        shot.width > 0 &&
+        shot.height > 0
+      ) {
+        const boxes = lease.list.slice(0, 64).map((c, i) => ({
+          labelNum: parseControlIndex(c.controlId, i + 1),
+          left: c.left,
+          top: c.top,
+          w: c.w,
+          h: c.h,
+        }));
+        const annotatedBuf = annotateSomBgra(
+          shot.bitmap,
+          shot.width,
+          shot.height,
+          boxes,
+        );
+        const imgApi = nativeImage || tryRequireElectronNativeImage();
+        if (imgApi?.createFromBitmap) {
+          const annotatedImg = imgApi.createFromBitmap(annotatedBuf, {
+            width: shot.width,
+            height: shot.height,
+          });
+          if (annotatedImg && !annotatedImg.isEmpty?.()) {
+            outputImageDataUrl =
+              "data:image/jpeg;base64," +
+              annotatedImg.toJPEG(78).toString("base64");
+            annotated = true;
+          }
+        }
+      }
       if (!isBusy() && !isVoice() && !compositor) releaseScreen();
       resourceGuard?.checkPressure?.();
       return {
         ...snapshot,
         ...(sessionId ? { sessionId: session.id } : {}),
-        imageDataUrl,
+        imageDataUrl: outputImageDataUrl,
+        ...(annotated ? { annotated: true } : {}),
         ...(entry
           ? {
               frameId: entry.frameId,
@@ -908,6 +962,298 @@ function createMcpController(deps) {
     }
   }
 
+  async function waitFor({
+    waitFor: spec = null,
+    includeImage = true,
+    region = null,
+    includeControls = false,
+    includeOcrText = false,
+    includeWindows = false,
+    controlsMode = "interactive",
+    controlRootId = null,
+    controlsLeaseId = null,
+    compactControls = false,
+    diffControls = false,
+    annotate = false,
+    sessionId = null,
+  } = {}) {
+    if (!spec || typeof spec !== "object" || Array.isArray(spec)) {
+      throw Object.assign(Error("waitFor must be an object."), { status: 400 });
+    }
+    const wantApp =
+      typeof spec.activeApp === "string" && spec.activeApp.trim()
+        ? spec.activeApp.trim().toLowerCase()
+        : null;
+    const wantControl =
+      typeof spec.controlName === "string" && spec.controlName.trim()
+        ? spec.controlName.trim().toLowerCase()
+        : null;
+    const wantOcr =
+      typeof spec.ocrText === "string" && spec.ocrText.trim()
+        ? spec.ocrText.trim().toLowerCase()
+        : null;
+    const wantVisual = spec.visualChange === true;
+    if (!wantApp && !wantControl && !wantOcr && !wantVisual) {
+      throw Object.assign(
+        Error(
+          "waitFor requires at least one condition (activeApp, controlName, ocrText, or visualChange).",
+        ),
+        { status: 400 },
+      );
+    }
+    const rawTimeout =
+      spec.timeoutMs === undefined ? 5000 : Number(spec.timeoutMs);
+    if (
+      !Number.isFinite(rawTimeout) ||
+      rawTimeout < 100 ||
+      rawTimeout > 15000
+    ) {
+      throw Object.assign(
+        Error("waitFor.timeoutMs must be between 100 and 15000."),
+        { status: 400 },
+      );
+    }
+    const rawPoll = spec.pollMs === undefined ? 150 : Number(spec.pollMs);
+    if (!Number.isFinite(rawPoll) || rawPoll < 50 || rawPoll > 1000) {
+      throw Object.assign(
+        Error("waitFor.pollMs must be between 50 and 1000."),
+        { status: 400 },
+      );
+    }
+    const timeoutMs = Math.round(rawTimeout);
+    const pollMs = Math.round(rawPoll);
+    const session = getSession(sessionId);
+    const startEpoch = getEpoch();
+    const started = performance.now();
+
+    let baselineFrame = null;
+    let baselineShot = null;
+    if (wantVisual && spec.sourceFrameId != null) {
+      if (!Number.isInteger(spec.sourceFrameId) || spec.sourceFrameId < 1) {
+        throw Object.assign(
+          Error("waitFor.sourceFrameId must be a positive integer."),
+          { status: 400 },
+        );
+      }
+      const ref = session.frameRing.get(spec.sourceFrameId);
+      if (!ref || Date.now() - ref.capturedAt > 15000) {
+        throw Object.assign(
+          Error(
+            "Paused · waitFor sourceFrameId is unavailable or expired. Observe the screen again.",
+          ),
+          { status: 409 },
+        );
+      }
+      baselineFrame = ref.frame;
+    }
+
+    const observeOpts = {
+      includeImage,
+      region,
+      includeControls,
+      includeOcrText,
+      includeWindows,
+      controlsMode,
+      controlRootId,
+      controlsLeaseId,
+      compactControls,
+      diffControls,
+      annotate,
+      sessionId,
+    };
+
+    const probeShot = async () => {
+      const display = compositor ? null : shared();
+      if (
+        process.platform === "win32" &&
+        !compositor &&
+        display &&
+        winCapture.available()
+      ) {
+        try {
+          const phys = displayPixels(screen, driver, display);
+          const shot = region
+            ? winCapture.captureCrop(phys, region, { encode: !baselineShot })
+            : winCapture.captureFrame(phys, {
+                maxDim: 1440,
+                quality: 78,
+                encode: !baselineShot,
+              });
+          if (shot?.bitmap) return shot;
+        } catch {}
+      }
+      const dataUrl = await captureStill(region ? "crop" : "frame", region);
+      return { dataUrl, bitmap: null, width: 0, height: 0 };
+    };
+
+    let attempts = 0;
+    while (true) {
+      if (getEpoch() !== startEpoch) {
+        return {
+          ok: false,
+          kind: "stopped",
+          ...(sessionId ? { sessionId: session.id } : {}),
+          waitFor: {
+            matched: false,
+            reason: "stopped",
+            attempts,
+            elapsedMs: roundMs(performance.now() - started),
+          },
+        };
+      }
+      attempts++;
+      let matched = true;
+      let probeSnapshot = null;
+
+      if (wantApp) {
+        probeSnapshot = await desktopState();
+        const currentApp = String(probeSnapshot?.activeApp || "").toLowerCase();
+        if (!currentApp.includes(wantApp)) matched = false;
+      }
+      if (matched && wantControl) {
+        const bounds = guard.bounds();
+        const snapOpts =
+          controlsMode !== "interactive" ? { mode: controlsMode } : undefined;
+        let items = [];
+        try {
+          const raw = bounds
+            ? await guard.access.run("snapshot", snapOpts)
+            : null;
+          items =
+            raw && bounds
+              ? controlMap(raw, bounds, false, {
+                  includeContainers: controlsMode === "skeleton",
+                })
+              : [];
+        } catch {}
+        const found = items.some((c) =>
+          String(c?.name || "")
+            .toLowerCase()
+            .includes(wantControl),
+        );
+        if (!found) matched = false;
+      }
+      let currentShot = null;
+      if (matched && (wantVisual || wantOcr)) {
+        currentShot = await probeShot();
+      }
+      if (matched && wantVisual) {
+        if (!baselineFrame && !baselineShot) {
+          baselineFrame = currentShot?.dataUrl ?? null;
+          baselineShot = currentShot?.bitmap ? currentShot : null;
+          matched = false;
+        } else if (baselineShot?.bitmap && currentShot?.bitmap) {
+          matched = patchesDiffer(baselineShot, currentShot);
+        } else if (baselineFrame != null && currentShot?.dataUrl != null) {
+          matched = currentShot.dataUrl !== baselineFrame;
+        } else {
+          matched = false;
+        }
+      }
+      if (matched && wantOcr) {
+        if (!guard.access?.can?.("ocr")) {
+          matched = false;
+        } else {
+          let found = false;
+          try {
+            let shotForOcr = currentShot;
+            if (
+              (!shotForOcr?.bitmap ||
+                !shotForOcr.width ||
+                !shotForOcr.height) &&
+              process.platform === "win32" &&
+              !compositor &&
+              winCapture.available()
+            ) {
+              const display = shared();
+              if (display) {
+                const phys = displayPixels(screen, driver, display);
+                shotForOcr = region
+                  ? winCapture.captureCrop(phys, region, { encode: false })
+                  : winCapture.captureFrame(phys, {
+                      maxDim: 1440,
+                      encode: false,
+                    });
+              }
+            }
+            if (shotForOcr?.bitmap && shotForOcr.width && shotForOcr.height) {
+              const words = await guard.access.ocr({
+                width: shotForOcr.width,
+                height: shotForOcr.height,
+                bgra: shotForOcr.bitmap.toString("base64"),
+              });
+              const ocrRes = formatOcrLines(
+                words,
+                shotForOcr.width,
+                shotForOcr.height,
+                region,
+              );
+              found = (ocrRes.items || []).some((item) =>
+                String(item?.text || "")
+                  .toLowerCase()
+                  .includes(wantOcr),
+              );
+            }
+          } catch {}
+          if (!found) matched = false;
+        }
+      }
+
+      if (getEpoch() !== startEpoch) {
+        return {
+          ok: false,
+          kind: "stopped",
+          ...(sessionId ? { sessionId: session.id } : {}),
+          waitFor: {
+            matched: false,
+            reason: "stopped",
+            attempts,
+            elapsedMs: roundMs(performance.now() - started),
+          },
+        };
+      }
+      if (matched) {
+        const obs = await observe(observeOpts);
+        return {
+          ...obs,
+          waitFor: {
+            matched: true,
+            reason: "matched",
+            attempts,
+            elapsedMs: roundMs(performance.now() - started),
+          },
+        };
+      }
+      const remaining = timeoutMs - (performance.now() - started);
+      if (remaining <= 0) break;
+      await delay(Math.min(pollMs, remaining));
+    }
+
+    if (getEpoch() !== startEpoch) {
+      return {
+        ok: false,
+        kind: "stopped",
+        ...(sessionId ? { sessionId: session.id } : {}),
+        waitFor: {
+          matched: false,
+          reason: "stopped",
+          attempts,
+          elapsedMs: roundMs(performance.now() - started),
+        },
+      };
+    }
+    const obs = await observe(observeOpts);
+    return {
+      ...obs,
+      waitFor: {
+        matched: false,
+        reason: "timeout",
+        attempts,
+        elapsedMs: roundMs(performance.now() - started),
+      },
+    };
+  }
+
   return {
     state: getState,
     submit: (text) => runTask(text),
@@ -916,6 +1262,7 @@ function createMcpController(deps) {
     diagnostics,
     workflows: () => listWorkflows(userDataDir),
     observe,
+    waitFor,
     notes,
     resolveControlSteps,
     previewSteps,

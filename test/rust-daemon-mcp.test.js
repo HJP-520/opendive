@@ -97,6 +97,22 @@ test("MCP server routes rust-c2 backend calls to daemonFile with session headers
         res.end(JSON.stringify({ ok: true, tasks: [{ id: 1 }] }));
         return;
       }
+      if (req.url === "/wait_for") {
+        res.end(
+          JSON.stringify({
+            ok: true,
+            backend: "rust-c2",
+            activeApp: "Demo",
+            waitFor: {
+              matched: true,
+              reason: "matched",
+              attempts: 1,
+              elapsedMs: 1.2,
+            },
+          }),
+        );
+        return;
+      }
       if (req.url === "/stop") {
         res.end(JSON.stringify({ ok: true, stopped: true }));
         return;
@@ -137,6 +153,15 @@ test("MCP server routes rust-c2 backend calls to daemonFile with session headers
 
   const tasks = await mcp.handlers.opensky_tasks({ sessionId: "client-r" });
   assert.equal(tasks.tasks.length, 1);
+
+  const wf = await mcp.handlers.opensky_observe({
+    includeImage: false,
+    waitFor: { activeApp: "demo", timeoutMs: 500, pollMs: 50 },
+    sessionId: "client-r",
+  });
+  assert.equal(wf.ok, true);
+  assert.equal(wf.waitFor.matched, true);
+  assert.equal(seen.find((r) => r.url === "/wait_for").session, "client-r");
 
   const stop = await mcp.handlers.opensky_stop();
   assert.equal(stop.stopped, true);
@@ -338,6 +363,21 @@ test(
       app: "TestApp",
     });
     assert.equal(clearedNote.ok, true);
+
+    // Epoch-fenced waitFor primitive on real daemon (activeApp timeout without touching desktop)
+    const wfTimeout = await mcp.handlers.opensky_observe({
+      includeImage: false,
+      waitFor: {
+        activeApp: "__never_matching_app_xyz__",
+        timeoutMs: 120,
+        pollMs: 50,
+      },
+      sessionId: "e2e-a",
+    });
+    assert.equal(wfTimeout.ok, true);
+    assert.equal(wfTimeout.waitFor.matched, false);
+    assert.equal(wfTimeout.waitFor.reason, "timeout");
+    assert.equal(wfTimeout.waitFor.attempts >= 1, true);
 
     // Stop clears frames and bumps epoch
     const stopped = await mcp.handlers.opensky_stop();

@@ -5,7 +5,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -566,6 +566,245 @@ fn send_json(stream: &mut TcpStream, status: u16, reason: &str, body: &Value) {
     let _ = stream.flush();
 }
 
+#[derive(Debug, Clone)]
+struct ObserveParams {
+    include_image: bool,
+    include_controls: bool,
+    include_windows: bool,
+    include_ocr: bool,
+    annotate: bool,
+    diff_controls_flag: bool,
+    compact_controls: bool,
+    controls_mode: &'static str,
+    display_id: Option<i64>,
+    region: Option<NormRegion>,
+}
+
+fn build_observe_response(
+    state: &DaemonState,
+    raw_sid: &str,
+    params: &ObserveParams,
+) -> Result<Value, String> {
+    let obs_start = Instant::now();
+    let epoch = epoch_seq();
+    let active_app = front_app();
+    let monitor = resolve_monitor_bounds(params.display_id);
+    let resolved_display_id = params.display_id.unwrap_or_else(|| {
+        list_displays()
+            .into_iter()
+            .find(|d| d.bounds == monitor)
+            .map(|d| d.id)
+            .unwrap_or(0)
+    });
+
+    let mut resp = json!({
+        "ok": true,
+        "backend": "rust-c2",
+        "sessionId": raw_sid,
+        "epochSeq": epoch,
+        "displayId": resolved_display_id,
+        "activeApp": active_app,
+    });
+    let app_notes = notes_native::get_notes_for_app(&active_app);
+    if !app_notes.is_empty() {
+        resp["notes"] = json!(app_notes);
+    }
+    let mut capture_ms = 0.0f64;
+    let mut encode_ms = 0.0f64;
+    let mut ocr_ms = 0.0f64;
+    let mut frame_id_opt: Option<u64> = None;
+    let mut captured_for_ocr = None;
+    let mut pending_raw_frame = None;
+    let defer_encode =
+        params.include_image && params.include_controls && params.annotate && params.region.is_none();
+
+    if params.include_windows {
+        let (windows, windows_ms) = list_visible_windows();
+        resp["windows"] = serde_json::to_value(windows).unwrap_or(json!([]));
+        resp["windowsMs"] = json!(windows_ms);
+    }
+    if params.include_image {
+        let frame = capture_screen_on(monitor, params.region, 1440)?;
+        capture_ms = frame.capture_ms;
+        let dhash = compute_dhash(&frame.bgra, frame.width, frame.height);
+        let tile_dhashes = compute_tile_dhashes(&frame.bgra, frame.width, frame.height);
+        let frame_id = next_frame_id();
+        let captured_at_ms = state.push_frame(
+            raw_sid,
+            frame_id,
+            epoch,
+            resolved_display_id,
+            dhash,
+            tile_dhashes,
+            frame.width,
+            frame.height,
+            frame.region,
+        );
+        frame_id_opt = Some(frame_id);
+        resp["frameId"] = json!(frame_id);
+        resp["capturedAt"] = json!(captured_at_ms);
+        resp["width"] = json!(frame.width);
+        resp["height"] = json!(frame.height);
+        resp["captureMs"] = json!(frame.capture_ms);
+        resp["dhash"] = json!(format!("{:016x}", dhash));
+        if let Some(r) = frame.region {
+            resp["region"] = serde_json::to_value(r).unwrap_or(Value::Null);
+        }
+        if !defer_encode {
+            let t_enc = Instant::now();
+            let encoded = if params.region.is_some() {
+                encode_png_data_url(&frame.bgra, frame.width, frame.height)
+            } else {
+                encode_jpeg_data_url(&frame.bgra, frame.width, frame.height)
+            };
+            encode_ms = (t_enc.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0;
+            if let Ok(url) = encoded {
+                resp["imageDataUrl"] = json!(url);
+            }
+        }
+        if params.include_ocr || defer_encode {
+            if defer_encode {
+                pending_raw_frame = Some(frame);
+            } else {
+                captured_for_ocr = Some(frame);
+            }
+        }
+    } else if params.include_ocr {
+        if let Ok(frame) = capture_screen_on(monitor, params.region, 1440) {
+            capture_ms = frame.capture_ms;
+            captured_for_ocr = Some(frame);
+        }
+    }
+    if params.include_ocr {
+        let ocr_src = captured_for_ocr.as_ref().or(pending_raw_frame.as_ref());
+        let out = match ocr_src {
+            Some(f) => ocr_native::recognize_bgra(&f.bgra, f.width, f.height, f.region, 80),
+            None => ocr_native::OcrOutput {
+                status: "capture_failed",
+                items: Vec::new(),
+                truncated: false,
+                ocr_ms: 0.0,
+            },
+        };
+        ocr_ms = out.ocr_ms;
+        resp["ocrStatus"] = json!(out.status);
+        resp["ocrText"] = serde_json::to_value(out.items).unwrap_or(json!([]));
+        if out.truncated {
+            resp["ocrTruncated"] = json!(true);
+        }
+    }
+    let mut controls_ms = 0.0f64;
+    if params.include_controls {
+        let prev_controls = if params.diff_controls_flag {
+            latest_controls_for_session(raw_sid)
+        } else {
+            None
+        };
+        let (controls, cms, truncated, lease_id) = snapshot_controls_for_session(
+            raw_sid,
+            96,
+            epoch,
+            frame_id_opt,
+            params.controls_mode == "skeleton",
+        );
+        controls_ms = cms;
+        if defer_encode {
+            if let Some(ref f) = pending_raw_frame {
+                let t_enc = Instant::now();
+                let encoded = if !controls.is_empty() {
+                    let boxes: Vec<SomBox> = controls
+                        .iter()
+                        .take(64)
+                        .enumerate()
+                        .map(|(i, c)| SomBox {
+                            label_num: i + 1,
+                            left: c.left,
+                            top: c.top,
+                            w: c.w,
+                            h: c.h,
+                        })
+                        .collect();
+                    let som = annotate_som_bgra(&f.bgra, f.width, f.height, &boxes);
+                    resp["annotated"] = json!(true);
+                    encode_jpeg_data_url(&som, f.width, f.height)
+                } else {
+                    encode_jpeg_data_url(&f.bgra, f.width, f.height)
+                };
+                encode_ms = (t_enc.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0;
+                if let Ok(url) = encoded {
+                    resp["imageDataUrl"] = json!(url);
+                }
+            }
+        }
+        resp["controlsReturned"] = json!(controls.len());
+        if params.compact_controls {
+            resp["controlsCompact"] = json!(format_compact_controls(&controls));
+        }
+        if let Some(prev) = prev_controls {
+            resp["controlsDiff"] =
+                serde_json::to_value(diff_controls(&prev, &controls)).unwrap_or(Value::Null);
+        }
+        resp["controls"] = serde_json::to_value(controls).unwrap_or(json!([]));
+        resp["controlsMs"] = json!(cms);
+        resp["controlsTruncated"] = json!(truncated);
+        resp["controlsLeaseId"] = json!(lease_id);
+        resp["controlsMode"] = json!(params.controls_mode);
+        if let Some(fid) = frame_id_opt {
+            resp["controlsFrameId"] = json!(fid);
+        }
+    }
+    let total_ms = (obs_start.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0;
+    resp["timings"] = json!({
+        "captureMs": capture_ms,
+        "encodeMs": encode_ms,
+        "ocrMs": ocr_ms,
+        "controlsMs": controls_ms,
+        "totalMs": total_ms,
+    });
+    Ok(resp)
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WaitForPredicate {
+    active_app: Option<String>,
+    control_name: Option<String>,
+    ocr_text: Option<String>,
+    #[serde(default)]
+    visual_change: bool,
+    source_frame_id: Option<u64>,
+    timeout_ms: Option<u64>,
+    poll_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WaitForRequest {
+    wait_for: WaitForPredicate,
+    #[serde(default = "default_true")]
+    include_image: bool,
+    #[serde(default)]
+    include_controls: bool,
+    #[serde(default)]
+    include_ocr_text: bool,
+    #[serde(default)]
+    include_windows: bool,
+    controls_mode: Option<String>,
+    #[serde(default)]
+    compact_controls: bool,
+    #[serde(default)]
+    diff_controls: bool,
+    #[serde(default)]
+    annotate: bool,
+    display_id: Option<i64>,
+    region: Option<NormRegion>,
+    session_id: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ActRequest {
@@ -1087,195 +1326,295 @@ fn handle_client(mut stream: TcpStream, state: Arc<DaemonState>) {
                     return;
                 }
             };
-            let obs_start = Instant::now();
-            let epoch = epoch_seq();
-            let active_app = front_app();
-            let monitor = resolve_monitor_bounds(display_id);
-            let resolved_display_id = display_id.unwrap_or_else(|| {
-                list_displays()
-                    .into_iter()
-                    .find(|d| d.bounds == monitor)
-                    .map(|d| d.id)
-                    .unwrap_or(0)
-            });
-
-            let mut resp = json!({
-                "ok": true,
-                "backend": "rust-c2",
-                "sessionId": raw_sid,
-                "epochSeq": epoch,
-                "displayId": resolved_display_id,
-                "activeApp": active_app,
-            });
-            let app_notes = notes_native::get_notes_for_app(&active_app);
-            if !app_notes.is_empty() {
-                resp["notes"] = json!(app_notes);
+            let params = ObserveParams {
+                include_image,
+                include_controls,
+                include_windows,
+                include_ocr,
+                annotate,
+                diff_controls_flag,
+                compact_controls,
+                controls_mode,
+                display_id,
+                region,
+            };
+            match build_observe_response(&state, raw_sid, &params) {
+                Ok(resp) => send_json(&mut stream, 200, "OK", &resp),
+                Err(e) => send_json(
+                    &mut stream,
+                    500,
+                    "Internal Server Error",
+                    &json!({ "ok": false, "error": e }),
+                ),
             }
-            let mut capture_ms = 0.0f64;
-            let mut encode_ms = 0.0f64;
-            let mut ocr_ms = 0.0f64;
-            let mut frame_id_opt: Option<u64> = None;
-            let mut captured_for_ocr = None;
-            let mut pending_raw_frame = None;
-            let defer_encode = include_image && include_controls && annotate && region.is_none();
-
-            if include_windows {
-                let (windows, windows_ms) = list_visible_windows();
-                resp["windows"] = serde_json::to_value(windows).unwrap_or(json!([]));
-                resp["windowsMs"] = json!(windows_ms);
+        }
+        ("POST", "/wait_for") => {
+            let req: WaitForRequest = match serde_json::from_slice(&body) {
+                Ok(r) => r,
+                Err(_) => {
+                    send_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &json!({ "ok": false, "error": "Invalid JSON body." }),
+                    );
+                    return;
+                }
+            };
+            let raw_sid = header_session
+                .as_deref()
+                .or(req.session_id.as_deref())
+                .unwrap_or("default");
+            if !valid_session_id(raw_sid) {
+                send_json(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    &json!({ "ok": false, "error": "Invalid sessionId." }),
+                );
+                return;
             }
-            if include_image {
-                match capture_screen_on(monitor, region, 1440) {
-                    Ok(frame) => {
-                        capture_ms = frame.capture_ms;
-                        let dhash = compute_dhash(&frame.bgra, frame.width, frame.height);
-                        let tile_dhashes =
-                            compute_tile_dhashes(&frame.bgra, frame.width, frame.height);
-                        let frame_id = next_frame_id();
-                        let captured_at_ms = state.push_frame(
-                            raw_sid,
-                            frame_id,
-                            epoch,
-                            resolved_display_id,
-                            dhash,
-                            tile_dhashes,
-                            frame.width,
-                            frame.height,
-                            frame.region,
-                        );
-                        frame_id_opt = Some(frame_id);
-                        resp["frameId"] = json!(frame_id);
-                        resp["capturedAt"] = json!(captured_at_ms);
-                        resp["width"] = json!(frame.width);
-                        resp["height"] = json!(frame.height);
-                        resp["captureMs"] = json!(frame.capture_ms);
-                        resp["dhash"] = json!(format!("{:016x}", dhash));
-                        if let Some(r) = frame.region {
-                            resp["region"] = serde_json::to_value(r).unwrap_or(Value::Null);
-                        }
-                        if !defer_encode {
-                            let t_enc = Instant::now();
-                            let encoded = if region.is_some() {
-                                encode_png_data_url(&frame.bgra, frame.width, frame.height)
-                            } else {
-                                encode_jpeg_data_url(&frame.bgra, frame.width, frame.height)
-                            };
-                            encode_ms = (t_enc.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0;
-                            if let Ok(url) = encoded {
-                                resp["imageDataUrl"] = json!(url);
-                            }
-                        }
-                        if include_ocr || defer_encode {
-                            if defer_encode {
-                                pending_raw_frame = Some(frame);
-                            } else {
-                                captured_for_ocr = Some(frame);
-                            }
-                        }
-                    }
-                    Err(e) => {
+            if let Some(ref r) = req.region {
+                if let Err(e) = r.validate() {
+                    send_json(
+                        &mut stream,
+                        400,
+                        "Bad Request",
+                        &json!({ "ok": false, "error": e }),
+                    );
+                    return;
+                }
+            }
+            let wf = &req.wait_for;
+            let want_app = wf
+                .active_app
+                .as_deref()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty());
+            let want_ctrl = wf
+                .control_name
+                .as_deref()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty());
+            let want_ocr = wf
+                .ocr_text
+                .as_deref()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty());
+            let want_visual = wf.visual_change;
+            if want_app.is_none() && want_ctrl.is_none() && want_ocr.is_none() && !want_visual {
+                send_json(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    &json!({
+                        "ok": false,
+                        "error": "waitFor requires at least one condition (activeApp, controlName, ocrText, or visualChange)."
+                    }),
+                );
+                return;
+            }
+            let timeout_ms = wf.timeout_ms.unwrap_or(5000);
+            if !(100..=15_000).contains(&timeout_ms) {
+                send_json(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    &json!({ "ok": false, "error": "waitFor.timeoutMs must be between 100 and 15000." }),
+                );
+                return;
+            }
+            let poll_ms = wf.poll_ms.unwrap_or(150);
+            if !(50..=1000).contains(&poll_ms) {
+                send_json(
+                    &mut stream,
+                    400,
+                    "Bad Request",
+                    &json!({ "ok": false, "error": "waitFor.pollMs must be between 50 and 1000." }),
+                );
+                return;
+            }
+            let start_epoch = epoch_seq();
+            let mut baseline_dhash: Option<u64> = None;
+            if want_visual {
+                if let Some(fid) = wf.source_frame_id {
+                    let Some(frame) = state.get_frame(raw_sid, fid) else {
                         send_json(
                             &mut stream,
-                            500,
-                            "Internal Server Error",
-                            &json!({ "ok": false, "error": e }),
+                            409,
+                            "Conflict",
+                            &json!({ "ok": false, "kind": "paused", "error": "waitFor sourceFrameId is unavailable." }),
+                        );
+                        return;
+                    };
+                    if frame.epoch != start_epoch || frame.captured_at.elapsed() > FRAME_TTL {
+                        send_json(
+                            &mut stream,
+                            409,
+                            "Conflict",
+                            &json!({ "ok": false, "kind": "paused", "error": "waitFor sourceFrameId expired." }),
                         );
                         return;
                     }
-                }
-            } else if include_ocr {
-                if let Ok(frame) = capture_screen_on(monitor, region, 1440) {
-                    capture_ms = frame.capture_ms;
-                    captured_for_ocr = Some(frame);
+                    baseline_dhash = Some(frame.dhash);
                 }
             }
-            if include_ocr {
-                let ocr_src = captured_for_ocr.as_ref().or(pending_raw_frame.as_ref());
-                let out = match ocr_src {
-                    Some(f) => ocr_native::recognize_bgra(&f.bgra, f.width, f.height, f.region, 80),
-                    None => ocr_native::OcrOutput {
-                        status: "capture_failed",
-                        items: Vec::new(),
-                        truncated: false,
-                        ocr_ms: 0.0,
-                    },
-                };
-                ocr_ms = out.ocr_ms;
-                resp["ocrStatus"] = json!(out.status);
-                resp["ocrText"] = serde_json::to_value(out.items).unwrap_or(json!([]));
-                if out.truncated {
-                    resp["ocrTruncated"] = json!(true);
+            let controls_mode = if req.controls_mode.as_deref() == Some("skeleton") {
+                "skeleton"
+            } else {
+                "interactive"
+            };
+            let params = ObserveParams {
+                include_image: req.include_image,
+                include_controls: req.include_controls,
+                include_windows: req.include_windows,
+                include_ocr: req.include_ocr_text,
+                annotate: req.annotate,
+                diff_controls_flag: req.diff_controls,
+                compact_controls: req.compact_controls,
+                controls_mode,
+                display_id: req.display_id,
+                region: req.region,
+            };
+            let monitor = resolve_monitor_bounds(req.display_id);
+            let started = Instant::now();
+            let mut attempts = 0u32;
+            let round_ms = |d: Duration| (d.as_secs_f64() * 1000.0 * 10.0).round() / 10.0;
+            let mut matched = false;
+            let mut stopped = false;
+
+            loop {
+                if epoch_seq() != start_epoch {
+                    stopped = true;
+                    break;
                 }
-            }
-            let mut controls_ms = 0.0f64;
-            if include_controls {
-                let prev_controls = if diff_controls_flag {
-                    latest_controls_for_session(raw_sid)
-                } else {
-                    None
-                };
-                let (controls, cms, truncated, lease_id) = snapshot_controls_for_session(
-                    raw_sid,
-                    96,
-                    epoch,
-                    frame_id_opt,
-                    controls_mode == "skeleton",
-                );
-                controls_ms = cms;
-                if defer_encode {
-                    if let Some(ref f) = pending_raw_frame {
-                        let t_enc = Instant::now();
-                        let encoded = if !controls.is_empty() {
-                            let boxes: Vec<SomBox> = controls
-                                .iter()
-                                .take(64)
-                                .enumerate()
-                                .map(|(i, c)| SomBox {
-                                    label_num: i + 1,
-                                    left: c.left,
-                                    top: c.top,
-                                    w: c.w,
-                                    h: c.h,
-                                })
-                                .collect();
-                            let som = annotate_som_bgra(&f.bgra, f.width, f.height, &boxes);
-                            resp["annotated"] = json!(true);
-                            encode_jpeg_data_url(&som, f.width, f.height)
-                        } else {
-                            encode_jpeg_data_url(&f.bgra, f.width, f.height)
-                        };
-                        encode_ms = (t_enc.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0;
-                        if let Ok(url) = encoded {
-                            resp["imageDataUrl"] = json!(url);
-                        }
+                attempts += 1;
+                let mut ok = true;
+                if let Some(ref target_app) = want_app {
+                    if !front_app().to_ascii_lowercase().contains(target_app) {
+                        ok = false;
                     }
                 }
-                resp["controlsReturned"] = json!(controls.len());
-                if compact_controls {
-                    resp["controlsCompact"] = json!(format_compact_controls(&controls));
+                if ok && want_ctrl.is_some() {
+                    let target_ctrl = want_ctrl.as_deref().unwrap();
+                    let (controls, _, _, _) = snapshot_controls_for_session(
+                        raw_sid,
+                        96,
+                        start_epoch,
+                        None,
+                        controls_mode == "skeleton",
+                    );
+                    if !controls
+                        .iter()
+                        .any(|c| c.name.to_ascii_lowercase().contains(target_ctrl))
+                    {
+                        ok = false;
+                    }
                 }
-                if let Some(prev) = prev_controls {
-                    resp["controlsDiff"] = serde_json::to_value(diff_controls(&prev, &controls))
-                        .unwrap_or(Value::Null);
+                let mut polled_frame = None;
+                if ok && (want_visual || want_ocr.is_some()) {
+                    if let Ok(f) = capture_screen_on(monitor, req.region, 1440) {
+                        polled_frame = Some(f);
+                    } else {
+                        ok = false;
+                    }
                 }
-                resp["controls"] = serde_json::to_value(controls).unwrap_or(json!([]));
-                resp["controlsMs"] = json!(cms);
-                resp["controlsTruncated"] = json!(truncated);
-                resp["controlsLeaseId"] = json!(lease_id);
-                resp["controlsMode"] = json!(controls_mode);
-                if let Some(fid) = frame_id_opt {
-                    resp["controlsFrameId"] = json!(fid);
+                if ok && want_visual {
+                    if let Some(ref f) = polled_frame {
+                        let dh = compute_dhash(&f.bgra, f.width, f.height);
+                        match baseline_dhash {
+                            None => {
+                                baseline_dhash = Some(dh);
+                                ok = false;
+                            }
+                            Some(base) => {
+                                ok = hamming_distance(base, dh) >= 3;
+                            }
+                        }
+                    } else {
+                        ok = false;
+                    }
+                }
+                if ok && want_ocr.is_some() {
+                    let target_ocr = want_ocr.as_deref().unwrap();
+                    if let Some(ref f) = polled_frame {
+                        let ocr = ocr_native::recognize_bgra(&f.bgra, f.width, f.height, f.region, 80);
+                        if !ocr
+                            .items
+                            .iter()
+                            .any(|item| item.text.to_ascii_lowercase().contains(target_ocr))
+                        {
+                            ok = false;
+                        }
+                    } else {
+                        ok = false;
+                    }
+                }
+                if epoch_seq() != start_epoch {
+                    stopped = true;
+                    break;
+                }
+                if ok {
+                    matched = true;
+                    break;
+                }
+                let elapsed = started.elapsed().as_millis() as u64;
+                if elapsed >= timeout_ms {
+                    break;
+                }
+                let mut remain = (timeout_ms - elapsed).min(poll_ms);
+                while remain > 0 {
+                    if epoch_seq() != start_epoch {
+                        stopped = true;
+                        break;
+                    }
+                    let slice = remain.min(25);
+                    thread::sleep(Duration::from_millis(slice));
+                    remain -= slice;
+                }
+                if stopped {
+                    break;
                 }
             }
-            let total_ms = (obs_start.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0;
-            resp["timings"] = json!({
-                "captureMs": capture_ms,
-                "encodeMs": encode_ms,
-                "ocrMs": ocr_ms,
-                "controlsMs": controls_ms,
-                "totalMs": total_ms,
-            });
-            send_json(&mut stream, 200, "OK", &resp);
+
+            if stopped {
+                send_json(
+                    &mut stream,
+                    200,
+                    "OK",
+                    &json!({
+                        "ok": false,
+                        "kind": "stopped",
+                        "backend": "rust-c2",
+                        "sessionId": raw_sid,
+                        "epochSeq": epoch_seq(),
+                        "waitFor": {
+                            "matched": false,
+                            "reason": "stopped",
+                            "attempts": attempts,
+                            "elapsedMs": round_ms(started.elapsed()),
+                        },
+                    }),
+                );
+                return;
+            }
+            match build_observe_response(&state, raw_sid, &params) {
+                Ok(mut resp) => {
+                    resp["waitFor"] = json!({
+                        "matched": matched,
+                        "reason": if matched { "matched" } else { "timeout" },
+                        "attempts": attempts,
+                        "elapsedMs": round_ms(started.elapsed()),
+                    });
+                    send_json(&mut stream, 200, "OK", &resp);
+                }
+                Err(e) => send_json(
+                    &mut stream,
+                    500,
+                    "Internal Server Error",
+                    &json!({ "ok": false, "error": e }),
+                ),
+            }
         }
         ("GET", "/notes") => {
             let Some(path) = notes_native::notes_file_path() else {
@@ -1881,6 +2220,113 @@ impl Drop for DaemonFileGuard {
     }
 }
 
+fn write_daemon_info(path: &PathBuf, port: u16, token: &str) {
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let info = json!({
+        "port": port,
+        "token": token,
+        "pid": std::process::id(),
+        "version": env!("CARGO_PKG_VERSION"),
+        "backend": "rust-c2",
+    });
+    let _ = fs::write(path, serde_json::to_string(&info).unwrap_or_default());
+}
+
+fn serve_loop(listener: TcpListener, state: Arc<DaemonState>, stop: Arc<AtomicBool>) {
+    let _ = listener.set_nonblocking(true);
+    while !stop.load(Ordering::Acquire) {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                let _ = stream.set_nonblocking(false);
+                let st = Arc::clone(&state);
+                thread::spawn(move || {
+                    handle_client(stream, st);
+                });
+            }
+            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(30));
+            }
+            Err(_) => {
+                if stop.load(Ordering::Acquire) {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(30));
+            }
+        }
+    }
+}
+
+pub struct EmbeddedDaemon {
+    port: u16,
+    stop: Arc<AtomicBool>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+impl EmbeddedDaemon {
+    #[allow(dead_code)]
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    #[allow(dead_code)]
+    pub fn is_running(&self) -> bool {
+        !self.stop.load(Ordering::Acquire)
+            && self.handle.as_ref().map(|h| !h.is_finished()).unwrap_or(false)
+    }
+
+    pub fn stop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        let _ = TcpStream::connect_timeout(
+            &std::net::SocketAddr::from(([127, 0, 0, 1], self.port)),
+            Duration::from_millis(50),
+        );
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+impl Drop for EmbeddedDaemon {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+pub fn start_embedded_daemon_at(info_path: Option<PathBuf>) -> Result<EmbeddedDaemon, String> {
+    let _ = start_raw_input_monitor();
+    let token = generate_token_hex()?;
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .map_err(|e| format!("Failed to bind daemon socket: {}", e))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| format!("Failed to read local addr: {}", e))?
+        .port();
+    let state = Arc::new(DaemonState::new(token.clone(), port));
+    if let Some(ref path) = info_path {
+        write_daemon_info(path, port, &token);
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_bg = Arc::clone(&stop);
+    let handle = thread::Builder::new()
+        .name("opensky-c2-daemon".to_string())
+        .spawn(move || {
+            let _guard = DaemonFileGuard(info_path);
+            serve_loop(listener, state, stop_bg);
+        })
+        .map_err(|e| format!("Failed to spawn embedded daemon: {}", e))?;
+    Ok(EmbeddedDaemon {
+        port,
+        stop,
+        handle: Some(handle),
+    })
+}
+
+pub fn start_embedded_daemon() -> Result<EmbeddedDaemon, String> {
+    start_embedded_daemon_at(daemon_info_path())
+}
+
 pub fn run_daemon() -> Result<(), String> {
     let _ = start_raw_input_monitor();
     let token = generate_token_hex()?;
@@ -1893,17 +2339,7 @@ pub fn run_daemon() -> Result<(), String> {
     let state = Arc::new(DaemonState::new(token.clone(), port));
     let info_path = daemon_info_path();
     if let Some(ref path) = info_path {
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let info = json!({
-            "port": port,
-            "token": token,
-            "pid": std::process::id(),
-            "version": env!("CARGO_PKG_VERSION"),
-            "backend": "rust-c2",
-        });
-        let _ = fs::write(path, serde_json::to_string(&info).unwrap_or_default());
+        write_daemon_info(path, port, &token);
     }
     let _guard = DaemonFileGuard(info_path);
     println!(
@@ -1911,15 +2347,8 @@ pub fn run_daemon() -> Result<(), String> {
         json!({ "ready": true, "port": port, "backend": "rust-c2" })
     );
     let _ = std::io::stdout().flush();
-    for incoming in listener.incoming() {
-        let Ok(stream) = incoming else {
-            continue;
-        };
-        let st = Arc::clone(&state);
-        thread::spawn(move || {
-            handle_client(stream, st);
-        });
-    }
+    let stop = Arc::new(AtomicBool::new(false));
+    serve_loop(listener, state, stop);
     Ok(())
 }
 
@@ -2188,5 +2617,63 @@ mod tests {
         assert!(!should_abort_mid_batch_window_change("hotkey", "type", 10, 20));
         assert!(!should_abort_mid_batch_window_change("click", "wait", 10, 20));
         assert!(!should_abort_mid_batch_window_change("click", "type", 10, 10));
+    }
+
+    #[test]
+    fn embedded_daemon_lifecycle_and_wait_for_endpoint() {
+        let dir = std::env::temp_dir().join(format!("opendive-emb-{}", std::process::id()));
+        let info_path = dir.join("native-daemon.json");
+        let mut daemon = start_embedded_daemon_at(Some(info_path.clone())).expect("start embedded");
+        assert!(daemon.is_running());
+        assert!(info_path.exists());
+        let raw = fs::read_to_string(&info_path).expect("read info");
+        let parsed: Value = serde_json::from_str(&raw).expect("parse info");
+        let port = parsed["port"].as_u64().unwrap() as u16;
+        let token = parsed["token"].as_str().unwrap().to_string();
+        let auth = format!("Bearer {token}");
+        assert_eq!(port, daemon.port());
+
+        // /health responds on embedded daemon
+        let (sh, bh) = send_http(port, "GET", "/health", &[("Authorization", &auth)], "");
+        assert_eq!(sh, 200);
+        assert_eq!(bh["backend"], "rust-c2");
+
+        // /wait_for rejects empty predicate
+        let (se, _) = send_http(
+            port,
+            "POST",
+            "/wait_for",
+            &[("Authorization", &auth)],
+            r#"{"waitFor":{},"includeImage":false}"#,
+        );
+        assert_eq!(se, 400);
+
+        // /wait_for times out cleanly when activeApp does not match
+        let (st, bt) = send_http(
+            port,
+            "POST",
+            "/wait_for",
+            &[("Authorization", &auth), ("X-Opensky-Session", "wf-test")],
+            r#"{"waitFor":{"activeApp":"__never_exists_xyz__","timeoutMs":120,"pollMs":50},"includeImage":false}"#,
+        );
+        assert_eq!(st, 200);
+        assert_eq!(bt["waitFor"]["matched"], false);
+        assert_eq!(bt["waitFor"]["reason"], "timeout");
+        assert!(bt["waitFor"]["attempts"].as_u64().unwrap() >= 1);
+
+        // /wait_for rejects unknown sourceFrameId with 409
+        let (sc, _) = send_http(
+            port,
+            "POST",
+            "/wait_for",
+            &[("Authorization", &auth), ("X-Opensky-Session", "wf-test")],
+            r#"{"waitFor":{"visualChange":true,"sourceFrameId":999999,"timeoutMs":120,"pollMs":50},"includeImage":false}"#,
+        );
+        assert_eq!(sc, 409);
+
+        daemon.stop();
+        assert!(!daemon.is_running());
+        assert!(!info_path.exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -1065,13 +1065,16 @@ mod tests {
         assert!(wait_interruptible_with(20, 42, || local_ep.load(Ordering::Acquire)).is_ok());
         assert!(wait_interruptible_with(50, 41, || local_ep.load(Ordering::Acquire)).is_err());
 
-        let ep_bg = std::sync::Arc::clone(&local_ep);
-        let t = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(15));
-            ep_bg.store(43, Ordering::Release);
-        });
-        assert!(wait_interruptible_with(200, 42, || local_ep.load(Ordering::Acquire)).is_err());
-        let _ = t.join();
+        let polls = std::sync::atomic::AtomicU32::new(0);
+        assert!(wait_interruptible_with(500, 42, || {
+            if polls.fetch_add(1, Ordering::AcqRel) >= 2 {
+                43
+            } else {
+                42
+            }
+        })
+        .is_err());
+        assert!(polls.load(Ordering::Acquire) >= 3);
 
         let displays = list_displays();
         assert!(!displays.is_empty());
