@@ -791,6 +791,7 @@ fn build_observe_response(
 pub(crate) struct WaitForPredicate {
     pub active_app: Option<String>,
     pub control_name: Option<String>,
+    pub control_query: Option<String>,
     pub ocr_text: Option<String>,
     #[serde(default)]
     pub visual_change: bool,
@@ -812,6 +813,7 @@ pub(crate) struct WaitForRequest {
     #[serde(default)]
     pub include_windows: bool,
     pub controls_mode: Option<String>,
+    pub control_query: Option<String>,
     #[serde(default)]
     pub compact_controls: bool,
     #[serde(default)]
@@ -1205,25 +1207,36 @@ pub(crate) fn exec_wait_for(
     let want_app = wf
         .active_app
         .as_deref()
-        .map(|s| s.trim().to_ascii_lowercase())
+        .map(|s| s.trim().to_lowercase())
         .filter(|s| !s.is_empty());
     let want_ctrl = wf
         .control_name
         .as_deref()
-        .map(|s| s.trim().to_ascii_lowercase())
+        .map(|s| s.trim().to_lowercase())
         .filter(|s| !s.is_empty());
+    let want_ctrl_query = wf
+        .control_query
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
     let want_ocr = wf
         .ocr_text
         .as_deref()
-        .map(|s| s.trim().to_ascii_lowercase())
+        .map(|s| s.trim().to_lowercase())
         .filter(|s| !s.is_empty());
     let want_visual = wf.visual_change;
-    if want_app.is_none() && want_ctrl.is_none() && want_ocr.is_none() && !want_visual {
+    if want_app.is_none()
+        && want_ctrl.is_none()
+        && want_ctrl_query.is_none()
+        && want_ocr.is_none()
+        && !want_visual
+    {
         return (
             400,
             json!({
                 "ok": false,
-                "error": "waitFor requires at least one condition (activeApp, controlName, ocrText, or visualChange)."
+                "error": "waitFor requires at least one condition (activeApp, controlName, controlQuery, ocrText, or visualChange)."
             }),
         );
     }
@@ -1274,7 +1287,12 @@ pub(crate) fn exec_wait_for(
         diff_controls_flag: req.diff_controls,
         compact_controls: req.compact_controls,
         controls_mode,
-        control_query: None,
+        control_query: req
+            .control_query
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from),
         display_id: req.display_id,
         region: req.region,
     };
@@ -1293,19 +1311,27 @@ pub(crate) fn exec_wait_for(
         attempts += 1;
         let mut ok = true;
         if let Some(ref target_app) = want_app {
-            if !front_app().to_ascii_lowercase().contains(target_app) {
+            if !front_app().to_lowercase().contains(target_app) {
                 ok = false;
             }
         }
-        if ok && want_ctrl.is_some() {
-            let target_ctrl = want_ctrl.as_deref().unwrap();
+        if ok && (want_ctrl.is_some() || want_ctrl_query.is_some()) {
             // Use side-effect-free probe_controls so polling does not pollute session leases/diffControls.
             let controls = probe_controls(96, controls_mode == "skeleton");
-            if !controls
-                .iter()
-                .any(|c| c.name.to_ascii_lowercase().contains(target_ctrl))
-            {
-                ok = false;
+            if let Some(target_ctrl) = want_ctrl.as_deref() {
+                if !controls
+                    .iter()
+                    .any(|c| c.name.to_lowercase().contains(target_ctrl))
+                {
+                    ok = false;
+                }
+            }
+            if ok {
+                if let Some(q) = want_ctrl_query.as_deref() {
+                    if filter_controls(&controls, q).is_empty() {
+                        ok = false;
+                    }
+                }
             }
         }
         let mut polled_frame = None;
@@ -1339,7 +1365,7 @@ pub(crate) fn exec_wait_for(
                 if !ocr
                     .items
                     .iter()
-                    .any(|item| item.text.to_ascii_lowercase().contains(target_ocr))
+                    .any(|item| item.text.to_lowercase().contains(target_ocr))
                 {
                     ok = false;
                 }
@@ -2919,6 +2945,18 @@ mod tests {
         assert_eq!(bt["waitFor"]["matched"], false);
         assert_eq!(bt["waitFor"]["reason"], "timeout");
         assert!(bt["waitFor"]["attempts"].as_u64().unwrap() >= 1);
+
+        // /wait_for accepts controlQuery as sole predicate and times out cleanly
+        let (stq, btq) = send_http(
+            port,
+            "POST",
+            "/wait_for",
+            &[("Authorization", &auth), ("X-Opensky-Session", "wf-q")],
+            r#"{"waitFor":{"controlQuery":"role:btn __never_exists_xyz__","timeoutMs":120,"pollMs":50},"includeImage":false}"#,
+        );
+        assert_eq!(stq, 200);
+        assert_eq!(btq["waitFor"]["matched"], false);
+        assert_eq!(btq["waitFor"]["reason"], "timeout");
 
         // /wait_for rejects unknown sourceFrameId with 409
         let (sc, _) = send_http(

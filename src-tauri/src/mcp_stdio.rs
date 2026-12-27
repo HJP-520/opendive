@@ -64,6 +64,7 @@ fn tool_definitions() -> Value {
                         "properties": {
                             "activeApp": { "type": "string" },
                             "controlName": { "type": "string" },
+                            "controlQuery": { "type": "string" },
                             "ocrText": { "type": "string" },
                             "visualChange": { "type": "boolean" },
                             "sourceFrameId": { "type": "integer", "minimum": 1 },

@@ -348,4 +348,40 @@ test("POST /wait_for supports match, multi-poll, timeout, epoch stop, and valida
   assert.equal(stopped.kind, "stopped");
   assert.equal(stopped.waitFor.matched, false);
   assert.equal(stopped.waitFor.reason, "stopped");
+
+  // State-aware waitFor.controlQuery polls until checkbox flips to checked.
+  let statePolls = 0;
+  const qFake = makeFakeController({
+    getRawControls: () => {
+      statePolls++;
+      return {
+        window: "win-1",
+        controls: [
+          {
+            id: "chk1",
+            role: "checkbox",
+            name: "Auto Save",
+            state: statePolls >= 2,
+            x: 100,
+            y: 100,
+            width: 120,
+            height: 30,
+          },
+        ],
+      };
+    },
+  });
+  const qRes = await qFake.controller.waitFor({
+    waitFor: {
+      controlQuery: "role:chk state:checked auto",
+      timeoutMs: 1200,
+      pollMs: 50,
+    },
+    includeImage: false,
+    includeControls: true,
+  });
+  assert.equal(qRes.waitFor.matched, true);
+  assert.equal(qRes.waitFor.reason, "matched");
+  assert.ok(qRes.waitFor.attempts >= 2);
+  assert.equal(qRes.controls[0].state, true);
 });

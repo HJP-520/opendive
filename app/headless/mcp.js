@@ -665,6 +665,11 @@ const TOOLS = [
               description:
                 "Case-insensitive substring expected in a UIA control name.",
             },
+            controlQuery: {
+              type: "string",
+              description:
+                "Semantic UIA filter (e.g. 'role:chk state:checked auto' or 'role:btn Save') expected to match at least one control.",
+            },
             ocrText: {
               type: "string",
               description:
@@ -1109,13 +1114,22 @@ function createHandlers({
         const hasControl =
           typeof waitFor.controlName === "string" &&
           waitFor.controlName.trim().length > 0;
+        const hasControlQuery =
+          typeof waitFor.controlQuery === "string" &&
+          waitFor.controlQuery.trim().length > 0;
         const hasOcr =
           typeof waitFor.ocrText === "string" &&
           waitFor.ocrText.trim().length > 0;
         const hasVisual = waitFor.visualChange === true;
-        if (!hasApp && !hasControl && !hasOcr && !hasVisual) {
+        if (
+          !hasApp &&
+          !hasControl &&
+          !hasControlQuery &&
+          !hasOcr &&
+          !hasVisual
+        ) {
           throw Error(
-            "waitFor requires at least one condition (activeApp, controlName, ocrText, or visualChange).",
+            "waitFor requires at least one condition (activeApp, controlName, controlQuery, ocrText, or visualChange).",
           );
         }
         if (

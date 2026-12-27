@@ -9,6 +9,7 @@ const {
   formatCompactControls,
   diffControlLists,
   filterControls,
+  publicControls,
 } = require("../frame-ring");
 const {
   annotateSomBgra,
@@ -1108,15 +1109,25 @@ function createMcpController(deps) {
       typeof spec.controlName === "string" && spec.controlName.trim()
         ? spec.controlName.trim().toLowerCase()
         : null;
+    const wantControlQuery =
+      typeof spec.controlQuery === "string" && spec.controlQuery.trim()
+        ? spec.controlQuery.trim()
+        : null;
     const wantOcr =
       typeof spec.ocrText === "string" && spec.ocrText.trim()
         ? spec.ocrText.trim().toLowerCase()
         : null;
     const wantVisual = spec.visualChange === true;
-    if (!wantApp && !wantControl && !wantOcr && !wantVisual) {
+    if (
+      !wantApp &&
+      !wantControl &&
+      !wantControlQuery &&
+      !wantOcr &&
+      !wantVisual
+    ) {
       throw Object.assign(
         Error(
-          "waitFor requires at least one condition (activeApp, controlName, ocrText, or visualChange).",
+          "waitFor requires at least one condition (activeApp, controlName, controlQuery, ocrText, or visualChange).",
         ),
         { status: 400 },
       );
@@ -1231,8 +1242,9 @@ function createMcpController(deps) {
         const currentApp = String(probeSnapshot?.activeApp || "").toLowerCase();
         if (!currentApp.includes(wantApp)) matched = false;
       }
-      if (matched && wantControl) {
+      if (matched && (wantControl || wantControlQuery)) {
         const bounds = guard.bounds();
+        const includeContainers = controlsMode === "skeleton";
         const snapOpts =
           controlsMode !== "interactive" ? { mode: controlsMode } : undefined;
         let items = [];
@@ -1242,17 +1254,27 @@ function createMcpController(deps) {
             : null;
           items =
             raw && bounds
-              ? controlMap(raw, bounds, false, {
-                  includeContainers: controlsMode === "skeleton",
-                })
+              ? controlMap(raw, bounds, false, { includeContainers })
               : [];
         } catch {}
-        const found = items.some((c) =>
-          String(c?.name || "")
-            .toLowerCase()
-            .includes(wantControl),
-        );
-        if (!found) matched = false;
+        if (
+          wantControl &&
+          !items.some((c) =>
+            String(c?.name || "")
+              .toLowerCase()
+              .includes(wantControl),
+          )
+        ) {
+          matched = false;
+        }
+        if (matched && wantControlQuery) {
+          const projected = publicControls(items, 96, {
+            includeContainers,
+          }).list;
+          if (!filterControls(projected, wantControlQuery).length) {
+            matched = false;
+          }
+        }
       }
       let currentShot = null;
       if (matched && (wantVisual || wantOcr)) {
