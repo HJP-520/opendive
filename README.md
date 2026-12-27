@@ -19,11 +19,12 @@
 
 | Area | OpenDive Enhancement |
 | --- | --- |
-| **MCP Server (10 tools)** | Full stdio MCP server (`bin/opensky-mcp.js`) with `X-Opensky-Session` multi-client isolation (`frameRing` & `controlLeases` per session, LRU cap 16, cross-session invalidation on mutation), `dryRun`, `sourceFrameId` freshness checks, skeleton/subtree drill-down, and `controlId` leases. |
+| **MCP Server (10 tools)** | Full stdio MCP server (`bin/opensky-mcp.js`) with `X-Opensky-Session` multi-client isolation (`frameRing` & `controlLeases` per session, LRU cap 16, cross-session invalidation on mutation), `dryRun`, `sourceFrameId` freshness checks, epoch-fenced `waitFor` (`POST /wait_for`), Set-of-Mark (`annotate=true`) with clean guard baseline, compact UIA digest (`~63.8%` byte reduction), semantic `diffControls`, skeleton/subtree drill-down, and `controlId` leases. |
 | **Native Windows Helper** | Persistent `OpenskyHelper.exe` (.NET Framework 4.x `csc.exe`) with cached `CacheRequest` & `RuntimeId`, UWP `CoreWindow` penetration, headless `Invoke` / `Toggle` / `Select` / `ExpandCollapse` / `ValuePattern.SetValue`, and `LargeObjectHeapCompactionMode.CompactOnce` working-set trimming. |
-| **Local WinRT OCR** | Zero-cost on-device OCR supporting `image=false&ocr=true` with ROI `region`, 2×2 overlapping tiled fallback, and 2× `HighQualityBicubic` upscale fallback for small text. |
+| **Local WinRT OCR** | Zero-cost on-device OCR supporting `image=false&ocr=true` with ROI `region`, 2×2 overlapping tiled fallback, and 2× upscale fallback for small text (plus pure-Rust 4 MB MTA WinRT OCR worker in Stage C2). |
+| **Agent Reliability & Memory** | Loop detector (1/2/3-step cycles + 3× visual stagnation), System-2 structured recovery advisor (8 deterministic strategies), OS-Copilot parameterized playbook library (`/playbooks`), UFO² bilingual app-specific shortcuts (`/shortcuts`), session scratchpad, and long-horizon trajectory compressor (`≥70%` compaction with secret/URL redaction). |
 | **Performance & Reliability** | In-process GDI `HALFTONE` capture, vectorized `Uint32Array` diff with caret-only filtering, Raw Input preemption resilience, UIPI checks, IME/modal guards, fractional-DPI rounding tolerance, and smoother floating-bar hover/shrink transitions. |
-| **Rust Stage C1/C2 (`src-tauri/`)** | Optional Tauri v2 + Direct2D pill shell and pure-Rust execution plane (`--daemon`, `--benchmark-c2`): `3.39 MB` release binary, `19.3 MB` working set, `BCryptGenRandom` event tag, atomic `EPOCH_SEQ` fencing, Raw Input monitor, GDI `HALFTONE` + ROI crop, `dHash` + `u32` diff, headless COM patterns, and fail-closed HTTP daemon. |
+| **Rust Stage C1/C2 (`src-tauri/`)** | Optional Tauri v2 + Direct2D pill shell with embedded daemon toggle, and pure-Rust execution plane (`--daemon`, `--mcp`, `--benchmark-c2`): `3.48 MB` release binary, `20.5 MB` working set, `DXGI` Desktop Duplication with automatic `GDI` fallback (`OPENSKY_CAPTURE=gdi` override), pure-Rust WinRT OCR, `1.2 ms` Set-of-Mark annotator, `focus_window`, clipboard-preserving CJK fast paste, `dHash` + 6×6 tile drift gate, headless COM patterns, and standalone stdio `--mcp` server (7 tools, zero Node.js required). |
 | **OpenCode Go & App Notes** | Adds OpenCode Go provider support (bring your own key) and persistent per-app short hints with process alias resolution (`app-notes`). |
 
 For compatibility with existing MCP clients and local configurations, the binary filename (`Opensky.exe`), user data folder (`%APPDATA%\Opensky`), and `opensky_*` MCP tool names are preserved.
@@ -71,22 +72,26 @@ Start-Process -FilePath "src-tauri\target\release\opensky-native.exe" `
   -ArgumentList "--benchmark-c2" -RedirectStandardOutput "benchmark-c2.json" -Wait -NoNewWindow
 ```
 
-Latest measured Windows x64 `--benchmark-c2` snapshot (`x86_64-pc-windows-gnu`, release LTO):
+Latest measured Windows x64 `--benchmark-c2` snapshot (`x86_64-pc-windows-gnu`, release LTO, `OPENSKY_CAPTURE=auto`):
 
 | Metric | Value |
 | --- | --- |
-| Binary size (`opensky-native.exe`) | `3.39 MB` |
-| Working Set RSS | `19.3 MB` |
-| Window enumeration (`15` windows) | `0.9 ms` |
-| `1440×960` GDI `HALFTONE` capture | `28.7 ms` |
-| `360×192` 1:1 physical ROI crop | `5.7 ms` |
-| `1440×960` `u32` same-frame diff | `3.0 ms` |
+| Binary size (`opensky-native.exe`) | `3.48 MB` |
+| Working Set RSS | `20.5 MB` |
+| Window enumeration (`14` windows) | `1.7 ms` |
+| `1440×960` warm desktop capture | `12.5 ms` |
+| `540×288` 1:1 physical ROI crop | `5.3 ms` |
+| Set-of-Mark bitmap annotator | `1.2 ms` |
+| `1440×960` `u32` same-frame diff | `4.7 ms` |
+| WinRT OCR (4 MB MTA worker) | `ok` (`8` lines on desktop sample) |
 
 ---
 
 ## MCP Integration
 
-Add OpenDive's stdio MCP server to any MCP-compatible client (keep `opensky_*` tool names as preserved):
+OpenDive supports three MCP modes (preserving `opensky_*` tool names):
+
+1. **Electron GUI Bridge (10 tools, interactive approvals):**
 
 ```json
 {
@@ -97,6 +102,36 @@ Add OpenDive's stdio MCP server to any MCP-compatible client (keep `opensky_*` t
       "env": {
         "OPENSKY_MCP_SESSION": "my-agent-client"
       }
+    }
+  }
+}
+```
+
+2. **Node MCP backed by Rust C2 Daemon (auto-launch supported):**
+
+```json
+{
+  "mcpServers": {
+    "opensky-c2": {
+      "command": "node",
+      "args": ["bin/opensky-mcp.js"],
+      "env": {
+        "OPENSKY_BACKEND": "rust-c2",
+        "OPENSKY_MCP_SESSION": "my-agent-client"
+      }
+    }
+  }
+}
+```
+
+3. **Standalone Pure-Rust Stdio MCP (7 tools, zero Node.js/Electron required, fail-closed on non-`none` effects):**
+
+```json
+{
+  "mcpServers": {
+    "opensky-native": {
+      "command": "src-tauri/target/release/opensky-native.exe",
+      "args": ["--mcp"]
     }
   }
 }
@@ -129,9 +164,9 @@ When `OPENSKY_MCP_SESSION` is omitted, each stdio MCP process generates an isola
 
 **OpenDive** 是基于 [saadkamal/opensky](https://github.com/saadkamal/opensky) 的 MIT 开源增强分支，面向 Windows 10/11 桌面环境深度优化：
 
-- **多客户端 MCP 隔离**：保留 `opensky_*` 工具名兼容现有客户端，新增 `X-Opensky-Session` 会话级 `frameRing` / `controlLeases` 隔离与写操作跨会话失效。
-- **常驻原生 helper 与 ROI OCR**：`OpenskyHelper.exe` 集成 UWP `CoreWindow` 穿透、无头 UIA 操作、`LOH` 内存压缩，以及带 2×2 分块和 2× 双三次上采样的本地 WinRT OCR。
-- **Rust Stage C1/C2 原生执行面（可选）**：位于 `src-tauri/`，`3.39 MB` 发布体积、`19.3 MB` 常驻内存，提供 Raw Input 物理抢占、UIPI 检查、GDI `HALFTONE`/ROI 采集与失败关闭的本地 `--daemon`。
+- **多客户端 MCP 与智能体可靠性**：保留 `opensky_*` 工具名兼容现有客户端，新增 `X-Opensky-Session` 会话隔离、Set-of-Mark 数字标注（`annotate=true`）、Epoch 围栏 `waitFor`、紧凑控件摘要（节省约 `63.8%` 字节）、循环检测、System-2 恢复建议、OS-Copilot Playbook 技能库、UFO² 双语应用快捷键与长程轨迹压缩。
+- **常驻原生 helper 与 ROI OCR**：`OpenskyHelper.exe` 集成 UWP `CoreWindow` 穿透、无头 UIA 操作、`LOH` 内存压缩，以及带 2×2 分块和 2× 上采样的本地 WinRT OCR。
+- **Rust Stage C1/C2 原生执行面（可选）**：位于 `src-tauri/`，`3.48 MB` 发布体积、`20.5 MB` 常驻内存，提供 DXGI 桌面复制（自动 GDI 回退与 `OPENSKY_CAPTURE=gdi` 切换）、纯 Rust 4 MB MTA WinRT OCR、1.2 ms SoM 标注、`focus_window`、保护非文本剪贴板的 CJK 快速粘贴，以及零 Node.js 依赖的原生 `--mcp` Stdio 服务。
 - **安全与构建**：默认不内置任何密钥、不开启官方自动覆盖更新；源码构建见上方 [Build from Source](#build-from-source)，安全模型与未签名提示见 [SECURITY.md](SECURITY.md)。
 
 ---

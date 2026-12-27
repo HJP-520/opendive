@@ -1,8 +1,10 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
+const { createMcpBridge } = require("../app/mcp-bridge");
 const {
   createPlaybookLibrary,
   confidence,
@@ -191,4 +193,111 @@ test("confidence scoring rewards successes, decays with age, and caps store size
     });
   }
   assert.equal(lib.stats().total, MAX_PLAYBOOKS);
+});
+
+test("mcp-bridge exposes /shortcuts and /playbooks with validation and secret rejection", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "opendive-pb-http-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const playbooks = createPlaybookLibrary(dir);
+  const bridge = createMcpBridge({
+    userDataDir: dir,
+    state: () => ({ busy: false, paused: false, version: "0.9.0" }),
+    submit: async () => {},
+    act: async () => ({ ok: true }),
+    halt: async () => {},
+    observe: async () => ({}),
+    notes: null,
+    playbooks,
+  });
+  await bridge.start();
+  t.after(() => bridge.close());
+  const info = JSON.parse(fs.readFileSync(bridge.filePath, "utf8"));
+
+  const call = (method, route, body = null) =>
+    new Promise((resolve, reject) => {
+      const payload = body ? JSON.stringify(body) : null;
+      const req = http.request(
+        {
+          host: "127.0.0.1",
+          port: info.port,
+          method,
+          path: route,
+          headers: {
+            Authorization: `Bearer ${info.token}`,
+            ...(payload
+              ? {
+                  "Content-Type": "application/json",
+                  "Content-Length": Buffer.byteLength(payload),
+                }
+              : {}),
+          },
+        },
+        (res) => {
+          const chunks = [];
+          res.on("data", (c) => chunks.push(c));
+          res.on("end", () =>
+            resolve({
+              status: res.statusCode,
+              data: JSON.parse(Buffer.concat(chunks).toString("utf8")),
+            }),
+          );
+        },
+      );
+      req.on("error", reject);
+      if (payload) req.write(payload);
+      req.end();
+    });
+
+  const sc = await call(
+    "GET",
+    `/shortcuts?app=vscode&query=${encodeURIComponent("命令面板")}`,
+  );
+  assert.equal(sc.status, 200);
+  assert.equal(sc.data.matched.text, "primary+shift+p");
+  assert.ok(sc.data.shortcuts.length >= 5);
+
+  const badSecret = await call("POST", "/playbooks", {
+    action: "save",
+    app: "vscode",
+    title: "Use sk-1234567890",
+    steps: [{ action: "wait", effect: "none" }],
+  });
+  assert.equal(badSecret.status, 400);
+
+  const saved = await call("POST", "/playbooks", {
+    action: "save",
+    app: "vscode",
+    title: "Find symbol",
+    tags: ["search"],
+    steps: [
+      { action: "press", text: "primary+p", effect: "none" },
+      { action: "type", text: "{{sym}}", effect: "none" },
+    ],
+  });
+  assert.equal(saved.status, 200);
+  const id = saved.data.playbook.id;
+
+  const listed = await call("GET", "/playbooks?app=code&query=search");
+  assert.equal(listed.status, 200);
+  assert.equal(listed.data.playbooks.length, 1);
+
+  const bound = await call("POST", "/playbooks", {
+    action: "bind",
+    id,
+    params: { sym: "daemon.rs" },
+  });
+  assert.equal(bound.status, 200);
+  assert.equal(bound.data.bound.steps[1].text, "daemon.rs");
+
+  const scored = await call("POST", "/playbooks", {
+    action: "recordOutcome",
+    id,
+    ok: true,
+  });
+  assert.equal(scored.status, 200);
+  assert.equal(scored.data.playbook.successCount, 1);
+
+  const removed = await call("POST", "/playbooks", { action: "remove", id });
+  assert.equal(removed.status, 200);
+  assert.equal(removed.data.removed, true);
 });

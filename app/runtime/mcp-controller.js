@@ -1297,6 +1297,7 @@ function createMcpController(deps) {
     observe,
     waitFor,
     notes,
+    playbooks: playbookLibrary,
     resolveControlSteps,
     previewSteps,
   };

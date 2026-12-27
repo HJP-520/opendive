@@ -5,6 +5,10 @@ const path = require("node:path");
 const { validate } = require("./commands");
 const { normalizeApp } = require("./app-notes");
 const { normalizeSessionId } = require("./runtime/session-manager");
+const {
+  resolveAppShortcut,
+  listAppShortcuts,
+} = require("./runtime/app-shortcuts");
 
 const MAX_BODY_BYTES = 32 * 1024;
 const MAX_TEXT_LENGTH = 2000;
@@ -119,6 +123,7 @@ function createMcpBridge({
   observe,
   waitFor = null,
   notes,
+  playbooks = null,
   diagnostics = null,
   workflows = null,
 }) {
@@ -594,6 +599,88 @@ function createMcpBridge({
       } catch (error) {
         const statusCode = error?.status || 500;
         return sendJson(res, statusCode, { ok: false, error: error.message });
+      }
+    }
+    if (req.method === "GET" && pathname === "/shortcuts") {
+      const app = url.searchParams.get("app") || "";
+      const q = url.searchParams.get("query") || "";
+      return sendJson(res, 200, {
+        ok: true,
+        app,
+        matched: q ? resolveAppShortcut(q, app) : null,
+        shortcuts: listAppShortcuts(app),
+      });
+    }
+    if (req.method === "GET" && pathname === "/playbooks") {
+      if (!playbooks) {
+        return sendJson(res, 501, {
+          ok: false,
+          error: "Playbooks are unavailable.",
+        });
+      }
+      try {
+        const app = url.searchParams.get("app") || undefined;
+        const q = url.searchParams.get("query") || "";
+        const list = q ? playbooks.match(app, q) : playbooks.list(app);
+        return sendJson(res, 200, {
+          ok: true,
+          playbooks: list,
+          stats: playbooks.stats(),
+        });
+      } catch (error) {
+        return sendJson(res, 400, { ok: false, error: error.message });
+      }
+    }
+    if (req.method === "POST" && pathname === "/playbooks") {
+      if (!playbooks) {
+        return sendJson(res, 501, {
+          ok: false,
+          error: "Playbooks are unavailable.",
+        });
+      }
+      let body;
+      try {
+        body = await readJson(req);
+      } catch (error) {
+        return sendJson(res, error.status || 400, {
+          ok: false,
+          error: error.message,
+        });
+      }
+      try {
+        const action = body.action;
+        if (action === "save") {
+          const playbook = playbooks.save(body);
+          return sendJson(res, 200, { ok: true, playbook });
+        }
+        if (action === "remove") {
+          return sendJson(res, 200, {
+            ok: true,
+            removed: playbooks.remove(body.id),
+          });
+        }
+        if (action === "recordOutcome") {
+          const playbook = playbooks.recordOutcome(body.id, {
+            ok: Boolean(body.ok),
+          });
+          if (!playbook) {
+            return sendJson(res, 404, {
+              ok: false,
+              error: "Playbook not found.",
+            });
+          }
+          return sendJson(res, 200, { ok: true, playbook });
+        }
+        if (action === "bind") {
+          const bound = playbooks.bind(body.id, body.params || {});
+          return sendJson(res, 200, { ok: true, bound });
+        }
+        return sendJson(res, 400, {
+          ok: false,
+          error: "Unsupported playbook action.",
+        });
+      } catch (error) {
+        return sendJson(res, 400, { ok: false, error: error.message });
       }
     }
     if (req.method === "GET" && pathname === "/notes") {

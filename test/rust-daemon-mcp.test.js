@@ -6,7 +6,11 @@ const os = require("node:os");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 const { createInterface } = require("node:readline");
-const { createMcpServer, defaultDaemonFile } = require("../app/headless/mcp");
+const {
+  createMcpServer,
+  defaultDaemonFile,
+  defaultNativePath,
+} = require("../app/headless/mcp");
 
 function resolveNativeExe() {
   const candidates = [
@@ -22,6 +26,69 @@ function resolveNativeExe() {
   ];
   return candidates.find((p) => fs.existsSync(p)) || null;
 }
+
+test("defaultNativePath honors OPENSKY_NATIVE_PATH and falls back cleanly", () => {
+  assert.equal(
+    defaultNativePath("win32", { OPENSKY_NATIVE_PATH: "D:\\my-native.exe" }),
+    "D:\\my-native.exe",
+  );
+  assert.equal(defaultNativePath("linux", {}), "opensky-native");
+  assert.match(
+    defaultNativePath("win32", {
+      LOCALAPPDATA: "C:\\Users\\demo\\AppData\\Local",
+    }),
+    /opensky-native\.exe$/i,
+  );
+});
+
+test("rust-c2 autoLaunch spawns daemon and waits for readiness", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "opendive-c2-launch-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const daemonFile = path.join(dir, "native-daemon.json");
+  const token = "b".repeat(64);
+  let spawnedArgs = null;
+  let server = null;
+
+  const mcp = createMcpServer({
+    backend: "rust-c2",
+    daemonFile,
+    nativePath: "opensky-native",
+    env: {},
+    spawnDaemon: (exe, args) => {
+      spawnedArgs = { exe, args };
+      server = http.createServer((req, res) => {
+        if (req.headers.authorization !== `Bearer ${token}`) {
+          res.writeHead(401);
+          res.end(JSON.stringify({ ok: false }));
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            ok: true,
+            backend: "rust-c2",
+            diagnostics: { backend: "rust-c2" },
+          }),
+        );
+      });
+      server.listen(0, "127.0.0.1", () => {
+        fs.writeFileSync(
+          daemonFile,
+          JSON.stringify({ port: server.address().port, token }),
+        );
+      });
+    },
+  });
+  t.after(() => server?.close());
+
+  const launched = await mcp.handlers.opensky_gui_launch({ waitMs: 3000 });
+  assert.equal(launched.ok, true);
+  assert.equal(launched.launched, true);
+  assert.deepEqual(spawnedArgs, { exe: "opensky-native", args: ["--daemon"] });
+
+  const status = await mcp.handlers.opensky_status({ diagnostics: true });
+  assert.equal(status.rustDaemonRunning, true);
+});
 
 test("defaultDaemonFile honors OPENSKY_DAEMON_FILE and APPDATA", () => {
   assert.equal(

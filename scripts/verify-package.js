@@ -60,6 +60,7 @@ module.exports = async ({
     "/app/controls/windows.js",
     "/app/controls/windows-helper.cs",
     "/app/controls/win-capture.js",
+    "/app/controls/som-annotator.js",
     "/app/proxy.js",
     "/app/label-worker.js",
     "/app/acting-lock.js",
@@ -79,6 +80,12 @@ module.exports = async ({
     "/app/runtime/session-bus.js",
     "/app/runtime/resource-guard.js",
     "/app/runtime/session-manager.js",
+    "/app/runtime/loop-detector.js",
+    "/app/runtime/session-memory.js",
+    "/app/runtime/playbook-library.js",
+    "/app/runtime/app-shortcuts.js",
+    "/app/runtime/recovery-advisor.js",
+    "/app/runtime/trajectory-compressor.js",
     "/app/runtime/mcp-controller.js",
   ]) {
     if (!entries.includes(file))

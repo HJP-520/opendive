@@ -69,6 +69,33 @@ function defaultGuiPath(platform = process.platform, env = process.env) {
   return "opensky";
 }
 
+function defaultNativePath(platform = process.platform, env = process.env) {
+  if (env.OPENSKY_NATIVE_PATH) return env.OPENSKY_NATIVE_PATH;
+  if (platform === "win32") {
+    const localAppData =
+      env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+    const installed = path.join(
+      localAppData,
+      "Programs",
+      "opensky",
+      "opensky-native.exe",
+    );
+    const candidates = [
+      path.resolve(
+        __dirname,
+        "../../src-tauri/target/x86_64-pc-windows-gnu/release/opensky-native.exe",
+      ),
+      path.resolve(
+        __dirname,
+        "../../src-tauri/target/release/opensky-native.exe",
+      ),
+      installed,
+    ];
+    return candidates.find((p) => fs.existsSync(p)) || installed;
+  }
+  return "opensky-native";
+}
+
 function defaultBridgeFile(platform = process.platform, env = process.env) {
   if (env.OPENSKY_BRIDGE_FILE) return env.OPENSKY_BRIDGE_FILE;
   if (platform === "win32") {
@@ -711,6 +738,16 @@ function createHandlers({
   sessionId: defaultSessionId = null,
   backend = env.OPENSKY_BACKEND || "electron",
   daemonFile = defaultDaemonFile(platform, env),
+  nativePath = defaultNativePath(platform, env),
+  spawnDaemon = (exe, args) => {
+    const child = spawn(exe, args, {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    child.unref();
+    return child;
+  },
 } = {}) {
   const normalizedDefaultSession = normalizeSessionId(defaultSessionId);
   const useRustDaemon = String(backend).toLowerCase() === "rust-c2";
@@ -723,8 +760,18 @@ function createHandlers({
     const existing = await liveEndpoint();
     if (existing) return { launched: false, ...existing };
     if (useRustDaemon) {
+      if (path.isAbsolute(nativePath) && !fs.existsSync(nativePath)) {
+        throw Error(`Rust C2 executable not found at ${nativePath}`);
+      }
+      spawnDaemon(nativePath, ["--daemon"]);
+      const deadline = Date.now() + Math.max(1000, Math.min(60000, waitMs));
+      while (Date.now() < deadline) {
+        await delay(150);
+        const ready = await liveDaemon(daemonFile);
+        if (ready) return { launched: true, ...ready };
+      }
       throw Error(
-        `Rust C2 daemon is not running (expected ${daemonFile}). Start opensky-native.exe --daemon first.`,
+        `Rust C2 daemon did not expose ${daemonFile} before timeout.`,
       );
     }
     if (path.isAbsolute(guiPath) && !fs.existsSync(guiPath)) {
@@ -745,14 +792,11 @@ function createHandlers({
   async function ensureBridge(autoLaunch) {
     const existing = await liveEndpoint();
     if (existing) return { bridge: existing, launched: false };
-    if (useRustDaemon) {
-      throw Error(
-        `Rust C2 daemon is not running (expected ${daemonFile}). Start opensky-native.exe --daemon first.`,
-      );
-    }
     if (!autoLaunch) {
       throw Error(
-        "Opensky GUI is not running. Start it with opensky_gui_launch or pass autoLaunch=true.",
+        useRustDaemon
+          ? `Rust C2 daemon is not running (expected ${daemonFile}). Start it with opensky_gui_launch or pass autoLaunch=true.`
+          : "Opensky GUI is not running. Start it with opensky_gui_launch or pass autoLaunch=true.",
       );
     }
     const started = await launchAndWait(15000);
@@ -1347,5 +1391,6 @@ module.exports = {
   defaultBridgeFile,
   defaultDaemonFile,
   defaultGuiPath,
+  defaultNativePath,
   runCliProcess,
 };
