@@ -35,6 +35,26 @@ test("buttons that pay, send or delete ask, whatever the model says", () => {
     assert.equal(cost(click("none"), { item: item(name) }), kind, name);
 });
 
+test("NFC normalization, Hebrew action verbs, and harmless cookie banners match upstream #965", () => {
+  assert.equal(named("Lo\u0308schen"), "delete");
+  for (const [label, kind] of [
+    ["שלם", "pay"],
+    ["מחק", "delete"],
+    ["שלח", "send"],
+    ["העבר", "move"],
+    ["אפשר גישה", "agree"],
+  ]) {
+    assert.equal(cost(click("none"), { item: item(label) }), kind, label);
+  }
+  for (const benign of [
+    "Allow all cookies",
+    "允许所有 Cookie",
+    "אפשר עוגיות",
+  ]) {
+    assert.equal(cost(click("none"), { item: item(benign) }), null, benign);
+  }
+});
+
 test("listitem names are treated as content rather than commands in cost()", () => {
   const li = { name: "Delete notes.txt", role: "listitem" };
   assert.equal(cost(click("none"), { item: li }), null);

@@ -379,13 +379,16 @@ pub fn capture_screen_on(
             .as_bool()
         };
         let pixel_count = (dst_w as usize) * (dst_h as usize);
-        let mut bgra = vec![0u8; pixel_count * 4];
+        let byte_len = pixel_count * 4;
+        let mut bgra: Vec<u8> = Vec::with_capacity(byte_len);
         if blit_ok {
-            std::ptr::copy_nonoverlapping(bits_ptr, bgra.as_mut_ptr(), bgra.len());
-            let words = std::slice::from_raw_parts_mut(bgra.as_mut_ptr() as *mut u32, pixel_count);
-            for p in words.iter_mut() {
-                *p |= 0xFF00_0000;
+            let src_u32 = bits_ptr as *const u32;
+            let dst_u32 = bgra.as_mut_ptr() as *mut u32;
+            for i in 0..pixel_count {
+                let px = std::ptr::read_unaligned(src_u32.add(i)) | 0xFF00_0000;
+                std::ptr::write_unaligned(dst_u32.add(i), px);
             }
+            bgra.set_len(byte_len);
         }
         drop(cache_guard);
         ReleaseDC(HWND::default(), screen_dc);

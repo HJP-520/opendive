@@ -434,6 +434,7 @@ fn run_benchmark_c2() {
         "controlsTruncated": snap.truncated,
         "captureOk": cap_ok,
         "captureBackend": cap_backend,
+        "dxgiFallbackReason": dxgi_capture::last_fallback_reason(),
         "captureWidth": cap_w,
         "captureHeight": cap_h,
         "captureMs": cap_ms,

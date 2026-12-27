@@ -42,8 +42,23 @@ unsafe impl Send for DxgiState {}
 
 static DXGI_STATE: OnceLock<Mutex<Option<DxgiState>>> = OnceLock::new();
 static DXGI_COOLDOWN_UNTIL: OnceLock<Mutex<Option<std::time::Instant>>> = OnceLock::new();
+static DXGI_LAST_FALLBACK: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 static DXGI_META_STREAK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 const DXGI_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(30);
+
+fn dxgi_fallback_slot() -> &'static Mutex<Option<String>> {
+    DXGI_LAST_FALLBACK.get_or_init(|| Mutex::new(None))
+}
+
+fn record_fallback(reason: impl Into<String>) {
+    if let Ok(mut g) = dxgi_fallback_slot().lock() {
+        *g = Some(reason.into());
+    }
+}
+
+pub fn last_fallback_reason() -> Option<String> {
+    dxgi_fallback_slot().lock().ok().and_then(|g| g.clone())
+}
 
 fn dxgi_disabled_by_env() -> bool {
     std::env::var("OPENSKY_CAPTURE")
@@ -83,6 +98,9 @@ pub fn release_dxgi_surface() {
     }
     if let Ok(mut g) = dxgi_cooldown().lock() {
         *g = None;
+    }
+    if let Ok(mut f) = dxgi_fallback_slot().lock() {
+        *f = None;
     }
 }
 
@@ -131,9 +149,11 @@ pub fn crop_and_scale_bgra(
         for y in 0..rh {
             let s_off = ((ry + y) * sw + rx) * 4;
             let d_off = y * rw * 4;
-            out[d_off..d_off + rw * 4].copy_from_slice(&src[s_off..s_off + rw * 4]);
-            for x in 0..rw {
-                out[d_off + x * 4 + 3] = 255;
+            let src_row = &src[s_off..s_off + rw * 4];
+            let dst_row = &mut out[d_off..d_off + rw * 4];
+            for (sc, dc) in src_row.chunks_exact(4).zip(dst_row.chunks_exact_mut(4)) {
+                let px = u32::from_ne_bytes([sc[0], sc[1], sc[2], sc[3]]) | 0xFF00_0000;
+                dc.copy_from_slice(&px.to_ne_bytes());
             }
         }
         return (out, dst_w as u32, dst_h as u32);
@@ -147,16 +167,18 @@ pub fn crop_and_scale_bgra(
         let sy_fp = (dy as u64) * step_y;
         let y0 = ry + ((sy_fp >> 16) as usize).min(rh - 1);
         let row_off = y0 * sw * 4;
-        let mut dst_off = dy * dst_w * 4;
-        for dx in 0..dst_w {
+        let dst_row = &mut out[dy * dst_w * 4..(dy + 1) * dst_w * 4];
+        for (dx, dc) in dst_row.chunks_exact_mut(4).enumerate() {
             let sx_fp = (dx as u64) * step_x;
             let x0 = rx + ((sx_fp >> 16) as usize).min(rw - 1);
             let s_off = row_off + x0 * 4;
-            out[dst_off] = src[s_off];
-            out[dst_off + 1] = src[s_off + 1];
-            out[dst_off + 2] = src[s_off + 2];
-            out[dst_off + 3] = 255;
-            dst_off += 4;
+            let px = u32::from_ne_bytes([
+                src[s_off],
+                src[s_off + 1],
+                src[s_off + 2],
+                src[s_off + 3],
+            ]) | 0xFF00_0000;
+            dc.copy_from_slice(&px.to_ne_bytes());
         }
     }
     (out, dst_w as u32, dst_h as u32)
@@ -237,9 +259,11 @@ pub fn try_capture_dxgi(
         return Err("Invalid monitor dimensions.".to_string());
     }
     if dxgi_disabled_by_env() {
+        record_fallback("dxgi_disabled_env");
         return Err("dxgi_disabled_env".to_string());
     }
     if in_dxgi_cooldown() {
+        record_fallback("dxgi_cooldown");
         return Err("dxgi_cooldown".to_string());
     }
     let mut guard = dxgi_state()
@@ -255,6 +279,7 @@ pub fn try_capture_dxgi(
         let state = match unsafe { init_dxgi_for_monitor(monitor) } {
             Ok(s) => s,
             Err(e) => {
+                record_fallback(e.clone());
                 set_dxgi_cooldown();
                 return Err(e);
             }
@@ -263,26 +288,178 @@ pub fn try_capture_dxgi(
     }
 
     let state = guard.as_mut().unwrap();
+    let max_attempts = if state.last_bgra.is_some() { 1 } else { 3 };
     let timeout_ms = if state.last_bgra.is_some() { 0 } else { 32 };
-    let mut frame_info = DXGI_OUTDUPL_FRAME_INFO::default();
-    let mut desktop_res = None;
-    let acquire = unsafe {
-        state
-            .duplication
-            .AcquireNextFrame(timeout_ms, &mut frame_info, &mut desktop_res)
-    };
+    for attempt in 0..max_attempts {
+        let mut frame_info = DXGI_OUTDUPL_FRAME_INFO::default();
+        let mut desktop_res = None;
+        let acquire = unsafe {
+            state
+                .duplication
+                .AcquireNextFrame(timeout_ms, &mut frame_info, &mut desktop_res)
+        };
 
-    match acquire {
-        Ok(()) => {
-            // LastPresentTime == 0 indicates a cursor/metadata-only frame, NOT a new desktop image.
-            if frame_info.LastPresentTime == 0 {
+        match acquire {
+            Ok(()) => {
+                // LastPresentTime == 0 indicates a cursor/metadata-only frame, NOT a new desktop image.
+                if frame_info.LastPresentTime == 0 {
+                    unsafe {
+                        let _ = state.duplication.ReleaseFrame();
+                    }
+                    if let Some(ref cached) = state.last_bgra {
+                        let (bgra, width, height) =
+                            crop_and_scale_bgra(cached, state.out_w, state.out_h, region, max_dim);
+                        if width > 0 && height > 0 {
+                            record_fallback_clear();
+                            return Ok(DxgiFrame {
+                                width,
+                                height,
+                                bgra,
+                                unchanged: true,
+                            });
+                        }
+                    }
+                    if attempt + 1 < max_attempts {
+                        continue;
+                    }
+                    if DXGI_META_STREAK.fetch_add(1, std::sync::atomic::Ordering::AcqRel) >= 1 {
+                        DXGI_META_STREAK.store(0, std::sync::atomic::Ordering::Release);
+                        *guard = None;
+                        set_dxgi_cooldown();
+                    }
+                    record_fallback("dxgi_metadata_only");
+                    return Err("dxgi_metadata_only".to_string());
+                }
+                DXGI_META_STREAK.store(0, std::sync::atomic::Ordering::Release);
+                let result = (|| -> Result<(Vec<u8>, u32, u32), String> {
+                    let res = desktop_res.ok_or_else(|| "DXGI desktop resource null.".to_string())?;
+                    let tex: ID3D11Texture2D = res
+                        .cast()
+                        .map_err(|e| format!("DXGI texture cast failed: {e}"))?;
+                    let mut desc = D3D11_TEXTURE2D_DESC::default();
+                    unsafe { tex.GetDesc(&mut desc) };
+                    if desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM {
+                        return Err("Unsupported DXGI pixel format.".to_string());
+                    }
+                    let tw = desc.Width;
+                    let th = desc.Height;
+                    if tw == 0 || th == 0 {
+                        return Err("DXGI texture has zero size.".to_string());
+                    }
+                    let need_staging = match state.staging.as_ref() {
+                        Some((sw, sh, _)) => *sw != tw || *sh != th,
+                        None => true,
+                    };
+                    if need_staging {
+                        let sdesc = D3D11_TEXTURE2D_DESC {
+                            Width: tw,
+                            Height: th,
+                            MipLevels: 1,
+                            ArraySize: 1,
+                            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                            Usage: D3D11_USAGE_STAGING,
+                            BindFlags: 0,
+                            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                            MiscFlags: 0,
+                        };
+                        let mut stg = None;
+                        unsafe {
+                            state
+                                .device
+                                .CreateTexture2D(&sdesc, None, Some(&mut stg))
+                                .map_err(|e| format!("CreateTexture2D staging failed: {e}"))?;
+                        }
+                        let stg = stg.ok_or_else(|| "Staging texture null.".to_string())?;
+                        state.staging = Some((tw, th, stg));
+                    }
+                    let (_, _, ref stg) = *state.staging.as_ref().unwrap();
+                    let stg_res: ID3D11Resource = stg
+                        .cast()
+                        .map_err(|e| format!("Staging cast failed: {e}"))?;
+                    let src_res: ID3D11Resource = tex
+                        .cast()
+                        .map_err(|e| format!("Source cast failed: {e}"))?;
+                    unsafe {
+                        state.context.CopyResource(&stg_res, &src_res);
+                    }
+                    let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+                    unsafe {
+                        state
+                            .context
+                            .Map(&stg_res, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                            .map_err(|e| format!("Map staging failed: {e}"))?;
+                    }
+                    let row_bytes = (tw as usize) * 4;
+                    let pitch = mapped.RowPitch as usize;
+                    let needed = row_bytes * (th as usize);
+                    let had_prev = state.last_bgra.is_some();
+                    let mut full = state.last_bgra.take().unwrap_or_default();
+                    if full.len() != needed {
+                        full.resize(needed, 0);
+                    }
+                    if !mapped.pData.is_null() && pitch >= row_bytes {
+                        let base = mapped.pData as *const u8;
+                        for y in 0..(th as usize) {
+                            let src_row = unsafe {
+                                std::slice::from_raw_parts(base.add(y * pitch), row_bytes)
+                            };
+                            let dst_off = y * row_bytes;
+                            full[dst_off..dst_off + row_bytes].copy_from_slice(src_row);
+                        }
+                    }
+                    unsafe {
+                        state.context.Unmap(&stg_res, 0);
+                    }
+                    // Guard against uninitialized all-black first frame on hybrid-GPU / fresh dup sessions.
+                    if !had_prev {
+                        let total_px = (tw as usize) * (th as usize);
+                        let stride = (total_px / 64).max(1);
+                        let mut any_lit = false;
+                        for i in (0..total_px).step_by(stride).take(64) {
+                            let off = i * 4;
+                            if full[off] != 0 || full[off + 1] != 0 || full[off + 2] != 0 {
+                                any_lit = true;
+                                break;
+                            }
+                        }
+                        if !any_lit {
+                            return Err("dxgi_blank_initial_frame".to_string());
+                        }
+                    }
+                    state.out_w = tw;
+                    state.out_h = th;
+                    let (out, ow, oh) = crop_and_scale_bgra(&full, tw, th, region, max_dim);
+                    state.last_bgra = Some(full);
+                    Ok((out, ow, oh))
+                })();
                 unsafe {
                     let _ = state.duplication.ReleaseFrame();
                 }
+                match result {
+                    Ok((bgra, width, height)) => {
+                        record_fallback_clear();
+                        return Ok(DxgiFrame {
+                            width,
+                            height,
+                            bgra,
+                            unchanged: false,
+                        });
+                    }
+                    Err(e) => {
+                        record_fallback(e.clone());
+                        *guard = None;
+                        set_dxgi_cooldown();
+                        return Err(e);
+                    }
+                }
+            }
+            Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => {
                 if let Some(ref cached) = state.last_bgra {
                     let (bgra, width, height) =
                         crop_and_scale_bgra(cached, state.out_w, state.out_h, region, max_dim);
                     if width > 0 && height > 0 {
+                        record_fallback_clear();
                         return Ok(DxgiFrame {
                             width,
                             height,
@@ -291,147 +468,25 @@ pub fn try_capture_dxgi(
                         });
                     }
                 }
-                if DXGI_META_STREAK.fetch_add(1, std::sync::atomic::Ordering::AcqRel) >= 1 {
-                    DXGI_META_STREAK.store(0, std::sync::atomic::Ordering::Release);
-                    *guard = None;
-                    set_dxgi_cooldown();
-                }
-                return Err("dxgi_metadata_only".to_string());
+                record_fallback("dxgi_timeout");
+                return Err("dxgi_timeout".to_string());
             }
-            DXGI_META_STREAK.store(0, std::sync::atomic::Ordering::Release);
-            let result = (|| -> Result<(Vec<u8>, u32, u32), String> {
-                let res = desktop_res.ok_or_else(|| "DXGI desktop resource null.".to_string())?;
-                let tex: ID3D11Texture2D = res
-                    .cast()
-                    .map_err(|e| format!("DXGI texture cast failed: {e}"))?;
-                let mut desc = D3D11_TEXTURE2D_DESC::default();
-                unsafe { tex.GetDesc(&mut desc) };
-                if desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM {
-                    return Err("Unsupported DXGI pixel format.".to_string());
-                }
-                let tw = desc.Width;
-                let th = desc.Height;
-                if tw == 0 || th == 0 {
-                    return Err("DXGI texture has zero size.".to_string());
-                }
-                let need_staging = match state.staging.as_ref() {
-                    Some((sw, sh, _)) => *sw != tw || *sh != th,
-                    None => true,
-                };
-                if need_staging {
-                    let sdesc = D3D11_TEXTURE2D_DESC {
-                        Width: tw,
-                        Height: th,
-                        MipLevels: 1,
-                        ArraySize: 1,
-                        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-                        Usage: D3D11_USAGE_STAGING,
-                        BindFlags: 0,
-                        CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-                        MiscFlags: 0,
-                    };
-                    let mut stg = None;
-                    unsafe {
-                        state
-                            .device
-                            .CreateTexture2D(&sdesc, None, Some(&mut stg))
-                            .map_err(|e| format!("CreateTexture2D staging failed: {e}"))?;
-                    }
-                    let stg = stg.ok_or_else(|| "Staging texture null.".to_string())?;
-                    state.staging = Some((tw, th, stg));
-                }
-                let (_, _, ref stg) = *state.staging.as_ref().unwrap();
-                let stg_res: ID3D11Resource = stg
-                    .cast()
-                    .map_err(|e| format!("Staging cast failed: {e}"))?;
-                let src_res: ID3D11Resource = tex
-                    .cast()
-                    .map_err(|e| format!("Source cast failed: {e}"))?;
-                unsafe {
-                    state.context.CopyResource(&stg_res, &src_res);
-                }
-                let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-                unsafe {
-                    state
-                        .context
-                        .Map(&stg_res, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
-                        .map_err(|e| format!("Map staging failed: {e}"))?;
-                }
-                let row_bytes = (tw as usize) * 4;
-                let pitch = mapped.RowPitch as usize;
-                let mut full = vec![0u8; row_bytes * (th as usize)];
-                if !mapped.pData.is_null() && pitch >= row_bytes {
-                    let base = mapped.pData as *const u8;
-                    for y in 0..(th as usize) {
-                        let src_row =
-                            unsafe { std::slice::from_raw_parts(base.add(y * pitch), row_bytes) };
-                        let dst_off = y * row_bytes;
-                        full[dst_off..dst_off + row_bytes].copy_from_slice(src_row);
-                    }
-                }
-                unsafe {
-                    state.context.Unmap(&stg_res, 0);
-                }
-                // Guard against uninitialized all-black first frame on hybrid-GPU / fresh dup sessions.
-                if state.last_bgra.is_none() {
-                    let total_px = (tw as usize) * (th as usize);
-                    let stride = (total_px / 64).max(1);
-                    let mut any_lit = false;
-                    for i in (0..total_px).step_by(stride).take(64) {
-                        let off = i * 4;
-                        if full[off] != 0 || full[off + 1] != 0 || full[off + 2] != 0 {
-                            any_lit = true;
-                            break;
-                        }
-                    }
-                    if !any_lit {
-                        return Err("dxgi_blank_initial_frame".to_string());
-                    }
-                }
-                state.out_w = tw;
-                state.out_h = th;
-                let (out, ow, oh) = crop_and_scale_bgra(&full, tw, th, region, max_dim);
-                state.last_bgra = Some(full);
-                Ok((out, ow, oh))
-            })();
-            unsafe {
-                let _ = state.duplication.ReleaseFrame();
-            }
-            match result {
-                Ok((bgra, width, height)) => Ok(DxgiFrame {
-                    width,
-                    height,
-                    bgra,
-                    unchanged: false,
-                }),
-                Err(e) => {
-                    *guard = None;
-                    set_dxgi_cooldown();
-                    Err(e)
-                }
+            Err(e) => {
+                let msg = format!("AcquireNextFrame failed: {e}");
+                record_fallback(msg.clone());
+                *guard = None;
+                set_dxgi_cooldown();
+                return Err(msg);
             }
         }
-        Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => {
-            if let Some(ref cached) = state.last_bgra {
-                let (bgra, width, height) =
-                    crop_and_scale_bgra(cached, state.out_w, state.out_h, region, max_dim);
-                if width > 0 && height > 0 {
-                    return Ok(DxgiFrame {
-                        width,
-                        height,
-                        bgra,
-                        unchanged: true,
-                    });
-                }
-            }
-            Err("dxgi_timeout".to_string())
-        }
-        Err(e) => {
-            *guard = None;
-            set_dxgi_cooldown();
-            Err(format!("AcquireNextFrame failed: {e}"))
-        }
+    }
+    record_fallback("dxgi_metadata_only");
+    Err("dxgi_metadata_only".to_string())
+}
+
+fn record_fallback_clear() {
+    if let Ok(mut g) = dxgi_fallback_slot().lock() {
+        *g = None;
     }
 }
 
@@ -483,5 +538,13 @@ mod tests {
     fn release_dxgi_surface_is_idempotent() {
         release_dxgi_surface();
         release_dxgi_surface();
+    }
+
+    #[test]
+    fn last_fallback_reason_resets_on_release() {
+        record_fallback("test_reason");
+        assert_eq!(last_fallback_reason().as_deref(), Some("test_reason"));
+        release_dxgi_surface();
+        assert!(last_fallback_reason().is_none());
     }
 }
