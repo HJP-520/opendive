@@ -15,11 +15,24 @@ async function refreshStatus() {
     $("m-daemon").textContent = s.daemonReachable
       ? `就绪 (#${s.daemonEpochSeq ?? 0})`
       : "未运行";
+    $("m-mem").textContent =
+      `${s.playbooksTotal ?? 0} 剧本 · ${s.shortcutsFamilies ?? 0} 族`;
     const dot = $("status-dot");
     dot.classList.toggle("warn", !s.bridgeReachable && !s.daemonReachable);
     dot.classList.toggle("busy", Boolean(s.bridgeBusy));
   } catch (err) {
     setOutput(`读取状态失败：${err}`);
+  }
+}
+
+async function withBusyButton(btnId, fn) {
+  const btn = $(btnId);
+  if (btn.disabled) return;
+  btn.disabled = true;
+  try {
+    await fn();
+  } finally {
+    btn.disabled = false;
   }
 }
 
@@ -30,41 +43,59 @@ async function loadTelemetry() {
   } catch {}
 }
 
-$("btn-observe").addEventListener("click", async () => {
-  setOutput("正在执行原生 Rust COM UIA 扫描…");
-  try {
-    const data = await invoke("observe_native");
-    $("mem-pill").textContent = `${data.workingSetMb.toFixed(1)} MB`;
-    $("m-app").textContent = data.activeApp || "--";
-    $("m-wins").textContent = `${data.windows.length}`;
-    $("m-uia").textContent =
-      `${data.controlsMs.toFixed(1)} ms (${data.controls.length})`;
-    setOutput(data);
-  } catch (err) {
-    setOutput(`UIA 扫描失败：${err}`);
-  }
-});
+$("btn-observe").addEventListener("click", () =>
+  withBusyButton("btn-observe", async () => {
+    setOutput("正在执行原生 Rust COM UIA 扫描…");
+    try {
+      const data = await invoke("observe_native");
+      $("mem-pill").textContent = `${data.workingSetMb.toFixed(1)} MB`;
+      $("m-app").textContent = data.activeApp || "--";
+      $("m-wins").textContent = `${data.windows.length}`;
+      $("m-uia").textContent =
+        `${data.controlsMs.toFixed(1)} ms (${data.controls.length})`;
+      setOutput(data);
+    } catch (err) {
+      setOutput(`UIA 扫描失败：${err}`);
+    }
+  }),
+);
 
-$("btn-daemon").addEventListener("click", async () => {
-  try {
-    const res = await invoke("toggle_embedded_daemon");
-    setOutput(res);
-  } catch (err) {
-    setOutput(`启停 C2 守护失败：${err}`);
-  }
-  refreshStatus();
-});
+$("btn-daemon").addEventListener("click", () =>
+  withBusyButton("btn-daemon", async () => {
+    try {
+      const res = await invoke("toggle_embedded_daemon");
+      setOutput(res);
+    } catch (err) {
+      setOutput(`启停 C2 守护失败：${err}`);
+    }
+    refreshStatus();
+  }),
+);
 
-$("btn-probe").addEventListener("click", async () => {
-  setOutput("正在执行原生 C2 只读自检…");
+$("btn-probe").addEventListener("click", () =>
+  withBusyButton("btn-probe", async () => {
+    setOutput("正在执行原生 C2 只读自检…");
+    try {
+      const res = await invoke("run_c2_probe");
+      $("mem-pill").textContent = `${res.workingSetMb.toFixed(1)} MB`;
+      $("m-app").textContent = res.activeApp || "--";
+      $("m-displays").textContent = `${res.displaysCount} 屏`;
+      const backend = String(res.captureBackend || "none").toUpperCase();
+      $("m-cap").textContent =
+        `${backend} · OCR ${res.ocrAvailable ? "✓" : "×"}`;
+      setOutput(res);
+    } catch (err) {
+      setOutput(`C2 自检失败：${err}`);
+    }
+  }),
+);
+
+$("btn-mcp-cfg").addEventListener("click", async () => {
   try {
-    const res = await invoke("run_c2_probe");
-    $("mem-pill").textContent = `${res.workingSetMb.toFixed(1)} MB`;
-    $("m-app").textContent = res.activeApp || "--";
-    $("m-displays").textContent = `${res.displaysCount} 屏`;
-    setOutput(res);
+    const snippet = await invoke("get_mcp_config_snippet");
+    setOutput(snippet);
   } catch (err) {
-    setOutput(`C2 自检失败：${err}`);
+    setOutput(`读取 MCP 配置失败：${err}`);
   }
 });
 

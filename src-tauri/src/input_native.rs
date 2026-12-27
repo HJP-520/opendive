@@ -479,6 +479,20 @@ unsafe fn token_integrity_rid(token: windows::Win32::Foundation::HANDLE) -> Opti
     }
 }
 
+fn eval_uipi_token_result(
+    self_rid: Option<u32>,
+    target_rid: Option<u32>,
+    token_access_denied: bool,
+) -> bool {
+    if token_access_denied {
+        return false;
+    }
+    match (self_rid, target_rid) {
+        (Some(s), Some(t)) => s >= t,
+        _ => true,
+    }
+}
+
 pub fn check_uipi_allowed(hwnd: HWND) -> bool {
     if hwnd.0.is_null() {
         return true;
@@ -501,21 +515,18 @@ pub fn check_uipi_allowed(hwnd: HWND) -> bool {
             return GetLastError() != ERROR_ACCESS_DENIED;
         };
         let mut target_tok = windows::Win32::Foundation::HANDLE::default();
-        let tok_ok = OpenProcessToken(proc_handle, TOKEN_QUERY, &mut target_tok);
-        let target_rid = if tok_ok.is_ok() {
+        let mut token_access_denied = false;
+        let target_rid = if OpenProcessToken(proc_handle, TOKEN_QUERY, &mut target_tok).is_ok() {
             let r = token_integrity_rid(target_tok);
             let _ = CloseHandle(target_tok);
             r
         } else {
+            token_access_denied = GetLastError() == ERROR_ACCESS_DENIED;
             None
         };
         let _ = CloseHandle(proc_handle);
 
-        match (self_rid, target_rid) {
-            (Some(s), Some(t)) => s >= t,
-            (Some(_), None) => true,
-            _ => true,
-        }
+        eval_uipi_token_result(self_rid, target_rid, token_access_denied)
     }
 }
 
@@ -1211,5 +1222,14 @@ mod tests {
         with_tail.extend_from_slice(&encode_utf16_nul("ignored"));
         assert_eq!(decode_utf16_nul(&with_tail), sample);
         assert_eq!(decode_utf16_nul(&[0]), "");
+    }
+
+    #[test]
+    fn eval_uipi_token_result_fails_closed_on_access_denied() {
+        assert!(eval_uipi_token_result(Some(0x2000), Some(0x2000), false));
+        assert!(eval_uipi_token_result(Some(0x3000), Some(0x2000), false));
+        assert!(!eval_uipi_token_result(Some(0x2000), Some(0x3000), false));
+        assert!(!eval_uipi_token_result(Some(0x2000), None, true));
+        assert!(eval_uipi_token_result(Some(0x2000), None, false));
     }
 }

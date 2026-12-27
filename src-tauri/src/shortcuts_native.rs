@@ -251,6 +251,10 @@ fn normalize_phrase(input: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+pub fn supported_family_count() -> usize {
+    ADAPTERS.len()
+}
+
 pub fn list_shortcuts_for_app(app: &str) -> Vec<AppShortcut> {
     let Some(adapter) = find_adapter(app) else {
         return Vec::new();

@@ -45,8 +45,32 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 const WM_PILL_UPDATE: u32 = WM_APP + 1;
 const WM_PILL_TOGGLE: u32 = WM_APP + 2;
 const WM_PILL_QUIT: u32 = WM_APP + 3;
+const WM_CAPTURECHANGED: u32 = 0x0215;
 const WM_PILL_MOUSELEAVE: u32 = 0x02A3;
 const PILL_PULSE_TIMER_ID: usize = 1;
+
+pub fn should_run_pulse_timer(visible: bool, kind: u8) -> bool {
+    visible && kind == 1
+}
+
+unsafe fn create_d2d_target() -> Option<ID2D1DCRenderTarget> {
+    D2D1CreateFactory::<ID2D1Factory>(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)
+        .ok()
+        .and_then(|f| {
+            let props = D2D1_RENDER_TARGET_PROPERTIES {
+                r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                usage: D2D1_RENDER_TARGET_USAGE_NONE,
+                minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
+            };
+            f.CreateDCRenderTarget(&props).ok()
+        })
+}
 
 pub fn pill_dimensions_for_dpi(dpi: f32) -> (i32, i32, f32) {
     let clamped = dpi.max(96.0);
@@ -154,25 +178,7 @@ impl PillHandle {
 
                 let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
 
-                let d2d_target = D2D1CreateFactory::<ID2D1Factory>(
-                    D2D1_FACTORY_TYPE_SINGLE_THREADED,
-                    None,
-                )
-                .ok()
-                .and_then(|f| {
-                    let props = D2D1_RENDER_TARGET_PROPERTIES {
-                        r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
-                        pixelFormat: D2D1_PIXEL_FORMAT {
-                            format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                            alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-                        },
-                        dpiX: 96.0,
-                        dpiY: 96.0,
-                        usage: D2D1_RENDER_TARGET_USAGE_NONE,
-                        minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
-                    };
-                    f.CreateDCRenderTarget(&props).ok()
-                });
+                let d2d_target = create_d2d_target();
 
                 let dwrite = DWriteCreateFactory::<IDWriteFactory>(DWRITE_FACTORY_TYPE_SHARED).ok();
 
@@ -299,7 +305,7 @@ unsafe fn state_from(hwnd: HWND) -> Option<Arc<Mutex<PillState>>> {
 }
 
 unsafe fn render_pill(hwnd: HWND, state_arc: &Arc<Mutex<PillState>>) {
-    let Ok(state) = state_arc.lock() else {
+    let Ok(mut state) = state_arc.lock() else {
         return;
     };
     let w = state.width;
@@ -598,7 +604,9 @@ unsafe fn render_pill(hwnd: HWND, state_arc: &Arc<Mutex<PillState>>) {
                 );
             }
 
-            let _ = rt.EndDraw(None, None);
+            if rt.EndDraw(None, None).is_err() {
+                state.d2d = create_d2d_target();
+            }
         }
     }
 
@@ -644,23 +652,26 @@ unsafe extern "system" fn wnd_proc(
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_PILL_UPDATE => {
             if let Some(state) = state_from(hwnd) {
-                let (want_timer, timer_on) = if let Ok(mut s) = state.lock() {
-                    let want = s.kind == 1;
+                let (visible, want_timer, timer_on) = if let Ok(mut s) = state.lock() {
+                    let vis = s.visible;
+                    let want = should_run_pulse_timer(vis, s.kind);
                     let on = s.pulse_timer_on;
                     s.pulse_timer_on = want;
                     if !want {
                         s.pulse_phase = 0;
                     }
-                    (want, on)
+                    (vis, want, on)
                 } else {
-                    (false, false)
+                    (false, false, false)
                 };
                 if want_timer && !timer_on {
                     let _ = SetTimer(hwnd, PILL_PULSE_TIMER_ID, 120, None);
                 } else if !want_timer && timer_on {
                     let _ = KillTimer(hwnd, PILL_PULSE_TIMER_ID);
                 }
-                render_pill(hwnd, &state);
+                if visible {
+                    render_pill(hwnd, &state);
+                }
             }
             LRESULT(0)
         }
@@ -668,7 +679,7 @@ unsafe extern "system" fn wnd_proc(
             if wparam.0 == PILL_PULSE_TIMER_ID {
                 if let Some(state) = state_from(hwnd) {
                     let keep = if let Ok(mut s) = state.lock() {
-                        if s.kind == 1 {
+                        if should_run_pulse_timer(s.visible, s.kind) {
                             s.pulse_phase = s.pulse_phase.wrapping_add(1) % 16;
                             true
                         } else {
@@ -681,8 +692,9 @@ unsafe extern "system" fn wnd_proc(
                     };
                     if !keep {
                         let _ = KillTimer(hwnd, PILL_PULSE_TIMER_ID);
+                    } else {
+                        render_pill(hwnd, &state);
                     }
-                    render_pill(hwnd, &state);
                 }
             }
             LRESULT(0)
@@ -714,7 +726,38 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_PILL_TOGGLE => {
             let show = wparam.0 != 0;
+            if let Some(state) = state_from(hwnd) {
+                let (want_timer, timer_on) = if let Ok(mut s) = state.lock() {
+                    s.visible = show;
+                    let want = should_run_pulse_timer(show, s.kind);
+                    let on = s.pulse_timer_on;
+                    s.pulse_timer_on = want;
+                    if !want {
+                        s.pulse_phase = 0;
+                    }
+                    (want, on)
+                } else {
+                    (false, false)
+                };
+                if want_timer && !timer_on {
+                    let _ = SetTimer(hwnd, PILL_PULSE_TIMER_ID, 120, None);
+                } else if !want_timer && timer_on {
+                    let _ = KillTimer(hwnd, PILL_PULSE_TIMER_ID);
+                }
+                if show {
+                    render_pill(hwnd, &state);
+                }
+            }
             let _ = ShowWindow(hwnd, if show { SW_SHOWNOACTIVATE } else { SW_HIDE });
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED => {
+            if let Some(state) = state_from(hwnd) {
+                if let Ok(mut s) = state.lock() {
+                    s.dragging = false;
+                    s.moved = false;
+                }
+            }
             LRESULT(0)
         }
         WM_PILL_QUIT => {
@@ -855,6 +898,14 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_RBUTTONUP => {
+            if let Some(state) = state_from(hwnd) {
+                if let Ok(mut s) = state.lock() {
+                    s.visible = false;
+                    s.pulse_timer_on = false;
+                    s.pulse_phase = 0;
+                }
+            }
+            let _ = KillTimer(hwnd, PILL_PULSE_TIMER_ID);
             let _ = ShowWindow(hwnd, SW_HIDE);
             LRESULT(0)
         }
@@ -895,5 +946,13 @@ mod tests {
         assert!((s2 - 1.5).abs() < 0.001);
         let (w0, h0, _) = pill_dimensions_for_dpi(48.0);
         assert_eq!((w0, h0), (240, 42));
+    }
+
+    #[test]
+    fn pill_pulse_timer_decision_respects_visibility() {
+        assert!(should_run_pulse_timer(true, 1));
+        assert!(!should_run_pulse_timer(false, 1));
+        assert!(!should_run_pulse_timer(true, 0));
+        assert!(!should_run_pulse_timer(true, 2));
     }
 }

@@ -303,19 +303,20 @@ function windows() {
   };
   const ownRights = rights(process.pid);
   const pidBuf = Buffer.alloc(4);
-  let checkedRights = {};
   const mayUse = (...windowsToCheck) => {
     if (ownRights == null) return;
+    // The foreground and target can belong to the same app. Check it once
+    // here, but Windows can reuse its process ID before the next input.
+    let checkedPid;
     for (const window of windowsToCheck) {
       if (!window) continue;
       pidBuf.fill(0);
       if (!owner(window, pidBuf)) continue;
       const pid = pidBuf.readUInt32LE();
-      if (!pid) continue;
-      if (checkedRights.pid !== pid)
-        checkedRights = { pid, level: rights(pid) };
-      if (checkedRights.level != null && checkedRights.level > ownRights)
-        throw Error(blocked);
+      if (!pid || pid === checkedPid) continue;
+      const level = rights(pid);
+      if (level != null && level > ownRights) throw Error(blocked);
+      checkedPid = pid;
     }
   };
   let attribute = null;

@@ -43,6 +43,8 @@ struct ShellStatus {
     daemon_reachable: bool,
     daemon_epoch_seq: Option<u64>,
     pill_valid: bool,
+    playbooks_total: usize,
+    shortcuts_families: usize,
 }
 
 #[derive(Serialize)]
@@ -75,6 +77,37 @@ fn sync_pill_from_services(pill: &pill_d2d::PillHandle) {
     }
 }
 
+fn compute_sheet_origin(
+    pill_rect: (i32, i32, i32, i32),
+    work_area: (i32, i32, i32, i32),
+    sheet_w: f64,
+    sheet_h: f64,
+    scale: f64,
+) -> (f64, f64) {
+    let s = scale.max(1.0);
+    let (px, py, pw, ph) = pill_rect;
+    let (wx, wy, ww, wh) = work_area;
+    let wl = wx as f64 / s;
+    let wt = wy as f64 / s;
+    let wr = (wx + ww.max(1)) as f64 / s;
+    let wb = (wy + wh.max(1)) as f64 / s;
+
+    let max_x = (wr - sheet_w - 8.0).max(wl + 8.0);
+    let ideal_x = (px as f64 / s) + ((pw as f64 / s) - sheet_w) / 2.0;
+    let lx = ideal_x.clamp(wl + 8.0, max_x);
+
+    let below_y = ((py + ph) as f64 / s) + 8.0;
+    let above_y = (py as f64 / s) - sheet_h - 8.0;
+    let max_y = (wb - sheet_h - 8.0).max(wt + 8.0);
+    let raw_y = if below_y + sheet_h <= wb - 8.0 {
+        below_y
+    } else {
+        above_y
+    };
+    let ly = raw_y.clamp(wt + 8.0, max_y);
+    (lx, ly)
+}
+
 fn toggle_sheet(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("sheet") {
         let _ = win.close();
@@ -82,7 +115,7 @@ fn toggle_sheet(app: &AppHandle) {
         return;
     }
     let sheet_w = 380.0;
-    let sheet_h = 470.0;
+    let sheet_h = 500.0;
     let mut builder = WebviewWindowBuilder::new(app, "sheet", WebviewUrl::App("index.html".into()))
         .title("OpenDive Native")
         .inner_size(sheet_w, sheet_h)
@@ -92,17 +125,31 @@ fn toggle_sheet(app: &AppHandle) {
         .skip_taskbar(true)
         .resizable(false);
     if let Some(state) = app.try_state::<ShellState>() {
-        if let Some((px, py, pw, ph)) = state.pill.current_rect() {
-            let scale = app
-                .primary_monitor()
-                .ok()
-                .flatten()
-                .map(|m| m.scale_factor())
-                .unwrap_or(1.0)
-                .max(1.0);
-            let lx = (px as f64) / scale + ((pw as f64) / scale - sheet_w) / 2.0;
-            let ly = ((py + ph) as f64) / scale + 8.0;
-            builder = builder.position(lx.max(8.0), ly.max(8.0));
+        if let Some(pill_rect) = state.pill.current_rect() {
+            let (px, py, pw, ph) = pill_rect;
+            let cx = px + pw / 2;
+            let cy = py + ph / 2;
+            let displays = input_native::list_displays();
+            let chosen = displays
+                .iter()
+                .find(|d| {
+                    let (dx, dy, dw, dh) = d.bounds;
+                    cx >= dx && cx < dx + dw && cy >= dy && cy < dy + dh
+                })
+                .or_else(|| displays.iter().find(|d| d.primary))
+                .or_else(|| displays.first());
+            if let Some(mon) = chosen {
+                let (lx, ly) = compute_sheet_origin(
+                    pill_rect,
+                    mon.work_area,
+                    sheet_w,
+                    sheet_h,
+                    mon.scale_factor,
+                );
+                builder = builder.position(lx, ly);
+            } else {
+                builder = builder.center();
+            }
         } else {
             builder = builder.center();
         }
@@ -130,6 +177,9 @@ fn get_shell_status(state: State<'_, ShellState>) -> ShellStatus {
     } else {
         state.pill.set_state("OpenDive Native", 2);
     }
+    let playbooks_total = playbooks_native::playbooks_file_path()
+        .map(|p| playbooks_native::load_playbooks_from(&p).len())
+        .unwrap_or(0);
     ShellStatus {
         working_set_mb: uia_native::process_memory_mb(),
         active_app: uia_native::front_app(),
@@ -140,7 +190,31 @@ fn get_shell_status(state: State<'_, ShellState>) -> ShellStatus {
         daemon_reachable: daemon.reachable,
         daemon_epoch_seq: daemon.epoch_seq,
         pill_valid: state.pill.is_valid(),
+        playbooks_total,
+        shortcuts_families: shortcuts_native::supported_family_count(),
     }
+}
+
+#[tauri::command]
+fn get_mcp_config_snippet() -> Value {
+    let exe_path = std::env::current_exe()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|_| "opensky-native.exe".to_string());
+    json!({
+        "pureRustStdio": {
+            "command": exe_path,
+            "args": ["--mcp"]
+        },
+        "nodeRustC2": {
+            "command": "node",
+            "args": ["bin/opensky-mcp.js"],
+            "env": { "OPENSKY_BACKEND": "rust-c2" }
+        },
+        "electronGui": {
+            "command": "node",
+            "args": ["bin/opensky-mcp.js"]
+        }
+    })
 }
 
 #[tauri::command]
@@ -534,6 +608,7 @@ fn main() {
             get_shell_status,
             get_daemon_status,
             get_c2_telemetry,
+            get_mcp_config_snippet,
             toggle_embedded_daemon,
             run_c2_probe,
             observe_native,
@@ -545,4 +620,32 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running OpenDive Native");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compute_sheet_origin;
+
+    #[test]
+    fn computes_sheet_origin_primary_negative_monitor_and_bottom_flip() {
+        // Primary 1920x1040 @ 1.0x, pill near top center
+        let (x, y) = compute_sheet_origin((840, 8, 240, 42), (0, 0, 1920, 1040), 380.0, 500.0, 1.0);
+        assert_eq!((x, y), (770.0, 58.0));
+
+        // Left secondary monitor [-1920, 0), pill near far left edge -> clamped to -1912
+        let (lx, ly) =
+            compute_sheet_origin((-1915, 10, 240, 42), (-1920, 0, 1920, 1040), 380.0, 500.0, 1.0);
+        assert_eq!((lx, ly), (-1912.0, 60.0));
+
+        // Pill near bottom edge -> flips above pill
+        let (fx, fy) =
+            compute_sheet_origin((840, 980, 240, 42), (0, 0, 1920, 1040), 380.0, 500.0, 1.0);
+        assert_eq!((fx, fy), (770.0, 472.0));
+
+        // Fractional DPI 1.5x
+        let (sx, sy) =
+            compute_sheet_origin((1200, 15, 360, 63), (0, 0, 2880, 1560), 380.0, 500.0, 1.5);
+        assert!((sx - 730.0).abs() < 0.01);
+        assert!((sy - 60.0).abs() < 0.01);
+    }
 }

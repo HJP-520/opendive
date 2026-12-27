@@ -24,7 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, KillTimer, PostMessageW,
     RegisterClassW, SetTimer, SetWindowDisplayAffinity, SetWindowPos, ShowWindow, TranslateMessage,
     UpdateLayeredWindow, HTTRANSPARENT, HWND_TOPMOST, MA_NOACTIVATE, MSG, SWP_NOACTIVATE,
-    SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WDA_EXCLUDEFROMCAPTURE, WM_APP,
+    SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WDA_EXCLUDEFROMCAPTURE, WM_APP,
     WM_DESTROY, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
@@ -65,6 +65,25 @@ pub fn reticle_rect_from_norm(
 struct OverlayState {
     d2d: Option<ID2D1DCRenderTarget>,
     rect: ReticleRect,
+}
+
+unsafe fn create_overlay_d2d_target() -> Option<ID2D1DCRenderTarget> {
+    D2D1CreateFactory::<ID2D1Factory>(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)
+        .ok()
+        .and_then(|f| {
+            let props = D2D1_RENDER_TARGET_PROPERTIES {
+                r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+                pixelFormat: D2D1_PIXEL_FORMAT {
+                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+                },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                usage: D2D1_RENDER_TARGET_USAGE_NONE,
+                minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
+            };
+            f.CreateDCRenderTarget(&props).ok()
+        })
 }
 
 static OVERLAY_HANDLE: OnceLock<Option<OverlayHandle>> = OnceLock::new();
@@ -120,25 +139,7 @@ impl OverlayHandle {
                 };
                 let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
 
-                let d2d = D2D1CreateFactory::<ID2D1Factory>(
-                    D2D1_FACTORY_TYPE_SINGLE_THREADED,
-                    None,
-                )
-                .ok()
-                .and_then(|f| {
-                    let props = D2D1_RENDER_TARGET_PROPERTIES {
-                        r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
-                        pixelFormat: D2D1_PIXEL_FORMAT {
-                            format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                            alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-                        },
-                        dpiX: 96.0,
-                        dpiY: 96.0,
-                        usage: D2D1_RENDER_TARGET_USAGE_NONE,
-                        minLevel: D2D1_FEATURE_LEVEL_DEFAULT,
-                    };
-                    f.CreateDCRenderTarget(&props).ok()
-                });
+                let d2d = create_overlay_d2d_target();
 
                 let state = Arc::new(Mutex::new(OverlayState {
                     d2d,
@@ -187,7 +188,7 @@ unsafe fn state_from(hwnd: HWND) -> Option<Arc<Mutex<OverlayState>>> {
 }
 
 unsafe fn render_reticle(hwnd: HWND, state_arc: &Arc<Mutex<OverlayState>>) {
-    let Ok(state) = state_arc.lock() else {
+    let Ok(mut state) = state_arc.lock() else {
         return;
     };
     let r = state.rect;
@@ -258,19 +259,12 @@ unsafe fn render_reticle(hwnd: HWND, state_arc: &Arc<Mutex<OverlayState>>) {
                 rt.DrawLine(D2D_POINT_2F { x: ri, y: b }, D2D_POINT_2F { x: ri - arm, y: b }, &brush, stroke, None);
                 rt.DrawLine(D2D_POINT_2F { x: ri, y: b }, D2D_POINT_2F { x: ri, y: b - arm }, &brush, stroke, None);
             }
-            let _ = rt.EndDraw(None, None);
+            if rt.EndDraw(None, None).is_err() {
+                state.d2d = create_overlay_d2d_target();
+            }
         }
     }
 
-    let _ = SetWindowPos(
-        hwnd,
-        HWND_TOPMOST,
-        r.x,
-        r.y,
-        w,
-        h,
-        SWP_NOACTIVATE | SWP_SHOWWINDOW,
-    );
     let dst = POINT { x: r.x, y: r.y };
     let size = SIZE { cx: w, cy: h };
     let src = POINT { x: 0, y: 0 };
@@ -290,6 +284,15 @@ unsafe fn render_reticle(hwnd: HWND, state_arc: &Arc<Mutex<OverlayState>>) {
         COLORREF(0),
         Some(&blend),
         ULW_ALPHA,
+    );
+    let _ = SetWindowPos(
+        hwnd,
+        HWND_TOPMOST,
+        0,
+        0,
+        0,
+        0,
+        SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
     );
 
     SelectObject(mem_dc, old_obj);
