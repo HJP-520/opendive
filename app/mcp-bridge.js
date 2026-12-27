@@ -377,6 +377,7 @@ function createMcpBridge({
       const includeControls = url.searchParams.get("controls") === "true";
       const compactControls =
         url.searchParams.get("compactControls") === "true";
+      const diffControls = url.searchParams.get("diffControls") === "true";
       const includeOcrText = url.searchParams.get("ocr") === "true";
       const includeWindows = url.searchParams.get("windows") === "true";
       const rawControlsMode = url.searchParams.get("controlsMode");
@@ -460,6 +461,7 @@ function createMcpBridge({
           ...(controlRootId !== null ? { controlRootId } : {}),
           ...(controlsLeaseId !== null ? { controlsLeaseId } : {}),
           ...(compactControls ? { compactControls: true } : {}),
+          ...(diffControls ? { diffControls: true } : {}),
           ...(sessionId ? { sessionId } : {}),
         });
         return sendJson(res, 200, { ok: true, ...state(), ...snapshot });

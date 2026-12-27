@@ -589,6 +589,11 @@ const TOOLS = [
           description:
             "Include a token-compact single-line digest (controlsCompact) alongside structured controls when includeControls is true.",
         },
+        diffControls: {
+          type: "boolean",
+          description:
+            "Include semantic control diff (added, removed, changed, unchangedCount) against the session's previous observation when includeControls is true.",
+        },
         sessionId: {
           type: "string",
           description:
@@ -956,6 +961,7 @@ function createHandlers({
       controlRootId = null,
       controlsLeaseId = null,
       compactControls = false,
+      diffControls = false,
       region = null,
       sessionId = null,
     } = {}) {
@@ -1014,6 +1020,7 @@ function createHandlers({
       if (controlsLeaseId != null)
         query.set("controlsLeaseId", String(controlsLeaseId));
       if (compactControls) query.set("compactControls", "true");
+      if (diffControls) query.set("diffControls", "true");
       if (region) {
         query.set("x", String(region.x));
         query.set("y", String(region.y));

@@ -261,3 +261,40 @@ test("mergeAdjacentWordControls and formatCompactControls compact fragmented lin
     'c1 [btn] "Save" @(145,52)\nc2 [chk] "Auto" @(20,90) [checked]',
   );
 });
+
+test("diffControlLists reports added, removed, state-flipped, moved, and unchanged controls", () => {
+  const { diffControlLists } = require("../app/frame-ring");
+  const prev = [
+    { controlId: "c1", role: "button", name: "Stay", x: 100, y: 100 },
+    { controlId: "c2", role: "button", name: "Move", x: 200, y: 100 },
+    {
+      controlId: "c3",
+      role: "checkbox",
+      name: "Opt",
+      x: 300,
+      y: 100,
+      state: false,
+    },
+    { controlId: "c4", role: "button", name: "Gone", x: 400, y: 100 },
+  ];
+  const next = [
+    { controlId: "c1", role: "button", name: "Stay", x: 105, y: 102 },
+    { controlId: "c2", role: "button", name: "Move", x: 420, y: 100 },
+    {
+      controlId: "c3",
+      role: "checkbox",
+      name: "Opt",
+      x: 300,
+      y: 100,
+      state: true,
+    },
+    { controlId: "c5", role: "button", name: "New", x: 500, y: 100 },
+  ];
+  const diff = diffControlLists(prev, next);
+  assert.equal(diff.unchangedCount, 1);
+  assert.equal(diff.added.length, 1);
+  assert.equal(diff.added[0].name, "New");
+  assert.equal(diff.removed.length, 1);
+  assert.equal(diff.removed[0].name, "Gone");
+  assert.equal(diff.changed.length, 2);
+});

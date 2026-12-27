@@ -1,11 +1,13 @@
 use serde::{Deserialize, Serialize};
+use std::ffi::c_void;
+use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 use windows::core::GUID;
 use windows::Win32::Foundation::{HGLOBAL, HWND};
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
     SelectObject, SetBrushOrgEx, SetStretchBltMode, StretchBlt, BITMAPINFO, BITMAPINFOHEADER,
-    BI_RGB, DIB_RGB_COLORS, HALFTONE, SRCCOPY,
+    BI_RGB, DIB_RGB_COLORS, HALFTONE, HBITMAP, HDC, HGDIOBJ, SRCCOPY,
 };
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_ContainerFormatJpeg, GUID_ContainerFormatPng,
@@ -70,6 +72,44 @@ pub struct DiffResult {
     pub changed_rect: Option<[f64; 4]>,
 }
 
+struct CachedDib {
+    width: i32,
+    height: i32,
+    mem_dc: isize,
+    dib: isize,
+    old_obj: isize,
+    bits_ptr: usize,
+}
+
+impl Drop for CachedDib {
+    fn drop(&mut self) {
+        unsafe {
+            if self.mem_dc != 0 {
+                let mem_dc = HDC(self.mem_dc as *mut c_void);
+                if self.old_obj != 0 {
+                    SelectObject(mem_dc, HGDIOBJ(self.old_obj as *mut c_void));
+                }
+                if self.dib != 0 {
+                    let _ = DeleteObject(HBITMAP(self.dib as *mut c_void));
+                }
+                let _ = DeleteDC(mem_dc);
+            }
+        }
+    }
+}
+
+static DIB_CACHE: OnceLock<Mutex<Option<CachedDib>>> = OnceLock::new();
+
+fn dib_cache() -> &'static Mutex<Option<CachedDib>> {
+    DIB_CACHE.get_or_init(|| Mutex::new(None))
+}
+
+pub fn release_capture_surface() {
+    if let Ok(mut guard) = dib_cache().lock() {
+        *guard = None;
+    }
+}
+
 pub fn capture_screen_on(
     monitor: (i32, i32, i32, i32),
     region: Option<NormRegion>,
@@ -115,37 +155,61 @@ pub fn capture_screen_on(
         if screen_dc.0.is_null() {
             return Err("GetDC failed.".to_string());
         }
-        let mem_dc = CreateCompatibleDC(screen_dc);
-        if mem_dc.0.is_null() {
-            ReleaseDC(HWND::default(), screen_dc);
-            return Err("CreateCompatibleDC failed.".to_string());
-        }
-        let bmi = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: dst_w,
-                biHeight: -dst_h, // top-down DIB
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
+        let mut cache_guard = dib_cache()
+            .lock()
+            .map_err(|_| {
+                ReleaseDC(HWND::default(), screen_dc);
+                "DIB cache lock poisoned.".to_string()
+            })?;
+        let need_alloc = match cache_guard.as_ref() {
+            Some(c) => c.width != dst_w || c.height != dst_h,
+            None => true,
+        };
+        if need_alloc {
+            *cache_guard = None;
+            let mem_dc = CreateCompatibleDC(screen_dc);
+            if mem_dc.0.is_null() {
+                ReleaseDC(HWND::default(), screen_dc);
+                return Err("CreateCompatibleDC failed.".to_string());
+            }
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: dst_w,
+                    biHeight: -dst_h, // top-down DIB
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
                 ..Default::default()
-            },
-            ..Default::default()
-        };
-        let mut bits_ptr: *mut std::ffi::c_void = std::ptr::null_mut();
-        let dib = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut bits_ptr, None, 0);
-        let Ok(dib) = dib else {
-            let _ = DeleteDC(mem_dc);
-            ReleaseDC(HWND::default(), screen_dc);
-            return Err("CreateDIBSection failed.".to_string());
-        };
-        if bits_ptr.is_null() {
-            let _ = DeleteObject(dib);
-            let _ = DeleteDC(mem_dc);
-            ReleaseDC(HWND::default(), screen_dc);
-            return Err("DIB buffer pointer is null.".to_string());
+            };
+            let mut bits_ptr: *mut c_void = std::ptr::null_mut();
+            let dib = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut bits_ptr, None, 0);
+            let Ok(dib) = dib else {
+                let _ = DeleteDC(mem_dc);
+                ReleaseDC(HWND::default(), screen_dc);
+                return Err("CreateDIBSection failed.".to_string());
+            };
+            if bits_ptr.is_null() {
+                let _ = DeleteObject(dib);
+                let _ = DeleteDC(mem_dc);
+                ReleaseDC(HWND::default(), screen_dc);
+                return Err("DIB buffer pointer is null.".to_string());
+            }
+            let old_obj = SelectObject(mem_dc, dib);
+            *cache_guard = Some(CachedDib {
+                width: dst_w,
+                height: dst_h,
+                mem_dc: mem_dc.0 as isize,
+                dib: dib.0 as isize,
+                old_obj: old_obj.0 as isize,
+                bits_ptr: bits_ptr as usize,
+            });
         }
-        let old = SelectObject(mem_dc, dib);
+        let cached = cache_guard.as_ref().unwrap();
+        let mem_dc = HDC(cached.mem_dc as *mut c_void);
+        let bits_ptr = cached.bits_ptr as *const u8;
         let blit_ok = if dst_w == src_w && dst_h == src_h {
             BitBlt(mem_dc, 0, 0, dst_w, dst_h, screen_dc, src_x, src_y, SRCCOPY).is_ok()
         } else {
@@ -159,15 +223,13 @@ pub fn capture_screen_on(
         let pixel_count = (dst_w as usize) * (dst_h as usize);
         let mut bgra = vec![0u8; pixel_count * 4];
         if blit_ok {
-            std::ptr::copy_nonoverlapping(bits_ptr as *const u8, bgra.as_mut_ptr(), bgra.len());
+            std::ptr::copy_nonoverlapping(bits_ptr, bgra.as_mut_ptr(), bgra.len());
             let words = std::slice::from_raw_parts_mut(bgra.as_mut_ptr() as *mut u32, pixel_count);
             for p in words.iter_mut() {
                 *p |= 0xFF00_0000;
             }
         }
-        SelectObject(mem_dc, old);
-        let _ = DeleteObject(dib);
-        let _ = DeleteDC(mem_dc);
+        drop(cache_guard);
         ReleaseDC(HWND::default(), screen_dc);
         if !blit_ok {
             return Err("Screen BitBlt/StretchBlt failed.".to_string());
@@ -750,5 +812,11 @@ mod tests {
         let far_tiles = compute_tile_dhashes(&far, 240, 240);
         assert_eq!(check_tile_drift(&expected, &far_tiles, 80.0, 80.0, 8), Ok(0));
         assert!(check_tile_drift(&expected, &far_tiles, 920.0, 920.0, 8).is_err());
+    }
+
+    #[test]
+    fn release_capture_surface_is_idempotent() {
+        release_capture_surface();
+        release_capture_surface();
     }
 }

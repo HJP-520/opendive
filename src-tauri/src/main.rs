@@ -4,6 +4,7 @@ mod bridge_client;
 mod capture_native;
 mod daemon;
 mod input_native;
+mod ocr_native;
 mod overlay_d2d;
 mod pill_d2d;
 mod uia_native;
@@ -216,6 +217,9 @@ fn run_benchmark_c2() {
     let displays = input_native::list_displays();
     let t_cap = std::time::Instant::now();
     let full = capture_native::capture_screen(None, 1440);
+    let warm_cap_ms = capture_native::capture_screen(None, 1440)
+        .map(|f| f.capture_ms)
+        .unwrap_or(0.0);
     let (cap_ok, cap_w, cap_h, cap_ms, dhash, patch_dhash, jpg_bytes, jpg_ms) = match &full {
         Ok(f) => {
             let dh = capture_native::compute_dhash(&f.bgra, f.width, f.height);
@@ -239,10 +243,14 @@ fn run_benchmark_c2() {
         }),
         0,
     );
-    let (roi_ok, roi_w, roi_h, roi_ms) = match &roi {
-        Ok(f) => (true, f.width, f.height, f.capture_ms),
-        Err(_) => (false, 0, 0, 0.0),
+    let (roi_ok, roi_w, roi_h, roi_ms, ocr_status, ocr_ms, ocr_lines) = match &roi {
+        Ok(f) => {
+            let o = ocr_native::recognize_bgra(&f.bgra, f.width, f.height, f.region, 40);
+            (true, f.width, f.height, f.capture_ms, o.status, o.ocr_ms, o.items.len())
+        }
+        Err(_) => (false, 0, 0, 0.0, "capture_failed", 0.0, 0),
     };
+    let ocr_avail = ocr_native::ocr_available();
     let diff_ms = if let Ok(f) = &full {
         let t = std::time::Instant::now();
         let _ = capture_native::analyze_diff_u32(&f.bgra, &f.bgra, f.width, f.height, 16);
@@ -266,7 +274,12 @@ fn run_benchmark_c2() {
         "captureWidth": cap_w,
         "captureHeight": cap_h,
         "captureMs": cap_ms,
+        "captureWarmMs": warm_cap_ms,
         "captureWallMs": cap_wall_ms,
+        "ocrAvailable": ocr_avail,
+        "ocrStatus": ocr_status,
+        "ocrMs": ocr_ms,
+        "ocrLinesCount": ocr_lines,
         "displaysCount": displays.len(),
         "jpegBytes": jpg_bytes,
         "jpegEncodeMs": jpg_ms,

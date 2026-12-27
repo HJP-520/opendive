@@ -118,6 +118,15 @@ fn next_lease_id() -> u64 {
     LEASE_COUNTER.fetch_add(1, Ordering::AcqRel)
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ControlDiff {
+    pub added: Vec<NativeControl>,
+    pub removed: Vec<NativeControl>,
+    pub moved: Vec<NativeControl>,
+    pub unchanged_count: usize,
+}
+
 #[allow(dead_code)]
 struct ControlLease {
     lease_id: u64,
@@ -126,6 +135,7 @@ struct ControlLease {
     captured_at: Instant,
     mode: String,
     truncated: bool,
+    controls_vec: Vec<NativeControl>,
     controls: HashMap<String, LeasedControl>,
 }
 
@@ -229,12 +239,58 @@ pub fn resolve_lease(
     resolve_lease_checked(session_id, control_id, expected_epoch, None, None).ok()
 }
 
+pub fn latest_controls_for_session(session_id: &str) -> Option<Vec<NativeControl>> {
+    let map = lease_store().lock().ok()?;
+    let ring = map.get(session_id)?;
+    ring.leases.back().map(|l| l.controls_vec.clone())
+}
+
+pub fn diff_controls(prev: &[NativeControl], next: &[NativeControl]) -> ControlDiff {
+    let mut prev_buckets: HashMap<(String, String), VecDeque<&NativeControl>> = HashMap::new();
+    for c in prev {
+        prev_buckets
+            .entry((c.role.clone(), c.name.clone()))
+            .or_default()
+            .push_back(c);
+    }
+    let mut added = Vec::new();
+    let mut moved = Vec::new();
+    let mut unchanged_count = 0usize;
+    for c in next {
+        let key = (c.role.clone(), c.name.clone());
+        if let Some(q) = prev_buckets.get_mut(&key) {
+            if let Some(old) = q.pop_front() {
+                if (old.nx - c.nx).abs() > 16.0 || (old.ny - c.ny).abs() > 16.0 {
+                    moved.push(c.clone());
+                } else {
+                    unchanged_count += 1;
+                }
+                continue;
+            }
+        }
+        added.push(c.clone());
+    }
+    let mut removed = Vec::new();
+    for q in prev_buckets.into_values() {
+        for c in q {
+            removed.push(c.clone());
+        }
+    }
+    ControlDiff {
+        added,
+        removed,
+        moved,
+        unchanged_count,
+    }
+}
+
 fn save_session_lease(
     session_id: &str,
     epoch: u64,
     frame_id: Option<u64>,
     mode: &str,
     truncated: bool,
+    controls_vec: Vec<NativeControl>,
     controls: HashMap<String, LeasedControl>,
 ) -> u64 {
     let lease_id = next_lease_id();
@@ -253,6 +309,7 @@ fn save_session_lease(
             captured_at: Instant::now(),
             mode: mode.to_string(),
             truncated,
+            controls_vec,
             controls,
         });
         while ring.leases.len() > MAX_LEASES_PER_SESSION {
@@ -967,7 +1024,7 @@ fn snapshot_controls_inner(
         "interactive"
     };
     let lease_id = if let (Some(sid), Some(map)) = (session_id, final_lease_map) {
-        save_session_lease(sid, epoch, frame_id, mode, truncated, map)
+        save_session_lease(sid, epoch, frame_id, mode, truncated, out.clone(), map)
     } else {
         0
     };
@@ -1190,6 +1247,7 @@ mod tests {
                 Some(i as u64),
                 "interactive",
                 false,
+                Vec::new(),
                 make_ctrl("c1", &format!("Btn{i}"), 10),
             );
             assert!(lid > last_id);
@@ -1201,6 +1259,7 @@ mod tests {
             Some(99),
             "skeleton",
             false,
+            Vec::new(),
             make_ctrl("c1", "Other", 10),
         );
         assert!(lid_b > last_id);
@@ -1273,5 +1332,42 @@ mod tests {
         list[0].control_id = Some("c1".to_string());
         let compact = format_compact_controls(&list[..1]);
         assert_eq!(compact, "c1 [btn] \"OK\" @(30,70)");
+    }
+
+    #[test]
+    fn diffs_control_snapshots_cleanly() {
+        let mk = |role: &str, name: &str, nx: f64, ny: f64| NativeControl {
+            control_id: None,
+            role: role.to_string(),
+            name: name.to_string(),
+            x: 0,
+            y: 0,
+            width: 40,
+            height: 20,
+            nx,
+            ny,
+            left: nx - 20.0,
+            top: ny - 10.0,
+            w: 40.0,
+            h: 20.0,
+        };
+        let prev = vec![
+            mk("button", "Stay", 100.0, 100.0),
+            mk("button", "Move", 200.0, 100.0),
+            mk("button", "Gone", 300.0, 100.0),
+        ];
+        let next = vec![
+            mk("button", "Stay", 104.0, 102.0),
+            mk("button", "Move", 400.0, 100.0),
+            mk("button", "New", 500.0, 100.0),
+        ];
+        let diff = diff_controls(&prev, &next);
+        assert_eq!(diff.unchanged_count, 1);
+        assert_eq!(diff.moved.len(), 1);
+        assert_eq!(diff.moved[0].name, "Move");
+        assert_eq!(diff.added.len(), 1);
+        assert_eq!(diff.added[0].name, "New");
+        assert_eq!(diff.removed.len(), 1);
+        assert_eq!(diff.removed[0].name, "Gone");
     }
 }

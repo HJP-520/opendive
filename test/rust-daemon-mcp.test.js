@@ -286,6 +286,28 @@ test(
     assert.equal(dryB.ok, true);
     assert.equal(dryB.dryRun, true);
 
+    // Pure-Rust WinRT OCR on ROI with image=false
+    const ocrObs = await mcp.handlers.opensky_observe({
+      includeImage: false,
+      includeOcrText: true,
+      region: { x: 0, y: 0, w: 400, h: 200 },
+      sessionId: "e2e-a",
+    });
+    assert.equal(ocrObs.ok, true);
+    assert.ok(["ok", "unavailable"].includes(ocrObs.ocrStatus));
+
+    // Compact controls + semantic diffControls on Rust UIA
+    const ctrlObs = await mcp.handlers.opensky_observe({
+      includeImage: false,
+      includeControls: true,
+      compactControls: true,
+      diffControls: true,
+      sessionId: "e2e-a",
+    });
+    assert.equal(ctrlObs.ok, true);
+    assert.equal(ctrlObs.controlsLeaseId >= 1, true);
+    assert.equal(typeof ctrlObs.controlsCompact, "string");
+
     // Stop clears frames and bumps epoch
     const stopped = await mcp.handlers.opensky_stop();
     assert.equal(stopped.ok, true);

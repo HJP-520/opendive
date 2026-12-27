@@ -13,8 +13,10 @@ use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
 use crate::capture_native::{
     analyze_diff_u32, capture_screen_on, check_tile_drift, compute_dhash, compute_tile_dhashes,
-    encode_jpeg_data_url, encode_png_data_url, hamming_distance, NormRegion, TILE_COUNT,
+    encode_jpeg_data_url, encode_png_data_url, hamming_distance, release_capture_surface,
+    NormRegion, TILE_COUNT,
 };
+use crate::ocr_native;
 use crate::input_native::{
     bump_epoch, check_uipi_allowed, click_normalized_on, drag_normalized_on, epoch_seq,
     hold_input, list_displays, move_normalized_on, parse_chord_string, parse_vk, press_chord,
@@ -23,10 +25,10 @@ use crate::input_native::{
 };
 use crate::overlay_d2d;
 use crate::uia_native::{
-    active_lease_session_count, clear_all_leases, format_compact_controls, front_app,
-    headless_click, headless_set_value, invalidate_session_leases, list_visible_windows,
-    process_memory_mb, resolve_lease_checked, snapshot_controls_for_session, HeadlessOutcome,
-    LeasedControl,
+    active_lease_session_count, clear_all_leases, diff_controls, format_compact_controls,
+    front_app, headless_click, headless_set_value, invalidate_session_leases,
+    latest_controls_for_session, list_visible_windows, process_memory_mb, resolve_lease_checked,
+    snapshot_controls_for_session, HeadlessOutcome, LeasedControl,
 };
 
 const MAX_BODY_BYTES: usize = 64 * 1024;
@@ -1057,6 +1059,11 @@ fn handle_client(mut stream: TcpStream, state: Arc<DaemonState>) {
             let include_image = query.get("image").map(|v| v != "false").unwrap_or(true);
             let include_controls = query.get("controls").map(|v| v == "true").unwrap_or(false);
             let include_windows = query.get("windows").map(|v| v == "true").unwrap_or(false);
+            let include_ocr = query.get("ocr").map(|v| v == "true").unwrap_or(false);
+            let diff_controls_flag = query
+                .get("diffControls")
+                .map(|v| v == "true")
+                .unwrap_or(false);
             let compact_controls = query
                 .get("compactControls")
                 .map(|v| v == "true")
@@ -1100,7 +1107,9 @@ fn handle_client(mut stream: TcpStream, state: Arc<DaemonState>) {
             });
             let mut capture_ms = 0.0f64;
             let mut encode_ms = 0.0f64;
+            let mut ocr_ms = 0.0f64;
             let mut frame_id_opt: Option<u64> = None;
+            let mut captured_for_ocr = None;
 
             if include_windows {
                 let (windows, windows_ms) = list_visible_windows();
@@ -1146,6 +1155,9 @@ fn handle_client(mut stream: TcpStream, state: Arc<DaemonState>) {
                         if let Some(r) = frame.region {
                             resp["region"] = serde_json::to_value(r).unwrap_or(Value::Null);
                         }
+                        if include_ocr {
+                            captured_for_ocr = Some(frame);
+                        }
                     }
                     Err(e) => {
                         send_json(
@@ -1157,9 +1169,36 @@ fn handle_client(mut stream: TcpStream, state: Arc<DaemonState>) {
                         return;
                     }
                 }
+            } else if include_ocr {
+                if let Ok(frame) = capture_screen_on(monitor, region, 1440) {
+                    capture_ms = frame.capture_ms;
+                    captured_for_ocr = Some(frame);
+                }
+            }
+            if include_ocr {
+                let out = match captured_for_ocr {
+                    Some(ref f) => ocr_native::recognize_bgra(&f.bgra, f.width, f.height, f.region, 80),
+                    None => ocr_native::OcrOutput {
+                        status: "capture_failed",
+                        items: Vec::new(),
+                        truncated: false,
+                        ocr_ms: 0.0,
+                    },
+                };
+                ocr_ms = out.ocr_ms;
+                resp["ocrStatus"] = json!(out.status);
+                resp["ocrText"] = serde_json::to_value(out.items).unwrap_or(json!([]));
+                if out.truncated {
+                    resp["ocrTruncated"] = json!(true);
+                }
             }
             let mut controls_ms = 0.0f64;
             if include_controls {
+                let prev_controls = if diff_controls_flag {
+                    latest_controls_for_session(raw_sid)
+                } else {
+                    None
+                };
                 let (controls, cms, truncated, lease_id) = snapshot_controls_for_session(
                     raw_sid,
                     96,
@@ -1171,6 +1210,10 @@ fn handle_client(mut stream: TcpStream, state: Arc<DaemonState>) {
                 resp["controlsReturned"] = json!(controls.len());
                 if compact_controls {
                     resp["controlsCompact"] = json!(format_compact_controls(&controls));
+                }
+                if let Some(prev) = prev_controls {
+                    resp["controlsDiff"] = serde_json::to_value(diff_controls(&prev, &controls))
+                        .unwrap_or(Value::Null);
                 }
                 resp["controls"] = serde_json::to_value(controls).unwrap_or(json!([]));
                 resp["controlsMs"] = json!(cms);
@@ -1185,6 +1228,7 @@ fn handle_client(mut stream: TcpStream, state: Arc<DaemonState>) {
             resp["timings"] = json!({
                 "captureMs": capture_ms,
                 "encodeMs": encode_ms,
+                "ocrMs": ocr_ms,
                 "controlsMs": controls_ms,
                 "totalMs": total_ms,
             });
@@ -1194,6 +1238,7 @@ fn handle_client(mut stream: TcpStream, state: Arc<DaemonState>) {
             let new_epoch = bump_epoch();
             release_all();
             overlay_d2d::hide_reticle();
+            release_capture_surface();
             state.clear_all();
             send_json(
                 &mut stream,

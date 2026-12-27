@@ -341,10 +341,60 @@ function createControlLeaseStore({
   };
 }
 
+function diffControlLists(prevList, nextList) {
+  const prev = Array.isArray(prevList) ? prevList : [];
+  const next = Array.isArray(nextList) ? nextList : [];
+  const buckets = new Map();
+  for (const c of prev) {
+    if (!c || typeof c !== "object") continue;
+    const key = `${c.role || ""}\0${c.name || ""}`;
+    let q = buckets.get(key);
+    if (!q) {
+      q = [];
+      buckets.set(key, q);
+    }
+    q.push(c);
+  }
+  const added = [];
+  const changed = [];
+  let unchangedCount = 0;
+  for (const c of next) {
+    if (!c || typeof c !== "object") continue;
+    const key = `${c.role || ""}\0${c.name || ""}`;
+    const q = buckets.get(key);
+    if (q && q.length) {
+      const old = q.shift();
+      const stateChanged =
+        (typeof old.state === "boolean" || typeof c.state === "boolean") &&
+        old.state !== c.state;
+      const moved =
+        Math.abs((Number(old.x) || 0) - (Number(c.x) || 0)) > 16 ||
+        Math.abs((Number(old.y) || 0) - (Number(c.y) || 0)) > 16;
+      if (stateChanged || moved) {
+        changed.push({
+          ...c,
+          ...(stateChanged ? { previousState: old.state } : {}),
+          ...(moved ? { moved: true } : {}),
+        });
+      } else {
+        unchangedCount++;
+      }
+      continue;
+    }
+    added.push(c);
+  }
+  const removed = [];
+  for (const q of buckets.values()) {
+    for (const c of q) removed.push(c);
+  }
+  return { added, removed, changed, unchangedCount };
+}
+
 module.exports = {
   createFrameRing,
   createControlLeaseStore,
   publicControls,
   mergeAdjacentWordControls,
   formatCompactControls,
+  diffControlLists,
 };

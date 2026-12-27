@@ -5,8 +5,9 @@ const { machineDiagnostics } = require("../diagnostics");
 const { displayPixels, normalizedToPoint } = require("../coordinates");
 const { controlMap } = require("../controls/map");
 const { listWorkflows } = require("../workflows");
-const { formatCompactControls } = require("../frame-ring");
-const { createLoopDetector } = require("./loop-detector");
+const { formatCompactControls, diffControlLists } = require("../frame-ring");
+const { createLoopDetector, batchSignature } = require("./loop-detector");
+const { createSessionMemory } = require("./session-memory");
 
 function createMcpController(deps) {
   const {
@@ -18,6 +19,7 @@ function createMcpController(deps) {
     controlLeases,
     sessionManager = null,
     loopDetector = createLoopDetector(),
+    sessionMemory = createSessionMemory(),
     winCapture,
     winHooks,
     visibility,
@@ -435,14 +437,24 @@ function createMcpController(deps) {
         ? "unverified"
         : guard.lastOutcome?.status || "confirmed";
       const verification = guard.lastOutcome?.verification ?? null;
+      const actAppName = frontApp()?.name || "";
       const loopWarning = mutatesDesktop
         ? loopDetector.record(session.id, {
             steps: resolved.steps,
-            app: frontApp()?.name || "",
+            app: actAppName,
             outcome,
             visualChanged: !halted && outcome !== "unverified",
           })
         : null;
+      if (mutatesDesktop) {
+        sessionMemory.recordStep(session.id, {
+          app: actAppName,
+          actionSummary: resolved.steps.map((s) => s.action).join(","),
+          targetSig: batchSignature(resolved.steps),
+          outcome,
+          visualChanged: !halted && outcome !== "unverified",
+        });
+      }
       if (token !== getEpoch())
         return { ok: false, kind: "stopped", text: "Stopped" };
       timings.totalMs = performance.now() - actStarted;
@@ -538,6 +550,7 @@ function createMcpController(deps) {
       ...base,
       ...(resourceGuard ? { resources: resourceGuard.stats() } : {}),
       ...(sessionManager ? { sessions: sessionManager.stats() } : {}),
+      sessionMemory: sessionMemory.stats(),
       ...(busStats ? { bus: busStats() } : {}),
     };
   }
@@ -552,9 +565,14 @@ function createMcpController(deps) {
     controlRootId = null,
     controlsLeaseId = null,
     compactControls = false,
+    diffControls = false,
     sessionId = null,
   } = {}) {
     const session = getSession(sessionId);
+    const prevControlsList =
+      includeControls && diffControls
+        ? (session.controlLeases.latest()?.list ?? null)
+        : null;
     const obsGen = sessionManager?.getGeneration?.(session.id) ?? 0;
     const isStaleObs = () =>
       sessionManager?.getGeneration?.(session.id) !== undefined &&
@@ -723,6 +741,11 @@ function createMcpController(deps) {
             controls: lease.list,
             ...(compactControls
               ? { controlsCompact: formatCompactControls(lease.list) }
+              : {}),
+            ...(diffControls && prevControlsList
+              ? {
+                  controlsDiff: diffControlLists(prevControlsList, lease.list),
+                }
               : {}),
             controlsReturned: lease.returnedCount ?? lease.list.length,
             controlsTruncated: lease.truncated,
