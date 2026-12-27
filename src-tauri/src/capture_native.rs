@@ -1,12 +1,25 @@
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
-use windows::Win32::Foundation::HWND;
+use windows::core::GUID;
+use windows::Win32::Foundation::{HGLOBAL, HWND};
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
     SelectObject, SetBrushOrgEx, SetStretchBltMode, StretchBlt, BITMAPINFO, BITMAPINFOHEADER,
     BI_RGB, DIB_RGB_COLORS, HALFTONE, SRCCOPY,
 };
-use crate::input_native::primary_monitor_bounds;
+use windows::Win32::Graphics::Imaging::{
+    CLSID_WICImagingFactory, GUID_ContainerFormatJpeg, GUID_ContainerFormatPng,
+    GUID_WICPixelFormat24bppBGR, GUID_WICPixelFormat32bppBGRA, IWICImagingFactory,
+    WICBitmapEncoderNoCache,
+};
+use windows::Win32::System::Com::StructuredStorage::{
+    CreateStreamOnHGlobal, GetHGlobalFromStream,
+};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+};
+use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+use crate::input_native::active_monitor_bounds;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 pub struct NormRegion {
@@ -57,7 +70,8 @@ pub struct DiffResult {
     pub changed_rect: Option<[f64; 4]>,
 }
 
-pub fn capture_screen(
+pub fn capture_screen_on(
+    monitor: (i32, i32, i32, i32),
     region: Option<NormRegion>,
     max_dim: u32,
 ) -> Result<CapturedFrame, String> {
@@ -65,7 +79,7 @@ pub fn capture_screen(
     if let Some(ref r) = region {
         r.validate()?;
     }
-    let (mx, my, mw, mh) = primary_monitor_bounds();
+    let (mx, my, mw, mh) = monitor;
     let (src_x, src_y, src_w, src_h) = if let Some(r) = region {
         let sx = mx + ((r.x / 1000.0) * mw as f64).floor() as i32;
         let sy = my + ((r.y / 1000.0) * mh as f64).floor() as i32;
@@ -168,6 +182,205 @@ pub fn capture_screen(
             capture_ms,
         })
     }
+}
+
+pub fn capture_screen(
+    region: Option<NormRegion>,
+    max_dim: u32,
+) -> Result<CapturedFrame, String> {
+    capture_screen_on(active_monitor_bounds(), region, max_dim)
+}
+
+pub fn base64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(((input.len() + 2) / 3) * 4);
+    let mut i = 0;
+    while i + 3 <= input.len() {
+        let n = ((input[i] as u32) << 16) | ((input[i + 1] as u32) << 8) | (input[i + 2] as u32);
+        out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 6) & 0x3F) as usize] as char);
+        out.push(TABLE[(n & 0x3F) as usize] as char);
+        i += 3;
+    }
+    let rem = input.len() - i;
+    if rem == 1 {
+        let n = (input[i] as u32) << 16;
+        out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+        out.push('=');
+        out.push('=');
+    } else if rem == 2 {
+        let n = ((input[i] as u32) << 16) | ((input[i + 1] as u32) << 8);
+        out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 6) & 0x3F) as usize] as char);
+        out.push('=');
+    }
+    out
+}
+
+fn encode_with_wic(
+    pixels: &[u8],
+    width: u32,
+    height: u32,
+    stride: u32,
+    pixel_fmt: &GUID,
+    container_fmt: &GUID,
+) -> Result<Vec<u8>, String> {
+    if width == 0 || height == 0 || pixels.is_empty() {
+        return Err("Empty image buffer.".to_string());
+    }
+    unsafe {
+        // Ignore RPC_E_CHANGED_MODE if caller thread is already initialized as STA.
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let factory: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
+                .map_err(|e| format!("WIC factory failed: {e}"))?;
+        let stream = CreateStreamOnHGlobal(HGLOBAL::default(), true)
+            .map_err(|e| format!("CreateStreamOnHGlobal failed: {e}"))?;
+        let encoder = factory
+            .CreateEncoder(container_fmt, std::ptr::null())
+            .map_err(|e| format!("CreateEncoder failed: {e}"))?;
+        encoder
+            .Initialize(&stream, WICBitmapEncoderNoCache)
+            .map_err(|e| format!("Encoder init failed: {e}"))?;
+        let mut frame = None;
+        let mut props = None;
+        encoder
+            .CreateNewFrame(&mut frame, &mut props)
+            .map_err(|e| format!("CreateNewFrame failed: {e}"))?;
+        let frame = frame.ok_or_else(|| "WIC frame is null.".to_string())?;
+        frame
+            .Initialize(props.as_ref())
+            .map_err(|e| format!("Frame init failed: {e}"))?;
+        frame
+            .SetSize(width, height)
+            .map_err(|e| format!("Frame SetSize failed: {e}"))?;
+        let mut fmt = *pixel_fmt;
+        frame
+            .SetPixelFormat(&mut fmt)
+            .map_err(|e| format!("Frame SetPixelFormat failed: {e}"))?;
+        frame
+            .WritePixels(height, stride, pixels)
+            .map_err(|e| format!("Frame WritePixels failed: {e}"))?;
+        frame
+            .Commit()
+            .map_err(|e| format!("Frame Commit failed: {e}"))?;
+        encoder
+            .Commit()
+            .map_err(|e| format!("Encoder Commit failed: {e}"))?;
+
+        let hglobal = GetHGlobalFromStream(&stream)
+            .map_err(|e| format!("GetHGlobalFromStream failed: {e}"))?;
+        let size = GlobalSize(hglobal);
+        if size == 0 {
+            return Err("Encoded image stream is empty.".to_string());
+        }
+        let ptr = GlobalLock(hglobal);
+        if ptr.is_null() {
+            return Err("GlobalLock failed.".to_string());
+        }
+        let bytes = std::slice::from_raw_parts(ptr as *const u8, size).to_vec();
+        let _ = GlobalUnlock(hglobal);
+        Ok(bytes)
+    }
+}
+
+pub fn encode_jpeg_bytes(bgra: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
+    let pixel_count = (width as usize) * (height as usize);
+    if bgra.len() < pixel_count * 4 {
+        return Err("BGRA buffer too small for dimensions.".to_string());
+    }
+    let mut bgr = Vec::with_capacity(pixel_count * 3);
+    for px in bgra[..pixel_count * 4].chunks_exact(4) {
+        bgr.push(px[0]);
+        bgr.push(px[1]);
+        bgr.push(px[2]);
+    }
+    encode_with_wic(
+        &bgr,
+        width,
+        height,
+        width * 3,
+        &GUID_WICPixelFormat24bppBGR,
+        &GUID_ContainerFormatJpeg,
+    )
+}
+
+pub fn encode_png_bytes(bgra: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
+    let pixel_count = (width as usize) * (height as usize);
+    if bgra.len() < pixel_count * 4 {
+        return Err("BGRA buffer too small for dimensions.".to_string());
+    }
+    encode_with_wic(
+        &bgra[..pixel_count * 4],
+        width,
+        height,
+        width * 4,
+        &GUID_WICPixelFormat32bppBGRA,
+        &GUID_ContainerFormatPng,
+    )
+}
+
+#[allow(dead_code)]
+pub fn encode_jpeg_data_url(bgra: &[u8], width: u32, height: u32) -> Result<String, String> {
+    let bytes = encode_jpeg_bytes(bgra, width, height)?;
+    Ok(format!("data:image/jpeg;base64,{}", base64_encode(&bytes)))
+}
+
+#[allow(dead_code)]
+pub fn encode_png_data_url(bgra: &[u8], width: u32, height: u32) -> Result<String, String> {
+    let bytes = encode_png_bytes(bgra, width, height)?;
+    Ok(format!("data:image/png;base64,{}", base64_encode(&bytes)))
+}
+
+pub fn compute_patch_dhash(
+    bgra: &[u8],
+    width: u32,
+    height: u32,
+    nx: f64,
+    ny: f64,
+    patch_px: u32,
+) -> u64 {
+    if width < 2 || height < 2 || bgra.len() < (width as usize) * (height as usize) * 4 {
+        return 0;
+    }
+    let w = width as usize;
+    let h = height as usize;
+    let side = patch_px.clamp(8, 256) as usize;
+    let half = side / 2;
+    let cx = ((nx.clamp(0.0, 1000.0) / 1000.0) * (w as f64)).round() as isize;
+    let cy = ((ny.clamp(0.0, 1000.0) / 1000.0) * (h as f64)).round() as isize;
+    let x0 = (cx - half as isize).clamp(0, (w.saturating_sub(2)) as isize) as usize;
+    let y0 = (cy - half as isize).clamp(0, (h.saturating_sub(2)) as isize) as usize;
+    let pw = side.min(w - x0).max(2);
+    let ph = side.min(h - y0).max(1);
+
+    let mut luma = [0u32; 9 * 8];
+    for row in 0..8usize {
+        let sy = (y0 + (row * ph) / 8).min(h - 1);
+        for col in 0..9usize {
+            let sx = (x0 + (col * pw) / 9).min(w - 1);
+            let idx = (sy * w + sx) * 4;
+            let b = bgra[idx] as u32;
+            let g = bgra[idx + 1] as u32;
+            let r = bgra[idx + 2] as u32;
+            luma[row * 9 + col] = (r * 77 + g * 150 + b * 29) >> 8;
+        }
+    }
+    let mut hash = 0u64;
+    let mut bit = 0u32;
+    for row in 0..8usize {
+        for col in 0..8usize {
+            if luma[row * 9 + col] > luma[row * 9 + col + 1] {
+                hash |= 1u64 << bit;
+            }
+            bit += 1;
+        }
+    }
+    hash
 }
 
 pub fn compute_dhash(bgra: &[u8], width: u32, height: u32) -> u64 {
@@ -367,5 +580,73 @@ mod tests {
         assert!(NormRegion { x: 0.0, y: 0.0, w: 500.0, h: 400.0 }.validate().is_ok());
         assert!(NormRegion { x: 900.0, y: 0.0, w: 200.0, h: 100.0 }.validate().is_err());
         assert!(NormRegion { x: 0.0, y: 0.0, w: 0.0, h: 100.0 }.validate().is_err());
+    }
+
+    #[test]
+    fn encodes_base64_jpeg_and_png_via_wic() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+
+        let mut img = vec![0u8; 32 * 24 * 4];
+        for y in 0..24 {
+            for x in 0..32 {
+                let i = (y * 32 + x) * 4;
+                img[i] = (x * 8) as u8;
+                img[i + 1] = (y * 10) as u8;
+                img[i + 2] = 180;
+                img[i + 3] = 255;
+            }
+        }
+        let jpg = encode_jpeg_bytes(&img, 32, 24).expect("wic jpeg");
+        assert!(jpg.len() > 20 && jpg[0] == 0xFF && jpg[1] == 0xD8);
+        let jpg_url = encode_jpeg_data_url(&img, 32, 24).expect("wic jpeg url");
+        assert!(jpg_url.starts_with("data:image/jpeg;base64,"));
+
+        let png = encode_png_bytes(&img, 32, 24).expect("wic png");
+        assert!(png.len() > 20 && &png[..4] == b"\x89PNG");
+        let png_url = encode_png_data_url(&img, 32, 24).expect("wic png url");
+        assert!(png_url.starts_with("data:image/png;base64,"));
+    }
+
+    #[test]
+    fn patch_dhash_tracks_local_changes_and_ignores_distant_edits() {
+        let mut base = vec![80u8; 200 * 200 * 4];
+        for y in 0..200 {
+            for x in 0..200 {
+                let i = (y * 200 + x) * 4;
+                base[i] = (x % 256) as u8;
+                base[i + 1] = (y % 256) as u8;
+                base[i + 2] = 120;
+                base[i + 3] = 255;
+            }
+        }
+        let h_base = compute_patch_dhash(&base, 200, 200, 250.0, 250.0, 64);
+
+        let mut distant = base.clone();
+        for y in 160..195 {
+            for x in 160..195 {
+                let i = (y * 200 + x) * 4;
+                distant[i] = 255;
+                distant[i + 1] = 0;
+                distant[i + 2] = 255;
+            }
+        }
+        let h_distant = compute_patch_dhash(&distant, 200, 200, 250.0, 250.0, 64);
+        assert_eq!(hamming_distance(h_base, h_distant), 0);
+
+        let mut local = base.clone();
+        for y in 30..70 {
+            for x in 30..70 {
+                let i = (y * 200 + x) * 4;
+                local[i] = ((x * 7) % 256) as u8;
+                local[i + 1] = 255;
+                local[i + 2] = 10;
+            }
+        }
+        let h_local = compute_patch_dhash(&local, 200, 200, 250.0, 250.0, 64);
+        assert!(hamming_distance(h_base, h_local) > 0);
     }
 }

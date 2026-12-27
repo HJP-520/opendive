@@ -644,7 +644,7 @@ function createAdapter(
         const cold = !worker || worker.exitCode !== null || worker.killed;
         const timeout =
           cold || warming
-            ? Math.max(40, Math.min(4800, timeoutMs ?? 4800))
+            ? Math.max(40, Math.min(15000, timeoutMs ?? 4800))
             : capturing
               ? Math.max(40, Math.min(5000, timeoutMs ?? 2500))
               : ocring
@@ -894,14 +894,17 @@ function createAdapter(
     if (!spec.ok) return Promise.resolve(spec.failure);
     return persistent ? runPersistent(spec) : runSingle(spec);
   }
-  function warm(signal) {
+  function warm(signal, { timeoutMs } = {}) {
     if (!start || !persistent) return;
     if (worker && workerReady && worker.exitCode === null && !worker.killed)
       return;
+    const limit = Number.isFinite(timeoutMs)
+      ? Math.max(400, Math.min(15000, timeoutMs))
+      : 4800;
     const deadline = signal
-      ? AbortSignal.any([signal, AbortSignal.timeout(4800)])
-      : AbortSignal.timeout(4800);
-    const spec = prepareRequest("warm", { signal: deadline, timeoutMs: 4800 });
+      ? AbortSignal.any([signal, AbortSignal.timeout(limit)])
+      : AbortSignal.timeout(limit);
+    const spec = prepareRequest("warm", { signal: deadline, timeoutMs: limit });
     if (!spec.ok) return;
     return runPersistent(spec).then(Boolean);
   }

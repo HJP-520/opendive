@@ -38,7 +38,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
     IsWindowVisible, GA_ROOT,
 };
-use crate::input_native::primary_monitor_bounds;
+use crate::input_native::monitor_bounds_for_window;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -673,12 +673,12 @@ fn snapshot_controls_inner(
     let mut out = Vec::new();
     let mut truncated = false;
     let mut leased = session_id.map(|_| HashMap::new());
-    let monitor = primary_monitor_bounds();
     unsafe {
         let fg = GetForegroundWindow();
         if fg.0.is_null() {
             return (out, 0.0, false);
         }
+        let monitor = monitor_bounds_for_window(fg);
         let self_pid = GetCurrentProcessId() as i32;
         let Some((uia, walker, cache)) = get_uia_session() else {
             return (out, 0.0, false);

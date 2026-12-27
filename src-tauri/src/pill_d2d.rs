@@ -19,32 +19,66 @@ use windows::Win32::Graphics::DirectWrite::{
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject,
-    AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
-    DIB_RGB_COLORS,
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, GetMonitorInfoW,
+    MonitorFromPoint, ReleaseDC, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::HiDpi::{GetDpiForSystem, SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+use windows::Win32::UI::HiDpi::{
+    GetDpiForSystem, SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
-    GetWindowRect, IsWindowVisible, LoadCursorW, PostMessageW, RegisterClassW,
-    SetWindowDisplayAffinity, SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage,
-    UpdateLayeredWindow, HWND_TOPMOST, IDC_HAND, MSG, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOSIZE,
-    SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WDA_EXCLUDEFROMCAPTURE, WM_APP,
-    WM_DESTROY, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP, WNDCLASSW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    GetWindowRect, IsWindowVisible, KillTimer, LoadCursorW, PostMessageW, RegisterClassW,
+    SetTimer, SetWindowDisplayAffinity, SetWindowPos, ShowWindow, SystemParametersInfoW,
+    TranslateMessage, UpdateLayeredWindow, HWND_TOPMOST, IDC_HAND, MA_NOACTIVATE, MSG,
+    SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE,
+    ULW_ALPHA, WDA_EXCLUDEFROMCAPTURE, WM_APP, WM_DESTROY, WM_DPICHANGED, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
+    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+};
 
 const WM_PILL_UPDATE: u32 = WM_APP + 1;
 const WM_PILL_TOGGLE: u32 = WM_APP + 2;
 const WM_PILL_QUIT: u32 = WM_APP + 3;
+const WM_PILL_MOUSELEAVE: u32 = 0x02A3;
+const PILL_PULSE_TIMER_ID: usize = 1;
+
+pub fn pill_dimensions_for_dpi(dpi: f32) -> (i32, i32, f32) {
+    let clamped = dpi.max(96.0);
+    let scale = clamped / 96.0;
+    let w = (240.0 * scale).round() as i32;
+    let h = (42.0 * scale).round() as i32;
+    (w, h, scale)
+}
+
+pub fn clamp_rect_to_work_area(
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    work_left: i32,
+    work_top: i32,
+    work_right: i32,
+    work_bottom: i32,
+) -> (i32, i32) {
+    let max_x = (work_right - w).max(work_left);
+    let max_y = (work_bottom - h).max(work_top);
+    (x.clamp(work_left, max_x), y.clamp(work_top, max_y))
+}
 
 #[derive(Clone)]
 struct PillState {
     label: String,
     kind: u8, // 0 = ok, 1 = active/ice, 2 = warn
+    hovered: bool,
+    tracking_hover: bool,
+    pulse_phase: u8,
+    pulse_timer_on: bool,
     dragging: bool,
     moved: bool,
     drag_start_cursor: POINT,
@@ -73,9 +107,7 @@ impl PillHandle {
                 let _ = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
                 let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
                 let dpi = GetDpiForSystem().max(96) as f32;
-                let scale = dpi / 96.0;
-                let width = (240.0 * scale).round() as i32;
-                let height = (42.0 * scale).round() as i32;
+                let (width, height, scale) = pill_dimensions_for_dpi(dpi);
 
                 let hinstance: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
                 let class_name: Vec<u16> = "OpenDiveNativePill\0".encode_utf16().collect();
@@ -147,6 +179,10 @@ impl PillHandle {
                 let state = Arc::new(Mutex::new(PillState {
                     label: "Ask OpenDive…".to_string(),
                     kind: 0,
+                    hovered: false,
+                    tracking_hover: false,
+                    pulse_phase: 0,
+                    pulse_timer_on: false,
                     dragging: false,
                     moved: false,
                     drag_start_cursor: POINT::default(),
@@ -195,12 +231,32 @@ impl PillHandle {
     }
 
     pub fn set_state(&self, label: &str, kind: u8) {
-        if let Ok(mut s) = self.shared.lock() {
+        let changed = if let Ok(mut s) = self.shared.lock() {
+            let dirty = s.label != label || s.kind != kind;
             s.label = label.to_string();
             s.kind = kind;
+            dirty
+        } else {
+            false
+        };
+        if changed && self.hwnd != 0 {
+            unsafe {
+                let _ = PostMessageW(HWND(self.hwnd as *mut _), WM_PILL_UPDATE, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+
+    pub fn current_rect(&self) -> Option<(i32, i32, i32, i32)> {
+        if self.hwnd == 0 {
+            return None;
         }
         unsafe {
-            let _ = PostMessageW(HWND(self.hwnd as *mut _), WM_PILL_UPDATE, WPARAM(0), LPARAM(0));
+            let mut wr = RECT::default();
+            if GetWindowRect(HWND(self.hwnd as *mut _), &mut wr).is_ok() {
+                Some((wr.left, wr.top, wr.right - wr.left, wr.bottom - wr.top))
+            } else {
+                None
+            }
         }
     }
 
@@ -251,6 +307,8 @@ unsafe fn render_pill(hwnd: HWND, state_arc: &Arc<Mutex<PillState>>) {
     let scale = state.scale;
     let label = state.label.clone();
     let kind = state.kind;
+    let hovered = state.hovered;
+    let pulse_phase = state.pulse_phase;
 
     let screen_dc = GetDC(None);
     let mem_dc = CreateCompatibleDC(screen_dc);
@@ -365,7 +423,7 @@ unsafe fn render_pill(hwnd: HWND, state_arc: &Arc<Mutex<PillState>>) {
                     r: 158.0 / 255.0,
                     g: 242.0 / 255.0,
                     b: 222.0 / 255.0,
-                    a: 0.22,
+                    a: if hovered { 0.42 } else { 0.22 },
                 },
                 None,
             ) {
@@ -497,14 +555,44 @@ unsafe fn render_pill(hwnd: HWND, state_arc: &Arc<Mutex<PillState>>) {
                 },
             };
             if let Ok(dot_brush) = rt.CreateSolidColorBrush(&dot_color, None) {
+                let phase_rad = (pulse_phase as f32 / 16.0) * std::f32::consts::TAU;
+                let pulse_r = if kind == 1 {
+                    (4.0 + 0.8 * phase_rad.sin()) * scale
+                } else {
+                    4.0 * scale
+                };
+                if kind == 1 {
+                    let halo_alpha = 0.16 + 0.18 * (0.5 + 0.5 * phase_rad.sin());
+                    if let Ok(halo_brush) = rt.CreateSolidColorBrush(
+                        &D2D1_COLOR_F {
+                            r: dot_color.r,
+                            g: dot_color.g,
+                            b: dot_color.b,
+                            a: halo_alpha,
+                        },
+                        None,
+                    ) {
+                        rt.FillEllipse(
+                            &D2D1_ELLIPSE {
+                                point: D2D_POINT_2F {
+                                    x: w as f32 - 16.0 * scale,
+                                    y: (h as f32) / 2.0,
+                                },
+                                radiusX: (6.5 + 1.5 * (0.5 + 0.5 * phase_rad.sin())) * scale,
+                                radiusY: (6.5 + 1.5 * (0.5 + 0.5 * phase_rad.sin())) * scale,
+                            },
+                            &halo_brush,
+                        );
+                    }
+                }
                 rt.FillEllipse(
                     &D2D1_ELLIPSE {
                         point: D2D_POINT_2F {
                             x: w as f32 - 16.0 * scale,
                             y: (h as f32) / 2.0,
                         },
-                        radiusX: 4.0 * scale,
-                        radiusY: 4.0 * scale,
+                        radiusX: pulse_r,
+                        radiusY: pulse_r,
                     },
                     &dot_brush,
                 );
@@ -553,8 +641,73 @@ unsafe extern "system" fn wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_PILL_UPDATE => {
             if let Some(state) = state_from(hwnd) {
+                let (want_timer, timer_on) = if let Ok(mut s) = state.lock() {
+                    let want = s.kind == 1;
+                    let on = s.pulse_timer_on;
+                    s.pulse_timer_on = want;
+                    if !want {
+                        s.pulse_phase = 0;
+                    }
+                    (want, on)
+                } else {
+                    (false, false)
+                };
+                if want_timer && !timer_on {
+                    let _ = SetTimer(hwnd, PILL_PULSE_TIMER_ID, 120, None);
+                } else if !want_timer && timer_on {
+                    let _ = KillTimer(hwnd, PILL_PULSE_TIMER_ID);
+                }
+                render_pill(hwnd, &state);
+            }
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            if wparam.0 == PILL_PULSE_TIMER_ID {
+                if let Some(state) = state_from(hwnd) {
+                    let keep = if let Ok(mut s) = state.lock() {
+                        if s.kind == 1 {
+                            s.pulse_phase = s.pulse_phase.wrapping_add(1) % 16;
+                            true
+                        } else {
+                            s.pulse_timer_on = false;
+                            s.pulse_phase = 0;
+                            false
+                        }
+                    } else {
+                        false
+                    };
+                    if !keep {
+                        let _ = KillTimer(hwnd, PILL_PULSE_TIMER_ID);
+                    }
+                    render_pill(hwnd, &state);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            let new_dpi = (wparam.0 & 0xFFFF) as f32;
+            let (w, h, scale) = pill_dimensions_for_dpi(new_dpi);
+            if let Some(state) = state_from(hwnd) {
+                if let Ok(mut s) = state.lock() {
+                    s.width = w;
+                    s.height = h;
+                    s.scale = scale;
+                }
+                if lparam.0 != 0 {
+                    let suggested = *(lparam.0 as *const RECT);
+                    let _ = SetWindowPos(
+                        hwnd,
+                        HWND_TOPMOST,
+                        suggested.left,
+                        suggested.top,
+                        w,
+                        h,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
                 render_pill(hwnd, &state);
             }
             LRESULT(0)
@@ -565,6 +718,7 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_PILL_QUIT => {
+            let _ = KillTimer(hwnd, PILL_PULSE_TIMER_ID);
             let _ = DestroyWindow(hwnd);
             LRESULT(0)
         }
@@ -589,11 +743,36 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_MOUSEMOVE => {
             if let Some(state) = state_from(hwnd) {
-                let (dragging, start_c, start_w) = if let Ok(s) = state.lock() {
-                    (s.dragging, s.drag_start_cursor, s.drag_start_win)
-                } else {
-                    (false, POINT::default(), POINT::default())
-                };
+                let (dragging, start_c, start_w, pill_w, pill_h, need_track, was_hovered) =
+                    if let Ok(mut s) = state.lock() {
+                        let was_h = s.hovered;
+                        s.hovered = true;
+                        let need_t = !s.tracking_hover;
+                        s.tracking_hover = true;
+                        (
+                            s.dragging,
+                            s.drag_start_cursor,
+                            s.drag_start_win,
+                            s.width,
+                            s.height,
+                            need_t,
+                            was_h,
+                        )
+                    } else {
+                        (false, POINT::default(), POINT::default(), 240, 42, false, true)
+                    };
+                if need_track {
+                    let mut tme = TRACKMOUSEEVENT {
+                        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    let _ = TrackMouseEvent(&mut tme);
+                }
+                if !was_hovered && !dragging {
+                    render_pill(hwnd, &state);
+                }
                 if dragging {
                     let mut cur = POINT::default();
                     let _ = GetCursorPos(&mut cur);
@@ -603,16 +782,53 @@ unsafe extern "system" fn wnd_proc(
                         if let Ok(mut s) = state.lock() {
                             s.moved = true;
                         }
+                        let mut target_x = start_w.x + dx;
+                        let mut target_y = start_w.y + dy;
+                        let hmon = MonitorFromPoint(cur, MONITOR_DEFAULTTONEAREST);
+                        let mut mi = MONITORINFO {
+                            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                            ..Default::default()
+                        };
+                        if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                            let (cx, cy) = clamp_rect_to_work_area(
+                                target_x,
+                                target_y,
+                                pill_w,
+                                pill_h,
+                                mi.rcWork.left,
+                                mi.rcWork.top,
+                                mi.rcWork.right,
+                                mi.rcWork.bottom,
+                            );
+                            target_x = cx;
+                            target_y = cy;
+                        }
                         let _ = SetWindowPos(
                             hwnd,
                             HWND_TOPMOST,
-                            start_w.x + dx,
-                            start_w.y + dy,
+                            target_x,
+                            target_y,
                             0,
                             0,
                             SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
                         );
                     }
+                }
+            }
+            LRESULT(0)
+        }
+        WM_PILL_MOUSELEAVE => {
+            if let Some(state) = state_from(hwnd) {
+                let dirty = if let Ok(mut s) = state.lock() {
+                    s.tracking_hover = false;
+                    let was = s.hovered;
+                    s.hovered = false;
+                    was
+                } else {
+                    false
+                };
+                if dirty {
+                    render_pill(hwnd, &state);
                 }
             }
             LRESULT(0)
@@ -643,9 +859,41 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_DESTROY => {
+            let _ = KillTimer(hwnd, PILL_PULSE_TIMER_ID);
             windows::Win32::UI::WindowsAndMessaging::PostQuitMessage(0);
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clamps_pill_inside_work_area_and_negative_secondary_monitor() {
+        assert_eq!(clamp_rect_to_work_area(-50, -20, 240, 42, 0, 0, 1920, 1040), (0, 0));
+        assert_eq!(clamp_rect_to_work_area(1900, 1030, 240, 42, 0, 0, 1920, 1040), (1680, 998));
+        assert_eq!(
+            clamp_rect_to_work_area(-2000, 100, 240, 42, -1920, 0, 0, 1040),
+            (-1920, 100)
+        );
+        assert_eq!(
+            clamp_rect_to_work_area(-100, 100, 240, 42, -1920, 0, 0, 1040),
+            (-240, 100)
+        );
+    }
+
+    #[test]
+    fn scales_pill_dimensions_for_dpi() {
+        let (w1, h1, s1) = pill_dimensions_for_dpi(96.0);
+        assert_eq!((w1, h1), (240, 42));
+        assert!((s1 - 1.0).abs() < 0.001);
+        let (w2, h2, s2) = pill_dimensions_for_dpi(144.0);
+        assert_eq!((w2, h2), (360, 63));
+        assert!((s2 - 1.5).abs() < 0.001);
+        let (w0, h0, _) = pill_dimensions_for_dpi(48.0);
+        assert_eq!((w0, h0), (240, 42));
     }
 }

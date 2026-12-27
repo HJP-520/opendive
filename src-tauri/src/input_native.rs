@@ -1,9 +1,16 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{
+    BOOL, CloseHandle, ERROR_ACCESS_DENIED, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, RECT,
+    WPARAM,
+};
+use windows::Win32::Graphics::Gdi::{
+    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    MonitorFromWindow,
+};
 use windows::Win32::Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG};
 use windows::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel,
@@ -13,27 +20,35 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
 };
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::{
     GetRawInputData, RegisterRawInputDevices, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER,
     RIDEV_INPUTSINK, RID_INPUT, RIM_TYPEKEYBOARD, RIM_TYPEMOUSE,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP,
-    KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
-    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
-    MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL,
-    MOUSEINPUT, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME,
-    VK_LEFT, VK_LWIN, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB,
+    MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC,
+    MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+    MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
+    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, VIRTUAL_KEY,
+    VK_BACK, VK_CONTROL, VK_DELETE, VK_DIVIDE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_F10, VK_F11,
+    VK_F12, VK_F2, VK_F3, VK_F4, VK_F5, VK_F6, VK_F7, VK_F8, VK_F9, VK_HOME, VK_INSERT, VK_LEFT,
+    VK_LWIN, VK_MENU, VK_NEXT, VK_NUMLOCK, VK_OEM_1, VK_OEM_2, VK_OEM_3, VK_OEM_4, VK_OEM_5,
+    VK_OEM_6, VK_OEM_7, VK_OEM_COMMA, VK_OEM_MINUS, VK_OEM_PERIOD, VK_OEM_PLUS, VK_PRIOR,
+    VK_RCONTROL, VK_RETURN, VK_RIGHT, VK_RMENU, VK_RWIN, VK_SHIFT, VK_SNAPSHOT, VK_SPACE, VK_TAB,
     VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, GetSystemMetrics,
-    GetWindowThreadProcessId, RegisterClassW, TranslateMessage, HWND_MESSAGE, MSG, SM_CXSCREEN,
-    SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-    WINDOW_EX_STYLE, WINDOW_STYLE, WM_INPUT, WNDCLASSW,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetForegroundWindow, GetMessageW,
+    GetSystemMetrics, GetWindowThreadProcessId, RegisterClassW, TranslateMessage, HWND_MESSAGE,
+    MSG, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN, WINDOW_EX_STYLE, WINDOW_STYLE, WM_INPUT, WNDCLASSW,
 };
+use serde::Serialize;
 
 const DRIFT_THRESHOLD_PX: f64 = 6.0;
+const DRIFT_WINDOW_MS: u64 = 500;
+const MONITORINFOF_PRIMARY_FLAG: u32 = 1;
 const RAW_INPUT_CLASS: &[u16] = &[
     b'O' as u16, b'p' as u16, b'e' as u16, b'n' as u16, b's' as u16, b'k' as u16, b'y' as u16,
     b'R' as u16, b'a' as u16, b'w' as u16, b'I' as u16, b'n' as u16, b'p' as u16, b'u' as u16,
@@ -47,6 +62,38 @@ static USER_MOVE_SEQ: AtomicU64 = AtomicU64::new(0);
 static RAW_INPUT_ACTIVE: AtomicBool = AtomicBool::new(false);
 static RAW_INPUT_STARTED: OnceLock<bool> = OnceLock::new();
 static DRIFT_BITS: AtomicU64 = AtomicU64::new(0);
+static DRIFT_LAST_MS: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Default)]
+struct HeldInputs {
+    keys: Vec<u16>,
+    mouse_left: bool,
+    mouse_right: bool,
+    mouse_middle: bool,
+}
+
+static HELD_INPUTS: OnceLock<Mutex<HeldInputs>> = OnceLock::new();
+
+fn held_store() -> &'static Mutex<HeldInputs> {
+    HELD_INPUTS.get_or_init(|| Mutex::new(HeldInputs::default()))
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DisplayInfo {
+    pub id: i64,
+    pub primary: bool,
+    pub bounds: (i32, i32, i32, i32),
+    pub work_area: (i32, i32, i32, i32),
+    pub scale_factor: f64,
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
 
 pub fn random_bytes(buf: &mut [u8]) -> Result<(), String> {
     if buf.is_empty() {
@@ -98,6 +145,13 @@ fn add_drift(dx: f64, dy: f64) -> f64 {
     let delta = (dx * dx + dy * dy).sqrt();
     if !delta.is_finite() || delta <= 0.0 {
         return 0.0;
+    }
+    let now = now_ms();
+    let prev_ms = DRIFT_LAST_MS.swap(now, Ordering::Relaxed);
+    let reset = prev_ms > 0 && now.saturating_sub(prev_ms) > DRIFT_WINDOW_MS;
+    if reset {
+        DRIFT_BITS.store(delta.to_bits(), Ordering::Relaxed);
+        return delta;
     }
     loop {
         let cur_bits = DRIFT_BITS.load(Ordering::Relaxed);
@@ -154,6 +208,9 @@ unsafe extern "system" fn raw_input_wnd_proc(
                             // RI_KEY_BREAK (bit 0) clear => key press
                             if (kbd.Flags & 1) == 0 {
                                 USER_INPUT_SEQ.fetch_add(1, Ordering::Release);
+                                if kbd.VKey == VK_ESCAPE.0 {
+                                    DRIFT_BITS.store(0.0f64.to_bits(), Ordering::Relaxed);
+                                }
                                 bump_epoch();
                             }
                         }
@@ -252,6 +309,112 @@ pub fn primary_monitor_bounds() -> (i32, i32, i32, i32) {
         let h = GetSystemMetrics(SM_CYSCREEN).max(1);
         (0, 0, w, h)
     }
+}
+
+unsafe extern "system" fn enum_monitors_proc(
+    hmon: HMONITOR,
+    _hdc: HDC,
+    _rect: *mut RECT,
+    lparam: LPARAM,
+) -> BOOL {
+    let list = &mut *(lparam.0 as *mut Vec<DisplayInfo>);
+    let mut mi = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+        let mut dpi_x = 96u32;
+        let mut dpi_y = 96u32;
+        let scale = if GetDpiForMonitor(hmon, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).is_ok()
+            && dpi_x >= 96
+        {
+            ((dpi_x as f64 / 96.0) * 100.0).round() / 100.0
+        } else {
+            1.0
+        };
+        let b = (
+            mi.rcMonitor.left,
+            mi.rcMonitor.top,
+            (mi.rcMonitor.right - mi.rcMonitor.left).max(1),
+            (mi.rcMonitor.bottom - mi.rcMonitor.top).max(1),
+        );
+        let w = (
+            mi.rcWork.left,
+            mi.rcWork.top,
+            (mi.rcWork.right - mi.rcWork.left).max(1),
+            (mi.rcWork.bottom - mi.rcWork.top).max(1),
+        );
+        list.push(DisplayInfo {
+            id: hmon.0 as isize as i64,
+            primary: (mi.dwFlags & MONITORINFOF_PRIMARY_FLAG) != 0,
+            bounds: b,
+            work_area: w,
+            scale_factor: scale,
+        });
+    }
+    BOOL(1)
+}
+
+pub fn list_displays() -> Vec<DisplayInfo> {
+    let mut list: Vec<DisplayInfo> = Vec::new();
+    unsafe {
+        let _ = EnumDisplayMonitors(
+            HDC::default(),
+            None,
+            Some(enum_monitors_proc),
+            LPARAM(&mut list as *mut Vec<DisplayInfo> as isize),
+        );
+    }
+    if list.is_empty() {
+        let p = primary_monitor_bounds();
+        list.push(DisplayInfo {
+            id: 0,
+            primary: true,
+            bounds: p,
+            work_area: p,
+            scale_factor: 1.0,
+        });
+    }
+    list
+}
+
+pub fn monitor_bounds_for_window(hwnd: HWND) -> (i32, i32, i32, i32) {
+    if hwnd.0.is_null() {
+        return primary_monitor_bounds();
+    }
+    unsafe {
+        let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if !hmon.0.is_null() {
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                return (
+                    mi.rcMonitor.left,
+                    mi.rcMonitor.top,
+                    (mi.rcMonitor.right - mi.rcMonitor.left).max(1),
+                    (mi.rcMonitor.bottom - mi.rcMonitor.top).max(1),
+                );
+            }
+        }
+    }
+    primary_monitor_bounds()
+}
+
+pub fn active_monitor_bounds() -> (i32, i32, i32, i32) {
+    let fg = unsafe { GetForegroundWindow() };
+    monitor_bounds_for_window(fg)
+}
+
+#[allow(dead_code)]
+pub fn resolve_monitor_bounds(display_id: Option<i64>) -> (i32, i32, i32, i32) {
+    if let Some(id) = display_id {
+        if let Some(d) = list_displays().into_iter().find(|m| m.id == id) {
+            return d.bounds;
+        }
+    }
+    active_monitor_bounds()
 }
 
 pub fn map_norm_to_send_input(
@@ -365,14 +528,47 @@ fn mouse_input(dx: i32, dy: i32, mouse_data: u32, flags: windows::Win32::UI::Inp
     }
 }
 
+pub fn is_extended_vk(vk: VIRTUAL_KEY) -> bool {
+    matches!(
+        vk,
+        VK_INSERT
+            | VK_DELETE
+            | VK_HOME
+            | VK_END
+            | VK_PRIOR
+            | VK_NEXT
+            | VK_LEFT
+            | VK_RIGHT
+            | VK_UP
+            | VK_DOWN
+            | VK_LWIN
+            | VK_RWIN
+            | VK_RCONTROL
+            | VK_RMENU
+            | VK_NUMLOCK
+            | VK_DIVIDE
+            | VK_SNAPSHOT
+    )
+}
+
 fn key_input(vk: VIRTUAL_KEY, scan: u16, flags: windows::Win32::UI::Input::KeyboardAndMouse::KEYBD_EVENT_FLAGS) -> INPUT {
+    let resolved_scan = if scan == 0 && vk.0 != 0 && (flags.0 & KEYEVENTF_UNICODE.0) == 0 {
+        unsafe { MapVirtualKeyW(vk.0 as u32, MAPVK_VK_TO_VSC) as u16 }
+    } else {
+        scan
+    };
+    let final_flags = if (flags.0 & KEYEVENTF_UNICODE.0) == 0 && is_extended_vk(vk) {
+        flags | KEYEVENTF_EXTENDEDKEY
+    } else {
+        flags
+    };
     INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
                 wVk: vk,
-                wScan: scan,
-                dwFlags: flags,
+                wScan: resolved_scan,
+                dwFlags: final_flags,
                 time: 0,
                 dwExtraInfo: event_tag(),
             },
@@ -391,11 +587,16 @@ fn dispatch_inputs(inputs: &[INPUT]) -> Result<(), String> {
     Ok(())
 }
 
-pub fn move_normalized(nx: f64, ny: f64, expected_epoch: u64) -> Result<(), String> {
+pub fn move_normalized_on(
+    nx: f64,
+    ny: f64,
+    monitor: (i32, i32, i32, i32),
+    expected_epoch: u64,
+) -> Result<(), String> {
     if epoch_seq() != expected_epoch {
         return Err("Cancelled: epoch changed".to_string());
     }
-    let (sx, sy) = map_norm_to_send_input(nx, ny, primary_monitor_bounds(), virtual_desktop_bounds());
+    let (sx, sy) = map_norm_to_send_input(nx, ny, monitor, virtual_desktop_bounds());
     dispatch_inputs(&[mouse_input(
         sx,
         sy,
@@ -404,11 +605,16 @@ pub fn move_normalized(nx: f64, ny: f64, expected_epoch: u64) -> Result<(), Stri
     )])
 }
 
-pub fn click_normalized(
+pub fn move_normalized(nx: f64, ny: f64, expected_epoch: u64) -> Result<(), String> {
+    move_normalized_on(nx, ny, active_monitor_bounds(), expected_epoch)
+}
+
+pub fn click_normalized_on(
     nx: f64,
     ny: f64,
     button: &str,
     count: u32,
+    monitor: (i32, i32, i32, i32),
     expected_epoch: u64,
 ) -> Result<(), String> {
     if epoch_seq() != expected_epoch {
@@ -419,7 +625,7 @@ pub fn click_normalized(
         "middle" => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
         _ => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
     };
-    let (sx, sy) = map_norm_to_send_input(nx, ny, primary_monitor_bounds(), virtual_desktop_bounds());
+    let (sx, sy) = map_norm_to_send_input(nx, ny, monitor, virtual_desktop_bounds());
     let abs_flags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
     let mut batch = vec![mouse_input(sx, sy, 0, abs_flags)];
     let clicks = count.clamp(1, 3);
@@ -433,8 +639,25 @@ pub fn click_normalized(
     dispatch_inputs(&batch)
 }
 
-pub fn scroll(nx: f64, ny: f64, dx: i32, dy: i32, expected_epoch: u64) -> Result<(), String> {
-    move_normalized(nx, ny, expected_epoch)?;
+pub fn click_normalized(
+    nx: f64,
+    ny: f64,
+    button: &str,
+    count: u32,
+    expected_epoch: u64,
+) -> Result<(), String> {
+    click_normalized_on(nx, ny, button, count, active_monitor_bounds(), expected_epoch)
+}
+
+pub fn scroll_on(
+    nx: f64,
+    ny: f64,
+    dx: i32,
+    dy: i32,
+    monitor: (i32, i32, i32, i32),
+    expected_epoch: u64,
+) -> Result<(), String> {
+    move_normalized_on(nx, ny, monitor, expected_epoch)?;
     let mut batch = Vec::new();
     if dy != 0 {
         // Positive dy scrolls down (negative wheel delta)
@@ -444,6 +667,205 @@ pub fn scroll(nx: f64, ny: f64, dx: i32, dy: i32, expected_epoch: u64) -> Result
         batch.push(mouse_input(0, 0, (dx * 120) as u32, MOUSEEVENTF_HWHEEL));
     }
     dispatch_inputs(&batch)
+}
+
+pub fn scroll(nx: f64, ny: f64, dx: i32, dy: i32, expected_epoch: u64) -> Result<(), String> {
+    scroll_on(nx, ny, dx, dy, active_monitor_bounds(), expected_epoch)
+}
+
+#[allow(dead_code)]
+pub fn drag_normalized_on(
+    x1: f64,
+    y1: f64,
+    x2: f64,
+    y2: f64,
+    button: &str,
+    steps: u32,
+    monitor: (i32, i32, i32, i32),
+    expected_epoch: u64,
+) -> Result<(), String> {
+    if epoch_seq() != expected_epoch {
+        return Err("Cancelled: epoch changed".to_string());
+    }
+    let (down, up) = match button {
+        "right" => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+        "middle" => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
+        _ => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+    };
+    let vdesk = virtual_desktop_bounds();
+    let (sx1, sy1) = map_norm_to_send_input(x1, y1, monitor, vdesk);
+    let abs_flags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+    dispatch_inputs(&[
+        mouse_input(sx1, sy1, 0, abs_flags),
+        mouse_input(sx1, sy1, 0, down),
+    ])?;
+    let n = steps.clamp(2, 24);
+    for i in 1..=n {
+        if epoch_seq() != expected_epoch {
+            let _ = dispatch_inputs(&[mouse_input(0, 0, 0, up)]);
+            return Err("Cancelled: epoch changed".to_string());
+        }
+        let t = (i as f64) / (n as f64);
+        let nx = x1 + (x2 - x1) * t;
+        let ny = y1 + (y2 - y1) * t;
+        let (sx, sy) = map_norm_to_send_input(nx, ny, monitor, vdesk);
+        dispatch_inputs(&[mouse_input(sx, sy, 0, abs_flags)])?;
+        thread::sleep(Duration::from_millis(8));
+    }
+    dispatch_inputs(&[mouse_input(0, 0, 0, up)])
+}
+
+#[allow(dead_code)]
+pub fn hold_input(target: &str, expected_epoch: u64) -> Result<(), String> {
+    if epoch_seq() != expected_epoch {
+        return Err("Cancelled: epoch changed".to_string());
+    }
+    let lower = target.trim().to_ascii_lowercase();
+    let mut held = held_store().lock().map_err(|_| "Held input lock poisoned".to_string())?;
+    match lower.as_str() {
+        "mouse_left" | "left_button" => {
+            dispatch_inputs(&[mouse_input(0, 0, 0, MOUSEEVENTF_LEFTDOWN)])?;
+            held.mouse_left = true;
+            Ok(())
+        }
+        "mouse_right" | "right_button" => {
+            dispatch_inputs(&[mouse_input(0, 0, 0, MOUSEEVENTF_RIGHTDOWN)])?;
+            held.mouse_right = true;
+            Ok(())
+        }
+        "mouse_middle" | "middle_button" => {
+            dispatch_inputs(&[mouse_input(0, 0, 0, MOUSEEVENTF_MIDDLEDOWN)])?;
+            held.mouse_middle = true;
+            Ok(())
+        }
+        _ => {
+            let vk = parse_vk(&lower).ok_or_else(|| format!("Unsupported hold target: {target}"))?;
+            dispatch_inputs(&[key_input(vk, 0, Default::default())])?;
+            if !held.keys.contains(&vk.0) {
+                held.keys.push(vk.0);
+            }
+            Ok(())
+        }
+    }
+}
+
+#[allow(dead_code)]
+pub fn release_input(target: &str) -> Result<(), String> {
+    let lower = target.trim().to_ascii_lowercase();
+    if lower == "all" {
+        release_all();
+        return Ok(());
+    }
+    let mut held = held_store().lock().map_err(|_| "Held input lock poisoned".to_string())?;
+    match lower.as_str() {
+        "mouse_left" | "left_button" => {
+            held.mouse_left = false;
+            dispatch_inputs(&[mouse_input(0, 0, 0, MOUSEEVENTF_LEFTUP)])
+        }
+        "mouse_right" | "right_button" => {
+            held.mouse_right = false;
+            dispatch_inputs(&[mouse_input(0, 0, 0, MOUSEEVENTF_RIGHTUP)])
+        }
+        "mouse_middle" | "middle_button" => {
+            held.mouse_middle = false;
+            dispatch_inputs(&[mouse_input(0, 0, 0, MOUSEEVENTF_MIDDLEUP)])
+        }
+        _ => {
+            let vk = parse_vk(&lower).ok_or_else(|| format!("Unsupported release target: {target}"))?;
+            held.keys.retain(|&k| k != vk.0);
+            dispatch_inputs(&[key_input(vk, 0, KEYEVENTF_KEYUP)])
+        }
+    }
+}
+
+pub fn release_all() {
+    let Ok(mut held) = held_store().lock() else {
+        return;
+    };
+    let mut batch = Vec::new();
+    if held.mouse_left {
+        batch.push(mouse_input(0, 0, 0, MOUSEEVENTF_LEFTUP));
+        held.mouse_left = false;
+    }
+    if held.mouse_right {
+        batch.push(mouse_input(0, 0, 0, MOUSEEVENTF_RIGHTUP));
+        held.mouse_right = false;
+    }
+    if held.mouse_middle {
+        batch.push(mouse_input(0, 0, 0, MOUSEEVENTF_MIDDLEUP));
+        held.mouse_middle = false;
+    }
+    for vk_raw in held.keys.drain(..).rev() {
+        batch.push(key_input(VIRTUAL_KEY(vk_raw), 0, KEYEVENTF_KEYUP));
+    }
+    if !batch.is_empty() {
+        let _ = dispatch_inputs(&batch);
+    }
+}
+
+#[allow(dead_code)]
+pub fn wait_interruptible_with<F: Fn() -> u64>(
+    ms: u64,
+    expected_epoch: u64,
+    read_epoch: F,
+) -> Result<(), String> {
+    let capped = ms.min(10_000);
+    let mut remaining = capped;
+    while remaining > 0 {
+        if read_epoch() != expected_epoch {
+            return Err("Cancelled: epoch changed".to_string());
+        }
+        let step = remaining.min(25);
+        thread::sleep(Duration::from_millis(step));
+        remaining -= step;
+    }
+    if read_epoch() != expected_epoch {
+        return Err("Cancelled: epoch changed".to_string());
+    }
+    Ok(())
+}
+
+#[allow(dead_code)]
+pub fn wait_interruptible(ms: u64, expected_epoch: u64) -> Result<(), String> {
+    wait_interruptible_with(ms, expected_epoch, epoch_seq)
+}
+
+#[allow(dead_code)]
+pub fn parse_chord_string(raw: &str) -> Vec<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if trimmed == "+" {
+        return vec!["+".to_string()];
+    }
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let chars: Vec<char> = trimmed.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch == '+' {
+            let token = cur.trim().to_string();
+            cur.clear();
+            if !token.is_empty() {
+                out.push(token);
+            }
+            // Handle trailing "+" as the literal plus key (e.g. "ctrl++").
+            if i + 1 == chars.len() || (i + 1 < chars.len() && chars[i + 1] == '+') {
+                out.push("+".to_string());
+                i += 1;
+            }
+        } else {
+            cur.push(ch);
+        }
+        i += 1;
+    }
+    let token = cur.trim().to_string();
+    if !token.is_empty() {
+        out.push(token);
+    }
+    out
 }
 
 pub fn parse_vk(name: &str) -> Option<VIRTUAL_KEY> {
@@ -458,7 +880,7 @@ pub fn parse_vk(name: &str) -> Option<VIRTUAL_KEY> {
         }
     }
     match lower.as_str() {
-        "ctrl" | "control" => Some(VK_CONTROL),
+        "ctrl" | "control" | "primary" => Some(VK_CONTROL),
         "shift" => Some(VK_SHIFT),
         "alt" | "menu" => Some(VK_MENU),
         "win" | "meta" | "super" | "cmd" => Some(VK_LWIN),
@@ -468,6 +890,8 @@ pub fn parse_vk(name: &str) -> Option<VIRTUAL_KEY> {
         "space" => Some(VK_SPACE),
         "backspace" | "back" => Some(VK_BACK),
         "delete" | "del" => Some(VK_DELETE),
+        "insert" | "ins" => Some(VK_INSERT),
+        "printscreen" | "prtsc" | "snapshot" => Some(VK_SNAPSHOT),
         "up" => Some(VK_UP),
         "down" => Some(VK_DOWN),
         "left" => Some(VK_LEFT),
@@ -476,6 +900,29 @@ pub fn parse_vk(name: &str) -> Option<VIRTUAL_KEY> {
         "end" => Some(VK_END),
         "pageup" | "pgup" => Some(VK_PRIOR),
         "pagedown" | "pgdn" => Some(VK_NEXT),
+        "f1" => Some(VK_F1),
+        "f2" => Some(VK_F2),
+        "f3" => Some(VK_F3),
+        "f4" => Some(VK_F4),
+        "f5" => Some(VK_F5),
+        "f6" => Some(VK_F6),
+        "f7" => Some(VK_F7),
+        "f8" => Some(VK_F8),
+        "f9" => Some(VK_F9),
+        "f10" => Some(VK_F10),
+        "f11" => Some(VK_F11),
+        "f12" => Some(VK_F12),
+        "+" | "plus" | "=" | "equal" => Some(VK_OEM_PLUS),
+        "-" | "minus" => Some(VK_OEM_MINUS),
+        "," | "comma" => Some(VK_OEM_COMMA),
+        "." | "period" => Some(VK_OEM_PERIOD),
+        ";" | "semicolon" => Some(VK_OEM_1),
+        "/" | "slash" => Some(VK_OEM_2),
+        "`" | "backquote" | "grave" => Some(VK_OEM_3),
+        "[" | "bracketleft" => Some(VK_OEM_4),
+        "\\" | "backslash" => Some(VK_OEM_5),
+        "]" | "bracketright" => Some(VK_OEM_6),
+        "'" | "quote" => Some(VK_OEM_7),
         _ => None,
     }
 }
@@ -500,17 +947,51 @@ pub fn press_chord(keys: &[&str], expected_epoch: u64) -> Result<(), String> {
 }
 
 pub fn type_text(text: &str, expected_epoch: u64) -> Result<(), String> {
-    let units: Vec<u16> = text.encode_utf16().collect();
-    for chunk in units.chunks(16) {
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let mut chunk: Vec<INPUT> = Vec::with_capacity(32);
+    for ch in normalized.chars() {
         if epoch_seq() != expected_epoch {
             return Err("Cancelled: epoch changed".to_string());
         }
-        let mut batch = Vec::with_capacity(chunk.len() * 2);
-        for &u in chunk {
-            batch.push(key_input(VIRTUAL_KEY(0), u, KEYEVENTF_UNICODE));
-            batch.push(key_input(VIRTUAL_KEY(0), u, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
+        match ch {
+            '\n' => {
+                if !chunk.is_empty() {
+                    dispatch_inputs(&chunk)?;
+                    chunk.clear();
+                }
+                dispatch_inputs(&[
+                    key_input(VK_RETURN, 0, Default::default()),
+                    key_input(VK_RETURN, 0, KEYEVENTF_KEYUP),
+                ])?;
+            }
+            '\t' => {
+                if !chunk.is_empty() {
+                    dispatch_inputs(&chunk)?;
+                    chunk.clear();
+                }
+                dispatch_inputs(&[
+                    key_input(VK_TAB, 0, Default::default()),
+                    key_input(VK_TAB, 0, KEYEVENTF_KEYUP),
+                ])?;
+            }
+            _ => {
+                let mut utf16 = [0u16; 2];
+                for &u in ch.encode_utf16(&mut utf16).iter() {
+                    chunk.push(key_input(VIRTUAL_KEY(0), u, KEYEVENTF_UNICODE));
+                    chunk.push(key_input(VIRTUAL_KEY(0), u, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
+                }
+                if chunk.len() >= 32 {
+                    dispatch_inputs(&chunk)?;
+                    chunk.clear();
+                }
+            }
         }
-        dispatch_inputs(&batch)?;
+    }
+    if !chunk.is_empty() {
+        if epoch_seq() != expected_epoch {
+            return Err("Cancelled: epoch changed".to_string());
+        }
+        dispatch_inputs(&chunk)?;
     }
     Ok(())
 }
@@ -547,8 +1028,50 @@ mod tests {
     #[test]
     fn parses_common_virtual_keys() {
         assert_eq!(parse_vk("ctrl"), Some(VK_CONTROL));
+        assert_eq!(parse_vk("primary"), Some(VK_CONTROL));
         assert_eq!(parse_vk("Enter"), Some(VK_RETURN));
+        assert_eq!(parse_vk("f5"), Some(VK_F5));
+        assert_eq!(parse_vk("f12"), Some(VK_F12));
+        assert_eq!(parse_vk("insert"), Some(VK_INSERT));
+        assert_eq!(parse_vk("+"), Some(VK_OEM_PLUS));
+        assert_eq!(parse_vk("slash"), Some(VK_OEM_2));
         assert_eq!(parse_vk("a"), Some(VIRTUAL_KEY(b'A' as u16)));
         assert_eq!(parse_vk("unknown_key_xyz"), None);
+    }
+
+    #[test]
+    fn parses_chords_and_extended_keys() {
+        assert_eq!(parse_chord_string("ctrl+shift+s"), vec!["ctrl", "shift", "s"]);
+        assert_eq!(parse_chord_string("ctrl++"), vec!["ctrl", "+"]);
+        assert_eq!(parse_chord_string("+"), vec!["+"]);
+        assert!(is_extended_vk(VK_LEFT));
+        assert!(is_extended_vk(VK_DELETE));
+        assert!(is_extended_vk(VK_LWIN));
+        assert!(!is_extended_vk(VK_RETURN));
+        assert!(!is_extended_vk(VIRTUAL_KEY(b'A' as u16)));
+    }
+
+    #[test]
+    fn maps_negative_origin_secondary_monitor_and_wait_interruptible() {
+        let (sx, sy) =
+            map_norm_to_send_input(500.0, 500.0, (-1920, 0, 1920, 1080), (-1920, 0, 3840, 1080));
+        assert!(sx > 16000 && sx < 17000);
+        assert!(sy > 32000 && sy < 33500);
+
+        let local_ep = std::sync::Arc::new(AtomicU64::new(42));
+        assert!(wait_interruptible_with(20, 42, || local_ep.load(Ordering::Acquire)).is_ok());
+        assert!(wait_interruptible_with(50, 41, || local_ep.load(Ordering::Acquire)).is_err());
+
+        let ep_bg = std::sync::Arc::clone(&local_ep);
+        let t = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(15));
+            ep_bg.store(43, Ordering::Release);
+        });
+        assert!(wait_interruptible_with(200, 42, || local_ep.load(Ordering::Acquire)).is_err());
+        let _ = t.join();
+
+        let displays = list_displays();
+        assert!(!displays.is_empty());
+        assert!(displays[0].bounds.2 > 0 && displays[0].bounds.3 > 0);
     }
 }

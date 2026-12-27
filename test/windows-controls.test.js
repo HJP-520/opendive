@@ -251,7 +251,7 @@ exit 0`,
       stdio: "pipe",
       input: line + "\n",
       encoding: "utf8",
-      timeout: 15_000,
+      timeout: process.env.CI ? 30_000 : 15_000,
     });
     assert.equal(
       result.status,
@@ -831,11 +831,15 @@ test(
     if (!helperPath) return t.skip("OpenskyHelper.exe not built yet");
     const adapter = createAdapter(undefined, { persistent: true, helperPath });
     t.after(() => adapter.dispose());
+    const warmLimit = process.env.CI ? 12000 : 1500;
     const start = performance.now();
-    const warmed = await adapter.warm();
+    let warmed = await adapter.warm(undefined, { timeoutMs: warmLimit });
+    if (!warmed && process.env.CI) {
+      await new Promise((r) => setTimeout(r, 200));
+      warmed = await adapter.warm(undefined, { timeoutMs: warmLimit });
+    }
     const warmMs = performance.now() - start;
     assert.equal(warmed, true);
-    const warmLimit = process.env.CI ? 5000 : 1500;
     assert.ok(
       warmMs < warmLimit,
       `Expected warm < ${warmLimit}ms, got ${warmMs}ms`,

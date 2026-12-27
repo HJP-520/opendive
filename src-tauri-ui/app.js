@@ -12,12 +12,22 @@ async function refreshStatus() {
     $("mem-pill").textContent = `${s.workingSetMb.toFixed(1)} MB`;
     $("m-app").textContent = s.activeApp || "--";
     $("m-bridge").textContent = s.bridgeReachable ? "已连接" : "离线";
+    $("m-daemon").textContent = s.daemonReachable
+      ? `就绪 (#${s.daemonEpochSeq ?? 0})`
+      : "未运行";
     const dot = $("status-dot");
-    dot.classList.toggle("warn", !s.bridgeReachable);
+    dot.classList.toggle("warn", !s.bridgeReachable && !s.daemonReachable);
     dot.classList.toggle("busy", Boolean(s.bridgeBusy));
   } catch (err) {
     setOutput(`读取状态失败：${err}`);
   }
+}
+
+async function loadTelemetry() {
+  try {
+    const t = await invoke("get_c2_telemetry");
+    $("m-displays").textContent = `${t.displays.length} 屏`;
+  } catch {}
 }
 
 $("btn-observe").addEventListener("click", async () => {
@@ -41,6 +51,15 @@ $("btn-pill").addEventListener("click", async () => {
     setOutput(`原生 Direct2D 胶囊可见状态：${visible}`);
   } catch (err) {
     setOutput(`切换胶囊失败：${err}`);
+  }
+});
+
+$("btn-tasks").addEventListener("click", async () => {
+  try {
+    const res = await invoke("bridge_tasks", { limit: 10 });
+    setOutput(res);
+  } catch (err) {
+    setOutput(`读取任务失败：${err}`);
   }
 });
 
@@ -80,4 +99,5 @@ window.addEventListener("keydown", (e) => {
 });
 
 refreshStatus();
+loadTelemetry();
 setInterval(refreshStatus, 2500);

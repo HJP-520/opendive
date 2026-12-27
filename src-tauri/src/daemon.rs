@@ -15,8 +15,8 @@ use crate::capture_native::{
 };
 use crate::input_native::{
     bump_epoch, check_uipi_allowed, click_normalized, epoch_seq, move_normalized, press_chord,
-    random_bytes, raw_input_active, scroll, start_raw_input_monitor, type_text, user_input_seq,
-    user_move_seq,
+    random_bytes, raw_input_active, release_all, scroll, start_raw_input_monitor, type_text,
+    user_input_seq, user_move_seq,
 };
 use crate::uia_native::{
     active_lease_session_count, clear_all_leases, front_app, headless_click, headless_set_value,
@@ -492,6 +492,7 @@ fn handle_client(mut stream: TcpStream, state: Arc<DaemonState>) {
         }
         ("POST", "/stop") => {
             let new_epoch = bump_epoch();
+            release_all();
             state.clear_all();
             send_json(
                 &mut stream,

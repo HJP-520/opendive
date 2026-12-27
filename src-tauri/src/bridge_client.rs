@@ -24,9 +24,28 @@ pub struct BridgeStatus {
     pub error: Option<String>,
 }
 
+const TAURI_SESSION_ID: &str = "tauri-native";
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DaemonStatus {
+    pub reachable: bool,
+    pub backend: Option<String>,
+    pub epoch_seq: Option<u64>,
+    pub working_set_mb: Option<f64>,
+    pub raw_input_active: Option<bool>,
+    pub active_sessions: Option<usize>,
+    pub error: Option<String>,
+}
+
 fn bridge_config_path() -> Option<PathBuf> {
     let appdata = std::env::var_os("APPDATA")?;
     Some(PathBuf::from(appdata).join("Opensky").join("mcp-bridge.json"))
+}
+
+fn daemon_config_path() -> Option<PathBuf> {
+    let appdata = std::env::var_os("APPDATA")?;
+    Some(PathBuf::from(appdata).join("Opensky").join("native-daemon.json"))
 }
 
 pub fn load_bridge_config() -> Result<BridgeConfig, String> {
@@ -84,6 +103,7 @@ pub fn http_json_at(
     path: &str,
     body: Option<&Value>,
     read_timeout: Duration,
+    session_id: Option<&str>,
 ) -> Result<(u16, Value), String> {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2))
@@ -95,6 +115,11 @@ pub fn http_json_at(
     let mut req = format!(
         "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\nAccept: application/json\r\n"
     );
+    if let Some(sid) = session_id {
+        if !sid.is_empty() {
+            req.push_str(&format!("X-Opensky-Session: {sid}\r\n"));
+        }
+    }
     if let Some(ref bytes) = payload {
         req.push_str("Content-Type: application/json\r\n");
         req.push_str(&format!("Content-Length: {}\r\n", bytes.len()));
@@ -169,6 +194,7 @@ pub fn bridge_status() -> BridgeStatus {
         "/status",
         None,
         Duration::from_secs(2),
+        None,
     ) {
         Ok((200, val)) => BridgeStatus {
             reachable: val.get("ok").and_then(|v| v.as_bool()).unwrap_or(true),
@@ -200,6 +226,69 @@ pub fn bridge_status() -> BridgeStatus {
     }
 }
 
+pub fn parse_daemon_diagnostics(val: &Value) -> DaemonStatus {
+    let diag = val.get("diagnostics").unwrap_or(val);
+    DaemonStatus {
+        reachable: val.get("ok").and_then(|v| v.as_bool()).unwrap_or(true),
+        backend: diag.get("backend").and_then(|v| v.as_str()).map(String::from),
+        epoch_seq: diag.get("epochSeq").and_then(|v| v.as_u64()),
+        working_set_mb: diag.get("workingSetMb").and_then(|v| v.as_f64()),
+        raw_input_active: diag.get("rawInputActive").and_then(|v| v.as_bool()),
+        active_sessions: diag
+            .get("sessions")
+            .and_then(|s| s.get("activeSessions"))
+            .and_then(|v| v.as_u64())
+            .map(|n| n as usize),
+        error: None,
+    }
+}
+
+pub fn daemon_status() -> DaemonStatus {
+    let cfg = match daemon_config_path().ok_or_else(|| "APPDATA is not set".to_string()).and_then(|p| load_bridge_config_from(&p)) {
+        Ok(c) => c,
+        Err(err) => {
+            return DaemonStatus {
+                reachable: false,
+                backend: None,
+                epoch_seq: None,
+                working_set_mb: None,
+                raw_input_active: None,
+                active_sessions: None,
+                error: Some(err),
+            }
+        }
+    };
+    match http_json_at(
+        cfg.port,
+        &cfg.token,
+        "GET",
+        "/diagnostics",
+        None,
+        Duration::from_secs(2),
+        Some(TAURI_SESSION_ID),
+    ) {
+        Ok((200, val)) => parse_daemon_diagnostics(&val),
+        Ok((code, val)) => DaemonStatus {
+            reachable: false,
+            backend: None,
+            epoch_seq: None,
+            working_set_mb: None,
+            raw_input_active: None,
+            active_sessions: None,
+            error: Some(format!("HTTP {code}: {val}")),
+        },
+        Err(err) => DaemonStatus {
+            reachable: false,
+            backend: None,
+            epoch_seq: None,
+            working_set_mb: None,
+            raw_input_active: None,
+            active_sessions: None,
+            error: Some(err),
+        },
+    }
+}
+
 pub fn bridge_submit(text: &str) -> Result<Value, String> {
     let cfg = load_bridge_config()?;
     let body = json!({ "text": text, "waitMs": 15000 });
@@ -210,6 +299,7 @@ pub fn bridge_submit(text: &str) -> Result<Value, String> {
         "/run",
         Some(&body),
         Duration::from_secs(20),
+        Some(TAURI_SESSION_ID),
     )?;
     if !(200..300).contains(&status) {
         return Err(format!("HTTP {status}: {val}"));
@@ -227,6 +317,26 @@ pub fn bridge_stop() -> Result<Value, String> {
         "/stop",
         Some(&body),
         Duration::from_secs(5),
+        Some(TAURI_SESSION_ID),
+    )?;
+    if !(200..300).contains(&status) {
+        return Err(format!("HTTP {status}: {val}"));
+    }
+    Ok(val)
+}
+
+pub fn bridge_tasks(limit: u32) -> Result<Value, String> {
+    let cfg = load_bridge_config()?;
+    let clamped = limit.clamp(1, 50);
+    let path = format!("/tasks?limit={clamped}");
+    let (status, val) = http_json_at(
+        cfg.port,
+        &cfg.token,
+        "GET",
+        &path,
+        None,
+        Duration::from_secs(5),
+        Some(TAURI_SESSION_ID),
     )?;
     if !(200..300).contains(&status) {
         return Err(format!("HTTP {status}: {val}"));
@@ -261,6 +371,7 @@ mod tests {
             let req = String::from_utf8_lossy(&req_bytes).to_string();
             assert!(req.contains("POST /run HTTP/1.1"));
             assert!(req.contains("Authorization: Bearer secret-tok"));
+            assert!(req.contains("X-Opensky-Session: tauri-native"));
             assert!(req.contains("\"text\":\"hello\""));
             let body = r#"{"ok":true,"echo":"hello"}"#;
             let resp = format!(
@@ -277,12 +388,36 @@ mod tests {
             "/run",
             Some(&json!({ "text": "hello" })),
             Duration::from_secs(3),
+            Some("tauri-native"),
         )
         .expect("roundtrip ok");
         assert_eq!(status, 200);
         assert_eq!(val["ok"], true);
         assert_eq!(val["echo"], "hello");
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn decodes_chunked_and_parses_daemon_diagnostics() {
+        let chunked = b"b\r\n{\"ok\":true}\r\n0\r\n\r\n";
+        assert_eq!(decode_chunked(chunked), br#"{"ok":true}"#);
+
+        let val = json!({
+            "ok": true,
+            "diagnostics": {
+                "backend": "rust-c2",
+                "epochSeq": 7,
+                "workingSetMb": 14.5,
+                "rawInputActive": true,
+                "sessions": { "activeSessions": 2 }
+            }
+        });
+        let st = parse_daemon_diagnostics(&val);
+        assert!(st.reachable);
+        assert_eq!(st.backend.as_deref(), Some("rust-c2"));
+        assert_eq!(st.epoch_seq, Some(7));
+        assert_eq!(st.active_sessions, Some(2));
+        assert_eq!(st.raw_input_active, Some(true));
     }
 
     #[test]

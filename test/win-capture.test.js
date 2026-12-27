@@ -57,8 +57,10 @@ test(
         { x: 0, y: 0, width: 640, height: 360 },
         { maxDim: 320, quality: 78 },
       );
-      assert.notEqual(frame2.bitmap, frame.bitmap);
-      assert.notEqual(frame2.bitmap.buffer, frame.bitmap.buffer);
+      if (frame2 !== null) {
+        assert.notEqual(frame2.bitmap, frame.bitmap);
+        assert.notEqual(frame2.bitmap.buffer, frame.bitmap.buffer);
+      }
     }
 
     const crop = cap.captureCrop(

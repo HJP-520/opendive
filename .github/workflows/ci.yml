@@ -38,7 +38,18 @@ jobs:
       - name: Check formatting
         run: npx prettier --check app scripts test design/*.html design/*.json package.json
       - name: Run unit tests
-        run: node --test --test-reporter=spec
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $output = & node --test --test-reporter=spec 2>&1
+          $exitCode = $LASTEXITCODE
+          $output | ForEach-Object { Write-Host $_ }
+          $hits = @($output | Select-String -Pattern '^\s*✖ |AssertionError|Error:' | Select-Object -First 15)
+          foreach ($h in $hits) {
+            $msg = ($h.Line -replace "`r", '' -replace '%', '%25').Trim()
+            Write-Host "::error::$msg"
+          }
+          exit $exitCode
       - name: Test Windows signature checks with simulated certificates
         shell: pwsh
         run: ./test/verify-windows.ps1

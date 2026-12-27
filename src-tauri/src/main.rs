@@ -9,6 +9,7 @@ mod uia_native;
 
 use serde::Serialize;
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
@@ -19,6 +20,7 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 struct ShellState {
     pill: pill_d2d::PillHandle,
+    sync_stop: Arc<AtomicBool>,
 }
 
 #[derive(Serialize)]
@@ -30,7 +32,39 @@ struct ShellStatus {
     bridge_busy: bool,
     bridge_provider: Option<String>,
     bridge_model: Option<String>,
+    daemon_reachable: bool,
+    daemon_epoch_seq: Option<u64>,
     pill_valid: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct C2Telemetry {
+    working_set_mb: f64,
+    raw_input_active: bool,
+    epoch_seq: u64,
+    displays: Vec<input_native::DisplayInfo>,
+}
+
+fn sync_pill_from_services(pill: &pill_d2d::PillHandle) {
+    let bridge = bridge_client::bridge_status();
+    if bridge.reachable {
+        pill.set_state(
+            if bridge.busy {
+                "Working…"
+            } else {
+                "Ask OpenDive…"
+            },
+            if bridge.busy { 1 } else { 0 },
+        );
+        return;
+    }
+    let daemon = bridge_client::daemon_status();
+    if daemon.reachable {
+        pill.set_state("Native C2 Ready", 0);
+    } else {
+        pill.set_state("OpenDive Native", 2);
+    }
 }
 
 fn toggle_sheet(app: &AppHandle) {
@@ -39,37 +73,55 @@ fn toggle_sheet(app: &AppHandle) {
         uia_native::trim_working_set();
         return;
     }
-    let _ = WebviewWindowBuilder::new(app, "sheet", WebviewUrl::App("index.html".into()))
+    let sheet_w = 380.0;
+    let sheet_h = 470.0;
+    let mut builder = WebviewWindowBuilder::new(app, "sheet", WebviewUrl::App("index.html".into()))
         .title("OpenDive Native")
-        .inner_size(360.0, 440.0)
+        .inner_size(sheet_w, sheet_h)
         .decorations(false)
         .transparent(true)
         .always_on_top(true)
         .skip_taskbar(true)
-        .resizable(false)
-        .center()
-        .build();
+        .resizable(false);
+    if let Some(state) = app.try_state::<ShellState>() {
+        if let Some((px, py, pw, ph)) = state.pill.current_rect() {
+            let scale = app
+                .primary_monitor()
+                .ok()
+                .flatten()
+                .map(|m| m.scale_factor())
+                .unwrap_or(1.0)
+                .max(1.0);
+            let lx = (px as f64) / scale + ((pw as f64) / scale - sheet_w) / 2.0;
+            let ly = ((py + ph) as f64) / scale + 8.0;
+            builder = builder.position(lx.max(8.0), ly.max(8.0));
+        } else {
+            builder = builder.center();
+        }
+    } else {
+        builder = builder.center();
+    }
+    let _ = builder.build();
 }
 
 #[tauri::command]
 fn get_shell_status(state: State<'_, ShellState>) -> ShellStatus {
     let bridge = bridge_client::bridge_status();
-    state.pill.set_state(
-        if bridge.busy {
-            "Working…"
-        } else if bridge.reachable {
-            "Ask OpenDive…"
-        } else {
-            "OpenDive Native"
-        },
-        if bridge.busy {
-            1
-        } else if bridge.reachable {
-            0
-        } else {
-            2
-        },
-    );
+    let daemon = bridge_client::daemon_status();
+    if bridge.reachable {
+        state.pill.set_state(
+            if bridge.busy {
+                "Working…"
+            } else {
+                "Ask OpenDive…"
+            },
+            if bridge.busy { 1 } else { 0 },
+        );
+    } else if daemon.reachable {
+        state.pill.set_state("Native C2 Ready", 0);
+    } else {
+        state.pill.set_state("OpenDive Native", 2);
+    }
     ShellStatus {
         working_set_mb: uia_native::process_memory_mb(),
         active_app: uia_native::front_app(),
@@ -77,7 +129,29 @@ fn get_shell_status(state: State<'_, ShellState>) -> ShellStatus {
         bridge_busy: bridge.busy,
         bridge_provider: bridge.provider,
         bridge_model: bridge.model,
+        daemon_reachable: daemon.reachable,
+        daemon_epoch_seq: daemon.epoch_seq,
         pill_valid: state.pill.is_valid(),
+    }
+}
+
+#[tauri::command]
+fn get_daemon_status() -> bridge_client::DaemonStatus {
+    bridge_client::daemon_status()
+}
+
+#[tauri::command]
+fn bridge_tasks(limit: Option<u32>) -> Result<Value, String> {
+    bridge_client::bridge_tasks(limit.unwrap_or(10))
+}
+
+#[tauri::command]
+fn get_c2_telemetry() -> C2Telemetry {
+    C2Telemetry {
+        working_set_mb: uia_native::process_memory_mb(),
+        raw_input_active: input_native::raw_input_active(),
+        epoch_seq: input_native::epoch_seq(),
+        displays: input_native::list_displays(),
     }
 }
 
@@ -138,17 +212,21 @@ fn run_benchmark() {
 fn run_benchmark_c2() {
     let raw_started = input_native::start_raw_input_monitor();
     let snap = uia_native::capture_snapshot(96);
+    let displays = input_native::list_displays();
     let t_cap = std::time::Instant::now();
     let full = capture_native::capture_screen(None, 1440);
-    let (cap_ok, cap_w, cap_h, cap_ms, dhash) = match &full {
-        Ok(f) => (
-            true,
-            f.width,
-            f.height,
-            f.capture_ms,
-            capture_native::compute_dhash(&f.bgra, f.width, f.height),
-        ),
-        Err(_) => (false, 0, 0, 0.0, 0),
+    let (cap_ok, cap_w, cap_h, cap_ms, dhash, patch_dhash, jpg_bytes, jpg_ms) = match &full {
+        Ok(f) => {
+            let dh = capture_native::compute_dhash(&f.bgra, f.width, f.height);
+            let pdh = capture_native::compute_patch_dhash(&f.bgra, f.width, f.height, 500.0, 500.0, 64);
+            let t_enc = std::time::Instant::now();
+            let jlen = capture_native::encode_jpeg_bytes(&f.bgra, f.width, f.height)
+                .map(|b| b.len())
+                .unwrap_or(0);
+            let jms = (t_enc.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0;
+            (true, f.width, f.height, f.capture_ms, dh, pdh, jlen, jms)
+        }
+        Err(_) => (false, 0, 0, 0.0, 0, 0, 0, 0.0),
     };
     let cap_wall_ms = (t_cap.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0;
     let roi = capture_native::capture_screen(
@@ -188,7 +266,11 @@ fn run_benchmark_c2() {
         "captureHeight": cap_h,
         "captureMs": cap_ms,
         "captureWallMs": cap_wall_ms,
+        "displaysCount": displays.len(),
+        "jpegBytes": jpg_bytes,
+        "jpegEncodeMs": jpg_ms,
         "dhashHex": format!("{:016x}", dhash),
+        "patchDhashHex": format!("{:016x}", patch_dhash),
         "diffSameMs": diff_ms,
         "roiOk": roi_ok,
         "roiWidth": roi_w,
@@ -233,7 +315,27 @@ fn main() {
             }))
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
 
-            app.manage(ShellState { pill: pill.clone() });
+            let sync_stop = Arc::new(AtomicBool::new(false));
+            let sync_flag = Arc::clone(&sync_stop);
+            let pill_bg = pill.clone();
+            let _ = thread::Builder::new()
+                .name("opensky-pill-sync".to_string())
+                .spawn(move || {
+                    while !sync_flag.load(Ordering::Acquire) {
+                        sync_pill_from_services(&pill_bg);
+                        for _ in 0..25 {
+                            if sync_flag.load(Ordering::Acquire) {
+                                return;
+                            }
+                            thread::sleep(Duration::from_millis(100));
+                        }
+                    }
+                });
+
+            app.manage(ShellState {
+                pill: pill.clone(),
+                sync_stop,
+            });
 
             let open_item = MenuItem::with_id(app, "open", "Ask OpenDive", true, None::<&str>)?;
             let pill_item = MenuItem::with_id(app, "pill", "Toggle Pill", true, None::<&str>)?;
@@ -257,6 +359,7 @@ fn main() {
                     }
                     "quit" => {
                         if let Some(state) = app.try_state::<ShellState>() {
+                            state.sync_stop.store(true, Ordering::Release);
                             state.pill.close();
                         }
                         app.exit(0);
@@ -284,14 +387,19 @@ fn main() {
         .on_window_event(|window, event| {
             // Destroy on-demand WebView2 sheet on close instead of keeping it resident.
             if window.label() == "sheet" {
-                if let tauri::WindowEvent::Destroyed = event {}
+                if let tauri::WindowEvent::Destroyed = event {
+                    uia_native::trim_working_set();
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
             get_shell_status,
+            get_daemon_status,
+            get_c2_telemetry,
             observe_native,
             bridge_submit,
             bridge_stop,
+            bridge_tasks,
             toggle_pill,
             close_sheet
         ])

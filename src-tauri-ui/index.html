@@ -64,15 +64,20 @@
           <span class="label">桥接状态</span>
           <span class="val" id="m-bridge">--</span>
         </div>
+        <div class="metric">
+          <span class="label">Rust 守护</span>
+          <span class="val" id="m-daemon">--</span>
+        </div>
+        <div class="metric">
+          <span class="label">显示器</span>
+          <span class="val" id="m-displays">--</span>
+        </div>
       </section>
 
       <div class="actions">
-        <button id="btn-observe" class="btn sec" type="button">
-          Inspect Desktop (Rust UIA)
-        </button>
-        <button id="btn-pill" class="btn sec" type="button">
-          Toggle Native Pill
-        </button>
+        <button id="btn-observe" class="btn sec" type="button">UIA 扫描</button>
+        <button id="btn-tasks" class="btn sec" type="button">近期任务</button>
+        <button id="btn-pill" class="btn sec" type="button">切换胶囊</button>
       </div>
 
       <pre id="output" class="output" aria-live="polite">
