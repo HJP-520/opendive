@@ -28,6 +28,78 @@ pub struct OcrOutput {
     pub ocr_ms: f64,
 }
 
+fn is_cjk_char(c: char) -> bool {
+    let cp = c as u32;
+    (0x3000..=0x303F).contains(&cp)
+        || (0x3040..=0x30FF).contains(&cp)
+        || (0x3400..=0x4DBF).contains(&cp)
+        || (0x4E00..=0x9FFF).contains(&cp)
+        || (0xFF00..=0xFFEF).contains(&cp)
+}
+
+fn is_secret_token(tok: &str) -> bool {
+    let clean = tok.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-' && c != '.');
+    if clean.len() < 10 {
+        return false;
+    }
+    let lower = clean.to_ascii_lowercase();
+    [
+        "sk-", "oc_sk_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "xoxb-", "xoxp-", "xoxa-",
+        "xoxr-", "xoxs-",
+    ]
+    .iter()
+    .any(|p| lower.starts_with(p))
+}
+
+fn redact_ocr_secrets(text: &str) -> String {
+    let parts: Vec<&str> = text.split(' ').collect();
+    let mut out = Vec::with_capacity(parts.len());
+    let mut i = 0;
+    while i < parts.len() {
+        let cur = parts[i];
+        if cur.eq_ignore_ascii_case("bearer") && i + 1 < parts.len() && parts[i + 1].len() >= 8 {
+            out.push("[redacted]");
+            i += 2;
+            continue;
+        }
+        if is_secret_token(cur) {
+            out.push("[redacted]");
+        } else {
+            out.push(cur);
+        }
+        i += 1;
+    }
+    out.join(" ")
+}
+
+pub fn normalize_ocr_line(raw: &str) -> String {
+    let collapsed = raw
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if collapsed.is_empty() {
+        return String::new();
+    }
+    let chars: Vec<char> = collapsed.chars().collect();
+    let mut merged = String::with_capacity(collapsed.len());
+    for i in 0..chars.len() {
+        if chars[i] == ' '
+            && i > 0
+            && i + 1 < chars.len()
+            && is_cjk_char(chars[i - 1])
+            && is_cjk_char(chars[i + 1])
+        {
+            continue;
+        }
+        merged.push(chars[i]);
+    }
+    let redacted = redact_ocr_secrets(&merged);
+    redacted.chars().take(120).collect::<String>().trim().to_string()
+}
+
 fn round1(v: f64) -> f64 {
     (v * 10.0).round() / 10.0
 }
@@ -181,8 +253,8 @@ pub fn recognize_bgra(
                     }
                     let line = lines.GetAt(i as u32)?;
                     let text = line.Text()?.to_string();
-                    let trimmed = text.trim();
-                    if trimmed.is_empty() {
+                    let normalized = normalize_ocr_line(&text);
+                    if normalized.is_empty() {
                         continue;
                     }
                     let words = line.Words()?;
@@ -214,7 +286,7 @@ pub fn recognize_bgra(
                         region,
                     );
                     items.push(OcrLine {
-                        text: trimmed.to_string(),
+                        text: normalized,
                         x,
                         y,
                         left,
@@ -296,5 +368,24 @@ mod tests {
             out.status
         );
         assert!(!out.truncated);
+    }
+
+    #[test]
+    fn normalizes_cjk_spacing_and_redacts_secrets() {
+        assert_eq!(normalize_ocr_line("打 开 设 置"), "打开设置");
+        assert_eq!(
+            normalize_ocr_line("嘉 立 创 EDA 专 业 版"),
+            "嘉立创 EDA 专业版"
+        );
+        assert_eq!(normalize_ocr_line("Save File Now"), "Save File Now");
+        assert_eq!(
+            normalize_ocr_line("API sk-1234567890abcdef ok"),
+            "API [redacted] ok"
+        );
+        assert_eq!(
+            normalize_ocr_line("Authorization: Bearer eyJhbGciOiJIUzI1NiJ9"),
+            "Authorization: [redacted]"
+        );
+        assert_eq!(normalize_ocr_line("   \n\t  "), "");
     }
 }

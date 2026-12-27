@@ -25,6 +25,7 @@ pub struct BridgeStatus {
 }
 
 const TAURI_SESSION_ID: &str = "tauri-native";
+const MAX_HTTP_RESPONSE_BYTES: u64 = 8 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -138,6 +139,7 @@ pub fn http_json_at(
 
     let mut raw = Vec::new();
     stream
+        .take(MAX_HTTP_RESPONSE_BYTES)
         .read_to_end(&mut raw)
         .map_err(|e| format!("Bridge read failed: {e}"))?;
 
@@ -308,40 +310,102 @@ pub fn bridge_submit(text: &str) -> Result<Value, String> {
 }
 
 pub fn bridge_stop() -> Result<Value, String> {
-    let cfg = load_bridge_config()?;
+    let new_epoch = crate::input_native::bump_epoch();
+    crate::input_native::release_all();
+    crate::overlay_d2d::hide_reticle();
     let body = json!({});
-    let (status, val) = http_json_at(
-        cfg.port,
-        &cfg.token,
-        "POST",
-        "/stop",
-        Some(&body),
-        Duration::from_secs(5),
-        Some(TAURI_SESSION_ID),
-    )?;
-    if !(200..300).contains(&status) {
-        return Err(format!("HTTP {status}: {val}"));
+    let bridge_stopped = match load_bridge_config() {
+        Ok(cfg) => http_json_at(
+            cfg.port,
+            &cfg.token,
+            "POST",
+            "/stop",
+            Some(&body),
+            Duration::from_secs(5),
+            Some(TAURI_SESSION_ID),
+        )
+        .map(|(s, _)| (200..300).contains(&s))
+        .unwrap_or(false),
+        Err(_) => false,
+    };
+    let daemon_stopped = match daemon_config_path().and_then(|p| load_bridge_config_from(&p).ok()) {
+        Some(cfg) => http_json_at(
+            cfg.port,
+            &cfg.token,
+            "POST",
+            "/stop",
+            Some(&body),
+            Duration::from_secs(5),
+            Some(TAURI_SESSION_ID),
+        )
+        .map(|(s, _)| (200..300).contains(&s))
+        .unwrap_or(false),
+        None => false,
+    };
+    Ok(json!({
+        "ok": true,
+        "stopped": true,
+        "bridgeStopped": bridge_stopped,
+        "daemonStopped": daemon_stopped,
+        "epochSeq": new_epoch,
+    }))
+}
+
+fn fetch_tasks_with_configs(
+    limit: u32,
+    bridge_cfg: Option<BridgeConfig>,
+    daemon_cfg: Option<BridgeConfig>,
+) -> Result<Value, String> {
+    let clamped = limit.clamp(1, 50);
+    let path = format!("/tasks?limit={clamped}");
+    let mut last_err = "Neither Electron bridge nor Rust C2 daemon is reachable.".to_string();
+    if let Some(cfg) = bridge_cfg {
+        match http_json_at(
+            cfg.port,
+            &cfg.token,
+            "GET",
+            &path,
+            None,
+            Duration::from_secs(5),
+            Some(TAURI_SESSION_ID),
+        ) {
+            Ok((status, mut val)) if (200..300).contains(&status) => {
+                if let Some(obj) = val.as_object_mut() {
+                    obj.entry("source".to_string()).or_insert_with(|| json!("electron"));
+                }
+                return Ok(val);
+            }
+            Ok((status, val)) => last_err = format!("HTTP {status}: {val}"),
+            Err(e) => last_err = e,
+        }
     }
-    Ok(val)
+    if let Some(cfg) = daemon_cfg {
+        match http_json_at(
+            cfg.port,
+            &cfg.token,
+            "GET",
+            &path,
+            None,
+            Duration::from_secs(5),
+            Some(TAURI_SESSION_ID),
+        ) {
+            Ok((status, mut val)) if (200..300).contains(&status) => {
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert("source".to_string(), json!("rust-c2"));
+                }
+                return Ok(val);
+            }
+            Ok((status, val)) => last_err = format!("HTTP {status}: {val}"),
+            Err(e) => last_err = e,
+        }
+    }
+    Err(last_err)
 }
 
 pub fn bridge_tasks(limit: u32) -> Result<Value, String> {
-    let cfg = load_bridge_config()?;
-    let clamped = limit.clamp(1, 50);
-    let path = format!("/tasks?limit={clamped}");
-    let (status, val) = http_json_at(
-        cfg.port,
-        &cfg.token,
-        "GET",
-        &path,
-        None,
-        Duration::from_secs(5),
-        Some(TAURI_SESSION_ID),
-    )?;
-    if !(200..300).contains(&status) {
-        return Err(format!("HTTP {status}: {val}"));
-    }
-    Ok(val)
+    let bridge_cfg = load_bridge_config().ok();
+    let daemon_cfg = daemon_config_path().and_then(|p| load_bridge_config_from(&p).ok());
+    fetch_tasks_with_configs(limit, bridge_cfg, daemon_cfg)
 }
 
 #[cfg(test)]
@@ -424,5 +488,34 @@ mod tests {
     fn load_bridge_config_rejects_missing_file() {
         let err = load_bridge_config_from(std::path::Path::new("D:/nonexistent_opensky_bridge.json"));
         assert!(err.is_err());
+    }
+
+    #[test]
+    fn fetch_tasks_falls_back_to_rust_c2_daemon() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let port = listener.local_addr().unwrap().port();
+        let handle = thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = sock.read(&mut buf);
+            let body = r#"{"ok":true,"tasks":[{"id":7}]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            sock.write_all(resp.as_bytes()).unwrap();
+        });
+        let val = fetch_tasks_with_configs(
+            10,
+            None,
+            Some(BridgeConfig {
+                port,
+                token: "tok".to_string(),
+            }),
+        )
+        .expect("fallback should succeed");
+        assert_eq!(val["source"], "rust-c2");
+        assert_eq!(val["tasks"][0]["id"], 7);
+        handle.join().unwrap();
     }
 }

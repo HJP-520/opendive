@@ -335,3 +335,19 @@ test("filterControls supports role aliases, state filters, AND keywords, and kee
   assert.equal(btn[0].controlId, "c3");
   assert.equal(filterControls(list, "role:btn checked").length, 0);
 });
+
+test("normalizeOcrText collapses CJK spacing, keeps Latin spacing, and redacts secrets", () => {
+  const { normalizeOcrText } = require("../app/frame-ring");
+  assert.equal(normalizeOcrText("打 开 设 置"), "打开设置");
+  assert.equal(normalizeOcrText("嘉 立 创 EDA 专 业 版"), "嘉立创 EDA 专业版");
+  assert.equal(normalizeOcrText("Save File Now"), "Save File Now");
+  assert.equal(
+    normalizeOcrText("API sk-1234567890abcdef ok"),
+    "API [redacted] ok",
+  );
+  assert.equal(
+    normalizeOcrText("Authorization: Bearer eyJhbGciOiJIUzI1NiJ9"),
+    "Authorization: [redacted]",
+  );
+  assert.equal(normalizeOcrText("  \n\t  "), "");
+});

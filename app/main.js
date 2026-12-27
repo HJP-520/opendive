@@ -120,7 +120,11 @@ const { machineDiagnostics } = require("./diagnostics");
 const { cost } = require("./controls/cost");
 const { acquireActingLock } = require("./acting-lock");
 const { createHookMonitor } = require("./win-hooks");
-const { createFrameRing, createControlLeaseStore } = require("./frame-ring");
+const {
+  createFrameRing,
+  createControlLeaseStore,
+  normalizeOcrText,
+} = require("./frame-ring");
 const {
   displayPixels,
   normalizedToDip,
@@ -1872,13 +1876,7 @@ function formatOcrLines(words, width, height, region = null) {
       line = [];
       return;
     }
-    const text = line
-      .map((w) => w.text)
-      .join(" ")
-      .replace(/[\x00-\x1f\x7f]+/g, " ")
-      .replace(/\s+/g, " ")
-      .trim()
-      .slice(0, 96);
+    const text = normalizeOcrText(line.map((w) => w.text).join(" "), 96);
     if (text) {
       const leftPx = Math.min(...line.map((w) => w.rect.left));
       const topPx = Math.min(...line.map((w) => w.rect.top));

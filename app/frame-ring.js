@@ -431,6 +431,31 @@ function filterControls(list, query) {
   });
 }
 
+const CJK_CHAR_CLASS =
+  "\\u3000-\\u303F\\u3040-\\u30FF\\u3400-\\u4DBF\\u4E00-\\u9FFF\\uFF00-\\uFFEF";
+const CJK_SPACE_RE = new RegExp(
+  `(?<=[${CJK_CHAR_CLASS}]) (?=[${CJK_CHAR_CLASS}])`,
+  "gu",
+);
+const OCR_SECRET_TOKEN_RE =
+  /(?:^|(?<=[\s:=,;'"()[\]{}]))(?:sk-|oc_sk_|gh[pousr]_|xox[baprs]-)[A-Za-z0-9._-]{6,}/gi;
+const OCR_BEARER_RE = /\bbearer\s+[A-Za-z0-9._~+/=-]{8,}/gi;
+
+function normalizeOcrText(raw, maxLen = 96) {
+  if (typeof raw !== "string") return "";
+  const collapsed = raw
+    .replace(/[\x00-\x1f\x7f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!collapsed) return "";
+  return collapsed
+    .replace(CJK_SPACE_RE, "")
+    .replace(OCR_BEARER_RE, "[redacted]")
+    .replace(OCR_SECRET_TOKEN_RE, "[redacted]")
+    .trim()
+    .slice(0, maxLen);
+}
+
 module.exports = {
   createFrameRing,
   createControlLeaseStore,
@@ -439,4 +464,5 @@ module.exports = {
   formatCompactControls,
   diffControlLists,
   filterControls,
+  normalizeOcrText,
 };
