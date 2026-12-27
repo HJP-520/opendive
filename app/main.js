@@ -1326,12 +1326,6 @@ function stop(
     scope = "all",
   } = {},
 ) {
-  if (scope === "session" && sessionId) {
-    sessionManager.clearSession(sessionId);
-    loopDetector.reset(sessionId);
-    sessionMemory.reset(sessionId);
-    return;
-  }
   queueToken++;
   activeQueueToken = 0;
   if (
@@ -1340,9 +1334,15 @@ function stop(
   ) {
     cooldownUntil = Date.now() + PREEMPT_COOLDOWN_MS;
   }
-  sessionManager.clearAll();
-  loopDetector.clearAll();
-  sessionMemory.clearAll();
+  if (scope === "session" && sessionId) {
+    sessionManager.clearSession(sessionId);
+    loopDetector.reset(sessionId);
+    sessionMemory.reset(sessionId);
+  } else {
+    sessionManager.clearAll();
+    loopDetector.clearAll();
+    sessionMemory.clearAll();
+  }
   clearFrameCache?.();
   forgetLesson();
   const wasActive =
