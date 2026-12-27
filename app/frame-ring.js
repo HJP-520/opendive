@@ -88,9 +88,84 @@ function round2(value) {
   return Math.round(value * 100) / 100;
 }
 
+// Windows-MCP inspired merging of fragmented same-line link/word nodes.
+function mergeAdjacentWordControls(items) {
+  const safe = Array.isArray(items) ? items : [];
+  const out = [];
+  for (const raw of safe) {
+    if (!raw || typeof raw !== "object") continue;
+    const prev = out.at(-1);
+    const canMerge =
+      prev &&
+      (prev.role === "link" || prev.wordFragment) &&
+      (raw.role === "link" || raw.wordFragment) &&
+      prev.role === raw.role &&
+      prev.target?.window &&
+      prev.target.window === raw.target?.window &&
+      typeof prev.name === "string" &&
+      typeof raw.name === "string" &&
+      prev.name.length > 0 &&
+      raw.name.length > 0 &&
+      prev.name.length + 1 + raw.name.length <= 80 &&
+      Math.abs((prev.y ?? 0) - (raw.y ?? 0)) <= 6 &&
+      (raw.left ?? 0) - ((prev.left ?? 0) + (prev.w ?? 0)) >= -2 &&
+      (raw.left ?? 0) - ((prev.left ?? 0) + (prev.w ?? 0)) <= 14;
+    if (canMerge) {
+      const left = Math.min(prev.left, raw.left);
+      const top = Math.min(prev.top, raw.top);
+      const right = Math.max(prev.left + prev.w, raw.left + raw.w);
+      const bottom = Math.max(prev.top + prev.h, raw.top + raw.h);
+      prev.name = `${prev.name} ${raw.name}`.replace(/\s+/g, " ").trim();
+      prev.left = left;
+      prev.top = top;
+      prev.w = right - left;
+      prev.h = bottom - top;
+      prev.x = round2(left + prev.w / 2);
+      prev.y = round2(top + prev.h / 2);
+    } else {
+      out.push({ ...raw });
+    }
+  }
+  return out;
+}
+
+const COMPACT_ROLE_MAP = {
+  button: "btn",
+  checkbox: "chk",
+  menuitem: "menu",
+  listitem: "item",
+  combobox: "combo",
+  field: "input",
+  tab: "tab",
+  link: "link",
+  radio: "radio",
+};
+
+function formatCompactControls(list) {
+  if (!Array.isArray(list) || !list.length) return "";
+  return list
+    .map((c) => {
+      const role = COMPACT_ROLE_MAP[c.role] || c.role || "el";
+      const label = String(c.name || "")
+        .replace(/\s+/g, " ")
+        .replace(/"/g, "'")
+        .trim();
+      const state =
+        typeof c.state === "boolean"
+          ? c.state
+            ? " [checked]"
+            : " [unchecked]"
+          : "";
+      const x = Math.round(Number(c.x) || 0);
+      const y = Math.round(Number(c.y) || 0);
+      return `${c.controlId} [${role}] "${label}" @(${x},${y})${state}`;
+    })
+    .join("\n");
+}
+
 function publicControls(items, limit = 64, { includeContainers = false } = {}) {
   const maxItems = Math.max(1, Number.isInteger(limit) ? limit : 64);
-  const safeItems = Array.isArray(items) ? items : [];
+  const safeItems = mergeAdjacentWordControls(items);
   const primary = [];
   const secondary = [];
   for (const item of safeItems) {
@@ -266,4 +341,10 @@ function createControlLeaseStore({
   };
 }
 
-module.exports = { createFrameRing, createControlLeaseStore, publicControls };
+module.exports = {
+  createFrameRing,
+  createControlLeaseStore,
+  publicControls,
+  mergeAdjacentWordControls,
+  formatCompactControls,
+};

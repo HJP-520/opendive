@@ -335,3 +335,22 @@ test("Windows retries transient stick drift once and requires an exact final cur
     assert.deepEqual(moves, Array(attempts).fill(point(-1000, 600)));
   }
 });
+
+test("Windows ISO/OEM character keys (0xdf, 0xe2) trigger typing while 0xe0/0xe1 do not", () => {
+  assert.equal(
+    windowsTyping((vk) => (vk === 0xdf ? -32768 : 0)),
+    true,
+  );
+  assert.equal(
+    windowsTyping((vk) => (vk === 0xe2 ? -32768 : 0)),
+    true,
+  );
+  assert.equal(
+    windowsTyping((vk) => (vk === 0xe0 ? -32768 : 0)),
+    false,
+  );
+  assert.equal(
+    windowsTyping((vk) => (vk === 0xe1 ? -32768 : 0)),
+    false,
+  );
+});

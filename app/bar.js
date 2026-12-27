@@ -629,6 +629,18 @@ function typeInstead(e) {
   const paused = mode === "paused";
   if (!paused || !$("settings").hidden || !$("sheet").hidden) return;
   if (
+    e.key === "Enter" &&
+    !e.ctrlKey &&
+    !e.metaKey &&
+    !e.altKey &&
+    !e.isComposing &&
+    !input.value.trim()
+  ) {
+    e.preventDefault();
+    $("carry").click();
+    return;
+  }
+  if (
     e.ctrlKey ||
     e.metaKey ||
     e.altKey ||

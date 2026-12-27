@@ -744,6 +744,88 @@ unsafe fn walk_controls(
     }
 }
 
+fn control_priority(role: &str) -> u8 {
+    match role {
+        "button" | "field" | "combobox" | "checkbox" | "tab" | "radio" | "menuitem" | "link" => 0,
+        "listitem" => 1,
+        _ => 2,
+    }
+}
+
+#[allow(dead_code)]
+pub fn merge_adjacent_word_nodes(controls: Vec<NativeControl>) -> Vec<NativeControl> {
+    let mut out: Vec<NativeControl> = Vec::with_capacity(controls.len());
+    for cur in controls {
+        let merge_with_prev = if let Some(prev) = out.last() {
+            prev.role == "link"
+                && cur.role == "link"
+                && !prev.name.is_empty()
+                && !cur.name.is_empty()
+                && prev.name.len() + 1 + cur.name.len() <= 80
+                && (prev.ny - cur.ny).abs() <= 6.0
+                && (cur.left - (prev.left + prev.w)) >= -2.0
+                && (cur.left - (prev.left + prev.w)) <= 14.0
+        } else {
+            false
+        };
+        if merge_with_prev {
+            if let Some(prev) = out.last_mut() {
+                let left = prev.left.min(cur.left);
+                let top = prev.top.min(cur.top);
+                let right = (prev.left + prev.w).max(cur.left + cur.w);
+                let bottom = (prev.top + prev.h).max(cur.top + cur.h);
+                let x = prev.x.min(cur.x);
+                let y = prev.y.min(cur.y);
+                let px_right = (prev.x + prev.width).max(cur.x + cur.width);
+                let px_bottom = (prev.y + prev.height).max(cur.y + cur.height);
+                prev.name = format!("{} {}", prev.name, cur.name);
+                prev.x = x;
+                prev.y = y;
+                prev.width = (px_right - x).max(1);
+                prev.height = (px_bottom - y).max(1);
+                prev.left = round1(left);
+                prev.top = round1(top);
+                prev.w = round1(right - left);
+                prev.h = round1(bottom - top);
+                prev.nx = round1(left + (right - left) / 2.0);
+                prev.ny = round1(top + (bottom - top) / 2.0);
+            }
+        } else {
+            out.push(cur);
+        }
+    }
+    out
+}
+
+#[allow(dead_code)]
+pub fn prioritize_controls(controls: &mut [NativeControl]) {
+    controls.sort_by_key(|c| control_priority(&c.role));
+}
+
+pub fn format_compact_controls(controls: &[NativeControl]) -> String {
+    let mut lines = Vec::with_capacity(controls.len());
+    for (i, c) in controls.iter().enumerate() {
+        let short_role = match c.role.as_str() {
+            "button" => "btn",
+            "checkbox" => "chk",
+            "menuitem" => "menu",
+            "listitem" => "item",
+            "combobox" => "combo",
+            "field" => "input",
+            other => other,
+        };
+        let fallback_id = format!("c{}", i + 1);
+        let id = c.control_id.as_deref().unwrap_or(&fallback_id);
+        let label = c.name.replace('"', "'");
+        lines.push(format!(
+            "{id} [{short_role}] \"{label}\" @({},{})",
+            c.nx.round() as i32,
+            c.ny.round() as i32
+        ));
+    }
+    lines.join("\n")
+}
+
 pub fn snapshot_controls_for_session(
     session_id: &str,
     limit: usize,
@@ -767,21 +849,22 @@ fn snapshot_controls_inner(
     include_containers: bool,
 ) -> (Vec<NativeControl>, f64, bool, u64) {
     let start = Instant::now();
-    let mut out = Vec::new();
+    let mut raw_out = Vec::new();
     let mut truncated = false;
-    let mut leased = session_id.map(|_| HashMap::new());
+    let mut raw_leased: Option<HashMap<String, LeasedControl>> = session_id.map(|_| HashMap::new());
+    let collect_limit = limit.saturating_mul(2).min(192);
     unsafe {
         let fg = GetForegroundWindow();
         if fg.0.is_null() {
-            return (out, 0.0, false, 0);
+            return (raw_out, 0.0, false, 0);
         }
         let monitor = monitor_bounds_for_window(fg);
         let self_pid = GetCurrentProcessId() as i32;
         let Some((uia, walker, cache)) = get_uia_session() else {
-            return (out, 0.0, false, 0);
+            return (raw_out, 0.0, false, 0);
         };
         let Ok(root) = uia.ElementFromHandleBuildCache(fg, &cache) else {
-            return (out, 0.0, false, 0);
+            return (raw_out, 0.0, false, 0);
         };
         let mut budget_nodes = 320usize;
         walk_controls(
@@ -794,20 +877,96 @@ fn snapshot_controls_inner(
             epoch,
             include_containers,
             0,
-            limit,
+            collect_limit,
             &mut budget_nodes,
             start,
-            &mut out,
-            &mut leased,
+            &mut raw_out,
+            &mut raw_leased,
             &mut truncated,
         );
+    }
+    // Pair raw controls with their leased metadata, merge adjacent word links,
+    // prioritize interactive elements before structural containers, then assign c1..cN.
+    let mut paired: Vec<(NativeControl, Option<LeasedControl>)> = raw_out
+        .into_iter()
+        .map(|ctrl| {
+            let meta = raw_leased
+                .as_mut()
+                .and_then(|m| ctrl.control_id.as_deref().and_then(|k| m.remove(k)));
+            (ctrl, meta)
+        })
+        .collect();
+    let mut merged: Vec<(NativeControl, Option<LeasedControl>)> = Vec::with_capacity(paired.len());
+    for (cur, meta) in paired.drain(..) {
+        let can_merge = if let Some((prev, _)) = merged.last() {
+            prev.role == "link"
+                && cur.role == "link"
+                && !prev.name.is_empty()
+                && !cur.name.is_empty()
+                && prev.name.len() + 1 + cur.name.len() <= 80
+                && (prev.ny - cur.ny).abs() <= 6.0
+                && (cur.left - (prev.left + prev.w)) >= -2.0
+                && (cur.left - (prev.left + prev.w)) <= 14.0
+        } else {
+            false
+        };
+        if can_merge {
+            if let Some((prev, prev_meta)) = merged.last_mut() {
+                let left = prev.left.min(cur.left);
+                let top = prev.top.min(cur.top);
+                let right = (prev.left + prev.w).max(cur.left + cur.w);
+                let bottom = (prev.top + prev.h).max(cur.top + cur.h);
+                prev.name = format!("{} {}", prev.name, cur.name);
+                prev.left = round1(left);
+                prev.top = round1(top);
+                prev.w = round1(right - left);
+                prev.h = round1(bottom - top);
+                prev.nx = round1(left + (right - left) / 2.0);
+                prev.ny = round1(top + (bottom - top) / 2.0);
+                if let Some(pm) = prev_meta.as_mut() {
+                    pm.name = prev.name.clone();
+                    pm.left = prev.left;
+                    pm.top = prev.top;
+                    pm.w = prev.w;
+                    pm.h = prev.h;
+                    pm.nx = prev.nx;
+                    pm.ny = prev.ny;
+                    pm.rect = RECT {
+                        left: pm.rect.left.min(cur.x),
+                        top: pm.rect.top.min(cur.y),
+                        right: pm.rect.right.max(cur.x + cur.width),
+                        bottom: pm.rect.bottom.max(cur.y + cur.height),
+                    };
+                }
+            }
+        } else {
+            merged.push((cur, meta));
+        }
+    }
+    merged.sort_by_key(|(c, _)| control_priority(&c.role));
+    if merged.len() > limit {
+        truncated = true;
+        merged.truncate(limit);
+    }
+    let mut out = Vec::with_capacity(merged.len());
+    let mut final_lease_map = session_id.map(|_| HashMap::new());
+    for (idx, (mut ctrl, meta)) in merged.into_iter().enumerate() {
+        let id = format!("c{}", idx + 1);
+        if let (Some(ref mut map), Some(mut m)) = (final_lease_map.as_mut(), meta) {
+            m.control_id = id.clone();
+            map.insert(id.clone(), m);
+            ctrl.control_id = Some(id);
+        } else {
+            ctrl.control_id = None;
+        }
+        out.push(ctrl);
     }
     let mode = if include_containers {
         "skeleton"
     } else {
         "interactive"
     };
-    let lease_id = if let (Some(sid), Some(map)) = (session_id, leased) {
+    let lease_id = if let (Some(sid), Some(map)) = (session_id, final_lease_map) {
         save_session_lease(sid, epoch, frame_id, mode, truncated, map)
     } else {
         0
@@ -1073,5 +1232,46 @@ mod tests {
             role_for_control_type_mode(UIA_ToolBarControlTypeId.0, true),
             Some("toolbar")
         );
+    }
+
+    #[test]
+    fn merges_word_links_prioritizes_controls_and_formats_compact() {
+        let mk = |role: &str, name: &str, left: f64, w: f64, top: f64| NativeControl {
+            control_id: None,
+            role: role.to_string(),
+            name: name.to_string(),
+            x: left as i32,
+            y: top as i32,
+            width: w as i32,
+            height: 20,
+            nx: left + w / 2.0,
+            ny: top + 10.0,
+            left,
+            top,
+            w,
+            h: 20.0,
+        };
+        let merged = merge_adjacent_word_nodes(vec![
+            mk("link", "Open", 10.0, 30.0, 40.0),
+            mk("link", "Docs", 44.0, 32.0, 40.0),
+            mk("button", "Save", 120.0, 50.0, 40.0),
+        ]);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0].name, "Open Docs");
+        assert!((merged[0].w - 66.0).abs() < 0.2);
+
+        let mut list = vec![
+            mk("pane", "Main", 0.0, 200.0, 0.0),
+            mk("listitem", "Row 1", 0.0, 100.0, 20.0),
+            mk("button", "OK", 10.0, 40.0, 60.0),
+        ];
+        prioritize_controls(&mut list);
+        assert_eq!(list[0].role, "button");
+        assert_eq!(list[1].role, "listitem");
+        assert_eq!(list[2].role, "pane");
+
+        list[0].control_id = Some("c1".to_string());
+        let compact = format_compact_controls(&list[..1]);
+        assert_eq!(compact, "c1 [btn] \"OK\" @(30,70)");
     }
 }

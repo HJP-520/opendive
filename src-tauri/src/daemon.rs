@@ -23,9 +23,10 @@ use crate::input_native::{
 };
 use crate::overlay_d2d;
 use crate::uia_native::{
-    active_lease_session_count, clear_all_leases, front_app, headless_click, headless_set_value,
-    invalidate_session_leases, list_visible_windows, process_memory_mb, resolve_lease_checked,
-    snapshot_controls_for_session, HeadlessOutcome, LeasedControl,
+    active_lease_session_count, clear_all_leases, format_compact_controls, front_app,
+    headless_click, headless_set_value, invalidate_session_leases, list_visible_windows,
+    process_memory_mb, resolve_lease_checked, snapshot_controls_for_session, HeadlessOutcome,
+    LeasedControl,
 };
 
 const MAX_BODY_BYTES: usize = 64 * 1024;
@@ -96,11 +97,168 @@ impl TaskRecord {
     }
 }
 
+#[derive(Clone)]
+struct ActionTrace {
+    sig: String,
+    app: String,
+    visual_changed: bool,
+}
+
+#[derive(Default)]
+struct LoopTracker {
+    by_session: HashMap<String, VecDeque<ActionTrace>>,
+}
+
+impl LoopTracker {
+    fn record(&mut self, session_id: &str, sig: String, app: &str, visual_changed: bool) -> Value {
+        let q = self.by_session.entry(session_id.to_string()).or_default();
+        q.push_back(ActionTrace {
+            sig,
+            app: app.to_string(),
+            visual_changed,
+        });
+        while q.len() > 16 {
+            q.pop_front();
+        }
+        let n = q.len();
+        if n >= 3 {
+            let s1 = &q[n - 1].sig;
+            if !s1.is_empty() && q[n - 2].sig == *s1 && q[n - 3].sig == *s1 {
+                let mut count = 3usize;
+                while count < n && q[n - 1 - count].sig == *s1 {
+                    count += 1;
+                }
+                return json!({
+                    "looping": true,
+                    "period": 1,
+                    "kind": "repeat",
+                    "count": count,
+                    "suggestion": "Same action repeated 3+ times. Re-observe screen or change strategy."
+                });
+            }
+        }
+        if n >= 4 {
+            let (a1, b1, a2, b2) = (&q[n - 4].sig, &q[n - 3].sig, &q[n - 2].sig, &q[n - 1].sig);
+            if !a1.is_empty() && a1 != b1 && a1 == a2 && b1 == b2 {
+                return json!({
+                    "looping": true,
+                    "period": 2,
+                    "kind": "cycle",
+                    "count": 2,
+                    "suggestion": "Detected 2-step alternating loop. Re-observe state before continuing."
+                });
+            }
+        }
+        if n >= 6 {
+            let (a1, b1, c1) = (&q[n - 6].sig, &q[n - 5].sig, &q[n - 4].sig);
+            if !a1.is_empty()
+                && (a1 != b1 || b1 != c1)
+                && q[n - 3].sig == *a1
+                && q[n - 2].sig == *b1
+                && q[n - 1].sig == *c1
+            {
+                return json!({
+                    "looping": true,
+                    "period": 3,
+                    "kind": "cycle",
+                    "count": 2,
+                    "suggestion": "Detected 3-step repeating loop. Stop repeating and re-plan."
+                });
+            }
+        }
+        if n >= 3 {
+            let app_last = &q[n - 1].app;
+            if q.iter()
+                .rev()
+                .take(3)
+                .all(|t| !t.visual_changed && t.app == *app_last)
+            {
+                return json!({
+                    "looping": true,
+                    "period": 0,
+                    "kind": "stagnation",
+                    "count": 3,
+                    "suggestion": "Last 3 actions produced no visible change in this app."
+                });
+            }
+        }
+        json!({ "looping": false, "period": 0, "kind": "none", "count": 0 })
+    }
+
+    fn clear_all(&mut self) {
+        self.by_session.clear();
+    }
+}
+
+fn should_abort_mid_batch_window_change(
+    prev_action: &str,
+    next_action: &str,
+    start_hwnd: isize,
+    current_hwnd: isize,
+) -> bool {
+    if start_hwnd == 0 || current_hwnd == 0 || start_hwnd == current_hwnd {
+        return false;
+    }
+    if matches!(prev_action, "key" | "hotkey" | "press") {
+        return false;
+    }
+    matches!(
+        next_action,
+        "type"
+            | "click"
+            | "double_click"
+            | "triple_click"
+            | "right_click"
+            | "middle_click"
+            | "drag"
+    )
+}
+
+fn batch_signature_rust(steps: &[ActStep]) -> String {
+    steps
+        .iter()
+        .map(|s| {
+            let bx = s.x.map(|v| (v / 24.0).round() as i32);
+            let by = s.y.map(|v| (v / 24.0).round() as i32);
+            match s.action.as_str() {
+                "scroll" => format!(
+                    "scroll:{},{}@{:?},{:?}",
+                    s.dx.unwrap_or(0).signum(),
+                    s.dy.unwrap_or(0).signum(),
+                    bx,
+                    by
+                ),
+                "key" | "hotkey" | "press" => {
+                    let k = s
+                        .keys
+                        .as_ref()
+                        .map(|arr| arr.join("+"))
+                        .or_else(|| s.text.clone())
+                        .unwrap_or_default()
+                        .to_ascii_lowercase();
+                    format!("{}:{k}", s.action)
+                }
+                _ => {
+                    if let Some(ref cid) = s.control_id {
+                        format!("{}:ctrl:{cid}", s.action)
+                    } else if let (Some(x), Some(y)) = (bx, by) {
+                        format!("{}@{x},{y}", s.action)
+                    } else {
+                        s.action.clone()
+                    }
+                }
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("|")
+}
+
 struct DaemonState {
     token: String,
     port: u16,
     sessions: Mutex<HashMap<String, SessionState>>,
     tasks: Mutex<VecDeque<TaskRecord>>,
+    loops: Mutex<LoopTracker>,
     exec_lock: Mutex<()>,
 }
 
@@ -129,6 +287,7 @@ impl DaemonState {
             port,
             sessions: Mutex::new(HashMap::new()),
             tasks: Mutex::new(VecDeque::new()),
+            loops: Mutex::new(LoopTracker::default()),
             exec_lock: Mutex::new(()),
         }
     }
@@ -308,6 +467,9 @@ impl DaemonState {
             }
         }
         clear_all_leases();
+        if let Ok(mut lt) = self.loops.lock() {
+            lt.clear_all();
+        }
     }
 
     fn session_ids(&self) -> Vec<String> {
@@ -895,6 +1057,10 @@ fn handle_client(mut stream: TcpStream, state: Arc<DaemonState>) {
             let include_image = query.get("image").map(|v| v != "false").unwrap_or(true);
             let include_controls = query.get("controls").map(|v| v == "true").unwrap_or(false);
             let include_windows = query.get("windows").map(|v| v == "true").unwrap_or(false);
+            let compact_controls = query
+                .get("compactControls")
+                .map(|v| v == "true")
+                .unwrap_or(false);
             let controls_mode = query
                 .get("controlsMode")
                 .map(|s| if s == "skeleton" { "skeleton" } else { "interactive" })
@@ -1003,6 +1169,9 @@ fn handle_client(mut stream: TcpStream, state: Arc<DaemonState>) {
                 );
                 controls_ms = cms;
                 resp["controlsReturned"] = json!(controls.len());
+                if compact_controls {
+                    resp["controlsCompact"] = json!(format_compact_controls(&controls));
+                }
                 resp["controls"] = serde_json::to_value(controls).unwrap_or(json!([]));
                 resp["controlsMs"] = json!(cms);
                 resp["controlsTruncated"] = json!(truncated);
@@ -1254,8 +1423,10 @@ fn handle_client(mut stream: TcpStream, state: Arc<DaemonState>) {
                 }
             }
 
+            let start_fg_hwnd = unsafe { GetForegroundWindow().0 as isize };
             let mut results = Vec::new();
-            for v in &validated {
+            let mut prev_action = "";
+            for (step_idx, v) in validated.iter().enumerate() {
                 if epoch_seq() != epoch {
                     send_json(
                         &mut stream,
@@ -1265,6 +1436,31 @@ fn handle_client(mut stream: TcpStream, state: Arc<DaemonState>) {
                     );
                     return;
                 }
+                if step_idx > 0 {
+                    let cur_fg_hwnd = unsafe { GetForegroundWindow().0 as isize };
+                    if should_abort_mid_batch_window_change(
+                        prev_action,
+                        &v.raw.action,
+                        start_fg_hwnd,
+                        cur_fg_hwnd,
+                    ) {
+                        send_json(
+                            &mut stream,
+                            409,
+                            "Conflict",
+                            &json!({
+                                "ok": false,
+                                "kind": "paused",
+                                "outcome": "window_changed",
+                                "executedSteps": step_idx,
+                                "results": results,
+                                "error": "Active window changed mid-batch. Remaining steps aborted."
+                            }),
+                        );
+                        return;
+                    }
+                }
+                prev_action = v.raw.action.as_str();
                 let s = &v.raw;
                 let outcome = match s.action.as_str() {
                     "wait" => wait_interruptible(v.wait_ms, epoch)
@@ -1410,6 +1606,21 @@ fn handle_client(mut stream: TcpStream, state: Arc<DaemonState>) {
 
             let diff_changed = diff_res.as_ref().map(|d| d.changed);
             let (ok, kind, outcome_label) = classify_act_outcome(mutates_desktop, diff_changed);
+            let loop_info = if mutates_desktop {
+                let sig = batch_signature_rust(&req.steps);
+                let app_now = front_app();
+                state
+                    .loops
+                    .lock()
+                    .ok()
+                    .map(|mut lt| lt.record(raw_sid, sig, &app_now, diff_changed.unwrap_or(true)))
+            } else {
+                None
+            };
+            let is_looping = loop_info
+                .as_ref()
+                .and_then(|v| v.get("looping").and_then(|b| b.as_bool()))
+                .unwrap_or(false);
             let dhash_dist = match (&before, &after) {
                 (Some(_), Some(a)) => {
                     hamming_distance(before_dhash, compute_dhash(&a.bgra, a.width, a.height))
@@ -1503,6 +1714,11 @@ fn handle_client(mut stream: TcpStream, state: Arc<DaemonState>) {
             }
             if let Some(url) = image_url_opt {
                 resp["imageDataUrl"] = json!(url);
+            }
+            if is_looping {
+                if let Some(li) = loop_info {
+                    resp["loopWarning"] = li;
+                }
             }
             send_json(&mut stream, 200, "OK", &resp);
         }
@@ -1801,5 +2017,43 @@ mod tests {
         assert_eq!(task["outcome"], "unverified");
         assert!(task.get("imageDataUrl").is_none());
         assert!(state.get_task(id, Some("sess-y")).is_none());
+    }
+
+    #[test]
+    fn loop_tracker_and_mid_batch_window_guard_work() {
+        let mut lt = LoopTracker::default();
+        assert_eq!(lt.record("s1", "a".into(), "App", true)["looping"], false);
+        assert_eq!(lt.record("s1", "a".into(), "App", true)["looping"], false);
+        let rep = lt.record("s1", "a".into(), "App", true);
+        assert_eq!(rep["looping"], true);
+        assert_eq!(rep["period"], 1);
+
+        lt.clear_all();
+        lt.record("s1", "x".into(), "App", true);
+        lt.record("s1", "y".into(), "App", true);
+        lt.record("s1", "x".into(), "App", true);
+        let cyc2 = lt.record("s1", "y".into(), "App", true);
+        assert_eq!(cyc2["looping"], true);
+        assert_eq!(cyc2["period"], 2);
+
+        lt.clear_all();
+        for s in ["p", "q", "r", "p", "q"] {
+            assert_eq!(lt.record("s2", s.into(), "App", true)["looping"], false);
+        }
+        let cyc3 = lt.record("s2", "r".into(), "App", true);
+        assert_eq!(cyc3["looping"], true);
+        assert_eq!(cyc3["period"], 3);
+
+        lt.clear_all();
+        lt.record("s3", "m1".into(), "App", false);
+        lt.record("s3", "m2".into(), "App", false);
+        let stag = lt.record("s3", "m3".into(), "App", false);
+        assert_eq!(stag["looping"], true);
+        assert_eq!(stag["kind"], "stagnation");
+
+        assert!(should_abort_mid_batch_window_change("click", "type", 10, 20));
+        assert!(!should_abort_mid_batch_window_change("hotkey", "type", 10, 20));
+        assert!(!should_abort_mid_batch_window_change("click", "wait", 10, 20));
+        assert!(!should_abort_mid_batch_window_change("click", "type", 10, 10));
     }
 }

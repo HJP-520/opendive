@@ -365,6 +365,14 @@ public sealed class ActiveWindow {
       IsWindowVisible(handle) && IsWindowEnabled(handle) && !IsIconic(handle);
   }
 
+  // Pre-load Windows UI Automation assembly metadata on warm-up without touching app windows.
+  public static void Load() {
+    var desktop = AutomationElement.RootElement;
+    if (desktop != null) {
+      Place.From(desktop.Current.BoundingRectangle);
+    }
+  }
+
   public bool Active() {
     int pid;
     return handle != IntPtr.Zero && GetForegroundWindow() == handle &&
@@ -1419,6 +1427,7 @@ public static class OpenskyHelperMain {
       }
       try {
         if (ReadBool(request, "warm")) {
+          try { ActiveWindow.Load(); } catch {}
           writer.WriteLine("true");
           continue;
         }

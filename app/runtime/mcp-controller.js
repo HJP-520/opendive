@@ -5,6 +5,8 @@ const { machineDiagnostics } = require("../diagnostics");
 const { displayPixels, normalizedToPoint } = require("../coordinates");
 const { controlMap } = require("../controls/map");
 const { listWorkflows } = require("../workflows");
+const { formatCompactControls } = require("../frame-ring");
+const { createLoopDetector } = require("./loop-detector");
 
 function createMcpController(deps) {
   const {
@@ -15,6 +17,7 @@ function createMcpController(deps) {
     frameRing,
     controlLeases,
     sessionManager = null,
+    loopDetector = createLoopDetector(),
     winCapture,
     winHooks,
     visibility,
@@ -432,6 +435,14 @@ function createMcpController(deps) {
         ? "unverified"
         : guard.lastOutcome?.status || "confirmed";
       const verification = guard.lastOutcome?.verification ?? null;
+      const loopWarning = mutatesDesktop
+        ? loopDetector.record(session.id, {
+            steps: resolved.steps,
+            app: frontApp()?.name || "",
+            outcome,
+            visualChanged: !halted && outcome !== "unverified",
+          })
+        : null;
       if (token !== getEpoch())
         return { ok: false, kind: "stopped", text: "Stopped" };
       timings.totalMs = performance.now() - actStarted;
@@ -453,6 +464,7 @@ function createMcpController(deps) {
         kind: halted ? "notice" : "done",
         outcome,
         ...(verification ? { verification } : {}),
+        ...(loopWarning?.looping ? { loopWarning } : {}),
         timings: roundedTimings,
         text: notice
           ? [notice.title, notice.text].filter(Boolean).join(": ")
@@ -539,6 +551,7 @@ function createMcpController(deps) {
     controlsMode = "interactive",
     controlRootId = null,
     controlsLeaseId = null,
+    compactControls = false,
     sessionId = null,
   } = {}) {
     const session = getSession(sessionId);
@@ -708,6 +721,9 @@ function createMcpController(deps) {
       lease
         ? {
             controls: lease.list,
+            ...(compactControls
+              ? { controlsCompact: formatCompactControls(lease.list) }
+              : {}),
             controlsReturned: lease.returnedCount ?? lease.list.length,
             controlsTruncated: lease.truncated,
             controlsLeaseId: lease.leaseId,

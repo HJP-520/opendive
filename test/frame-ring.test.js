@@ -200,3 +200,64 @@ test("session-scoped frameRing and lease allocators never collide after LRU evic
   assert.notEqual(a1.frameId, b1.frameId);
   assert.deepEqual([a1.frameId, b1.frameId], [1, 2]);
 });
+
+test("mergeAdjacentWordControls and formatCompactControls compact fragmented link runs", () => {
+  const {
+    mergeAdjacentWordControls,
+    formatCompactControls,
+  } = require("../app/frame-ring");
+  const merged = mergeAdjacentWordControls([
+    {
+      role: "link",
+      name: "Open",
+      left: 10,
+      top: 40,
+      w: 30,
+      h: 16,
+      x: 25,
+      y: 48,
+      target: { window: "w1", control: { id: "l1" } },
+    },
+    {
+      role: "link",
+      name: "Docs",
+      left: 44,
+      top: 40,
+      w: 32,
+      h: 16,
+      x: 60,
+      y: 48,
+      target: { window: "w1", control: { id: "l2" } },
+    },
+    {
+      role: "button",
+      name: "Save",
+      left: 120,
+      top: 40,
+      w: 50,
+      h: 24,
+      x: 145,
+      y: 52,
+      target: { window: "w1", control: { id: "b1" } },
+    },
+  ]);
+  assert.equal(merged.length, 2);
+  assert.equal(merged[0].name, "Open Docs");
+  assert.equal(merged[0].w, 66);
+
+  const compact = formatCompactControls([
+    { controlId: "c1", role: "button", name: "Save", x: 145, y: 52 },
+    {
+      controlId: "c2",
+      role: "checkbox",
+      name: "Auto",
+      x: 20,
+      y: 90,
+      state: true,
+    },
+  ]);
+  assert.equal(
+    compact,
+    'c1 [btn] "Save" @(145,52)\nc2 [chk] "Auto" @(20,90) [checked]',
+  );
+});

@@ -102,10 +102,12 @@ function windowsKeyboard(read) {
 }
 
 function* windowsKeys(held) {
-  for (let vk = 8; vk < 223; vk++) {
+  for (let vk = 8; vk <= 0xe2; vk++) {
     // VK_GAMEPAD_A through VK_GAMEPAD_RIGHT_THUMBSTICK_LEFT are controller
     // states. A separately mapped keyboard key still counts as typing.
     if (vk >= 0xc3 && vk <= 0xda) continue;
+    // Only some keyboards have 0xdf (! on French) and 0xe2 (ISO key beside Left Shift).
+    if (vk === 0xe0 || vk === 0xe1) continue;
     if (held(vk) < 0) yield vk;
   }
 }

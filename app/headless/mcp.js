@@ -584,6 +584,11 @@ const TOOLS = [
           description:
             "Optional controlsLeaseId returned by an earlier opensky_observe call to bind controlRootId drill-down to that exact observation.",
         },
+        compactControls: {
+          type: "boolean",
+          description:
+            "Include a token-compact single-line digest (controlsCompact) alongside structured controls when includeControls is true.",
+        },
         sessionId: {
           type: "string",
           description:
@@ -950,6 +955,7 @@ function createHandlers({
       controlsMode = "interactive",
       controlRootId = null,
       controlsLeaseId = null,
+      compactControls = false,
       region = null,
       sessionId = null,
     } = {}) {
@@ -1007,6 +1013,7 @@ function createHandlers({
       if (controlRootId != null) query.set("controlRootId", controlRootId);
       if (controlsLeaseId != null)
         query.set("controlsLeaseId", String(controlsLeaseId));
+      if (compactControls) query.set("compactControls", "true");
       if (region) {
         query.set("x", String(region.x));
         query.set("y", String(region.y));
