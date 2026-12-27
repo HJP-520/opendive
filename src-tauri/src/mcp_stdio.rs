@@ -420,6 +420,7 @@ mod tests {
 
     #[test]
     fn handles_mcp_initialize_ping_tools_list_and_direct_calls() {
+        let _epoch_guard = crate::input_native::epoch_test_lock();
         let state = DaemonState::new(String::new(), 0);
 
         let init = handle_rpc_message(

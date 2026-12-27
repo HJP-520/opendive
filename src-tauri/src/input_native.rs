@@ -4,8 +4,8 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
-    BOOL, CloseHandle, ERROR_ACCESS_DENIED, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, RECT,
-    WPARAM,
+    BOOL, CloseHandle, ERROR_ACCESS_DENIED, GetLastError, GlobalFree, HANDLE, HGLOBAL, HINSTANCE,
+    HWND, LPARAM, LRESULT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST,
@@ -16,7 +16,14 @@ use windows::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel,
     TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
 };
+use windows::Win32::System::DataExchange::{
+    CloseClipboard, CountClipboardFormats, EmptyClipboard, GetClipboardData,
+    IsClipboardFormatAvailable, OpenClipboard, SetClipboardData,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Memory::{
+    GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
+};
 use windows::Win32::System::Threading::{
     GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
 };
@@ -999,6 +1006,118 @@ pub fn type_text(text: &str, expected_epoch: u64) -> Result<(), String> {
     Ok(())
 }
 
+pub fn encode_utf16_nul(s: &str) -> Vec<u16> {
+    let mut out: Vec<u16> = s.encode_utf16().collect();
+    out.push(0);
+    out
+}
+
+#[cfg(test)]
+pub fn decode_utf16_nul(buf: &[u16]) -> String {
+    let end = buf.iter().position(|&u| u == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..end])
+}
+
+unsafe fn open_clipboard_retry() -> bool {
+    for _ in 0..3 {
+        if OpenClipboard(HWND::default()).is_ok() {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    false
+}
+
+unsafe fn set_clipboard_utf16(units: &[u16]) -> Result<(), String> {
+    let bytes = units.len() * std::mem::size_of::<u16>();
+    let hmem = GlobalAlloc(GMEM_MOVEABLE, bytes)
+        .map_err(|e| format!("GlobalAlloc failed: {e}"))?;
+    let ptr = GlobalLock(hmem);
+    if ptr.is_null() {
+        let _ = GlobalFree(hmem);
+        return Err("GlobalLock failed.".to_string());
+    }
+    std::ptr::copy_nonoverlapping(units.as_ptr() as *const u8, ptr as *mut u8, bytes);
+    let _ = GlobalUnlock(hmem);
+    if EmptyClipboard().is_err() {
+        let _ = GlobalFree(hmem);
+        return Err("EmptyClipboard failed.".to_string());
+    }
+    // CF_UNICODETEXT = 13
+    if SetClipboardData(13, HANDLE(hmem.0)).is_err() {
+        let _ = GlobalFree(hmem);
+        return Err("SetClipboardData failed.".to_string());
+    }
+    Ok(())
+}
+
+pub fn paste_text_preserving_clipboard(text: &str, expected_epoch: u64) -> Result<&'static str, String> {
+    if epoch_seq() != expected_epoch {
+        return Err("Cancelled: epoch changed".to_string());
+    }
+    unsafe {
+        if !open_clipboard_retry() {
+            type_text(text, expected_epoch)?;
+            return Ok("typed_fallback_clip_busy");
+        }
+        let fmt_count = CountClipboardFormats();
+        let has_unicode = IsClipboardFormatAvailable(13).is_ok();
+        // Never overwrite non-text clipboard contents (images, files, rich objects).
+        if fmt_count > 0 && !has_unicode {
+            let _ = CloseClipboard();
+            type_text(text, expected_epoch)?;
+            return Ok("typed_fallback_non_text_clip");
+        }
+        let saved: Option<Vec<u16>> = if has_unicode {
+            GetClipboardData(13).ok().and_then(|h| {
+                let hg = HGLOBAL(h.0);
+                let sz = GlobalSize(hg);
+                if sz < 2 {
+                    return None;
+                }
+                let ptr = GlobalLock(hg);
+                if ptr.is_null() {
+                    return None;
+                }
+                let units = std::slice::from_raw_parts(ptr as *const u16, sz / 2).to_vec();
+                let _ = GlobalUnlock(hg);
+                Some(units)
+            })
+        } else {
+            None
+        };
+        let encoded = encode_utf16_nul(text);
+        if set_clipboard_utf16(&encoded).is_err() {
+            let _ = CloseClipboard();
+            type_text(text, expected_epoch)?;
+            return Ok("typed_fallback_clip_write");
+        }
+        let _ = CloseClipboard();
+
+        let paste_res = press_chord(&["ctrl", "v"], expected_epoch);
+        // Always wait briefly and restore the user's original clipboard even if cancelled.
+        let _ = wait_interruptible(60, expected_epoch);
+        if open_clipboard_retry() {
+            if let Some(ref prev) = saved {
+                let _ = set_clipboard_utf16(prev);
+            } else {
+                let _ = EmptyClipboard();
+            }
+            let _ = CloseClipboard();
+        }
+        paste_res?;
+        Ok("pasted")
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn epoch_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1021,6 +1140,7 @@ mod tests {
 
     #[test]
     fn generates_nonzero_event_tag_and_bumps_epoch() {
+        let _epoch_guard = epoch_test_lock();
         let tag = event_tag();
         assert_ne!(tag, 0);
         let before = epoch_seq();
@@ -1079,5 +1199,17 @@ mod tests {
         let displays = list_displays();
         assert!(!displays.is_empty());
         assert!(displays[0].bounds.2 > 0 && displays[0].bounds.3 > 0);
+    }
+
+    #[test]
+    fn encodes_and_decodes_utf16_cjk_and_surrogates() {
+        let sample = "你好 OpenDive 🚀\r\n第二行\tOK";
+        let units = encode_utf16_nul(sample);
+        assert_eq!(units.last(), Some(&0u16));
+        assert_eq!(decode_utf16_nul(&units), sample);
+        let mut with_tail = units;
+        with_tail.extend_from_slice(&encode_utf16_nul("ignored"));
+        assert_eq!(decode_utf16_nul(&with_tail), sample);
+        assert_eq!(decode_utf16_nul(&[0]), "");
     }
 }

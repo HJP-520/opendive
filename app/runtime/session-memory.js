@@ -142,7 +142,31 @@ function createSessionMemory({
     return { activeSessions: sessions.size, totalSteps };
   }
 
-  return { recordStep, get, summary, reset, clearAll, stats };
+  function compressedSummary(sessionId = "default", opts = {}) {
+    const entry = sessions.get(String(sessionId || "default"));
+    if (!entry || !entry.steps.length) {
+      return {
+        text: "",
+        totalSteps: 0,
+        compressedSteps: 0,
+        recentSteps: 0,
+        appsVisited: [],
+        avoidedCount: 0,
+      };
+    }
+    const { compressTrajectory } = require("./trajectory-compressor");
+    return compressTrajectory(entry.steps, opts);
+  }
+
+  return {
+    recordStep,
+    get,
+    summary,
+    compressedSummary,
+    reset,
+    clearAll,
+    stats,
+  };
 }
 
 module.exports = {

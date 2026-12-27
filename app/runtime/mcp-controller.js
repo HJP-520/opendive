@@ -14,6 +14,7 @@ const { patchesDiffer } = require("../controls/win-capture");
 const { createLoopDetector, batchSignature } = require("./loop-detector");
 const { createSessionMemory } = require("./session-memory");
 const { listAppShortcuts } = require("./app-shortcuts");
+const { adviseRecovery } = require("./recovery-advisor");
 
 function tryRequireElectronNativeImage() {
   try {
@@ -487,12 +488,18 @@ function createMcpController(deps) {
       finishDirect(result || tr("Done"), endDirect() ? "done" : "reply");
       resourceGuard?.markIdle();
       resourceGuard?.checkPressure?.();
+      const recovery = adviseRecovery({
+        outcome,
+        kind: halted ? "notice" : "done",
+        loopWarning,
+      });
       return {
         ok: !halted,
         kind: halted ? "notice" : "done",
         outcome,
         ...(verification ? { verification } : {}),
         ...(loopWarning?.looping ? { loopWarning } : {}),
+        ...(recovery ? { recovery } : {}),
         timings: roundedTimings,
         text: notice
           ? [notice.title, notice.text].filter(Boolean).join(": ")
@@ -504,17 +511,25 @@ function createMcpController(deps) {
     } catch (e) {
       if (token === getEpoch()) stopTask(e.message);
       const msg = e?.message || "Failed";
+      const errKind = msg.startsWith("Paused")
+        ? "paused"
+        : msg === "Cancelled" || msg === "Action cancelled"
+          ? "stopped"
+          : "error";
+      const recovery = adviseRecovery({
+        outcome: "failed",
+        kind: errKind,
+        blockingModal: e?.blockingModal ?? null,
+        text: msg,
+      });
       sessionBus?.emit("task:paused", { source: "mcp", reason: msg });
       resourceGuard?.markIdle();
       return {
         ok: false,
-        kind: msg.startsWith("Paused")
-          ? "paused"
-          : msg === "Cancelled" || msg === "Action cancelled"
-            ? "stopped"
-            : "error",
+        kind: errKind,
         outcome: "failed",
         ...(e?.blockingModal ? { blockingModal: e.blockingModal } : {}),
+        ...(recovery ? { recovery } : {}),
         text: msg,
       };
     }

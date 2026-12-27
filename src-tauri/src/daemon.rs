@@ -21,7 +21,8 @@ use crate::ocr_native;
 use crate::shortcuts_native;
 use crate::input_native::{
     bump_epoch, check_uipi_allowed, click_normalized_on, drag_normalized_on, epoch_seq,
-    hold_input, list_displays, move_normalized_on, parse_chord_string, parse_vk, press_chord,
+    hold_input, list_displays, move_normalized_on, parse_chord_string, parse_vk,
+    paste_text_preserving_clipboard, press_chord,
     random_bytes, raw_input_active, release_all, release_input, resolve_monitor_bounds, scroll_on,
     start_raw_input_monitor, type_text, user_input_seq, user_move_seq, wait_interruptible,
 };
@@ -847,6 +848,8 @@ pub(crate) struct ActStep {
     pub seconds: Option<f64>,
     #[serde(default)]
     pub headless: bool,
+    #[serde(default)]
+    pub paste: bool,
 }
 
 fn default_effect() -> String {
@@ -1030,6 +1033,66 @@ fn validate_batch(
         });
     }
     Ok(out)
+}
+
+fn build_recovery_hint(
+    outcome: &str,
+    kind: &str,
+    looping: bool,
+    loop_kind: Option<&str>,
+) -> Option<Value> {
+    if kind == "uipi_blocked" {
+        return Some(json!({
+            "strategy": "elevate_or_handoff",
+            "reason": "Target window runs at a higher Windows integrity level (UIPI).",
+            "suggestedNext": "Ask the user to handle the elevated window directly or switch to a standard-privilege app.",
+        }));
+    }
+    if outcome == "visual_drift" {
+        return Some(json!({
+            "strategy": "reobserve_fresh",
+            "reason": "Target pixels changed between observation and execution.",
+            "suggestedNext": "Call opensky_observe for a fresh frame and verify the target location before acting again.",
+        }));
+    }
+    if outcome == "window_changed" {
+        return Some(json!({
+            "strategy": "refocus_or_reobserve",
+            "reason": "Foreground window changed mid-batch.",
+            "suggestedNext": "Re-observe the screen and confirm window focus before issuing remaining steps.",
+        }));
+    }
+    if looping {
+        let is_stag = loop_kind == Some("stagnation");
+        return Some(json!({
+            "strategy": "break_loop",
+            "reason": if is_stag {
+                "Consecutive actions produced no visible screen change."
+            } else {
+                "Repeating action cycle detected."
+            },
+            "suggestedNext": if is_stag {
+                "Try a different control, keyboard shortcut, or scroll/focus step instead of repeating."
+            } else {
+                "Break the loop by re-observing with controls/OCR and choosing an alternative workflow."
+            },
+        }));
+    }
+    if outcome == "unverified" {
+        return Some(json!({
+            "strategy": "verify_or_fallback_uia",
+            "reason": "Action was dispatched but no post-action visual change was confirmed.",
+            "suggestedNext": "Observe with includeControls or OCR to verify state; prefer headless UIA controlId invocation if supported.",
+        }));
+    }
+    if kind == "stopped" {
+        return Some(json!({
+            "strategy": "wait_for_user",
+            "reason": "Execution stopped due to cancellation or user takeover.",
+            "suggestedNext": "Do not resume automatically; wait for explicit user confirmation.",
+        }));
+    }
+    None
 }
 
 fn classify_act_outcome(mutates_desktop: bool, diff_changed: Option<bool>) -> (bool, &'static str, &'static str) {
@@ -1402,6 +1465,7 @@ pub(crate) fn exec_act(state: &DaemonState, raw_sid: &str, req: &ActRequest) -> 
                     "y": v.target_xy.map(|p| p.1),
                     "controlFound": v.leased.is_some(),
                     "matchedWindowsCount": if v.raw.action == "focus_window" { json!(match_visible_windows(v.raw.text.as_deref().unwrap_or("")).len()) } else { Value::Null },
+                    "paste": if v.raw.paste { json!(true) } else { Value::Null },
                     "keys": if v.keys.is_empty() { Value::Null } else { json!(v.keys) },
                 })
             })
@@ -1448,6 +1512,7 @@ pub(crate) fn exec_act(state: &DaemonState, raw_sid: &str, req: &ActRequest) -> 
                     "ok": false,
                     "kind": "uipi_blocked",
                     "error": "Target window runs at a higher integrity level.",
+                    "recovery": build_recovery_hint("", "uipi_blocked", false, None),
                 }),
             );
         }
@@ -1504,6 +1569,7 @@ pub(crate) fn exec_act(state: &DaemonState, raw_sid: &str, req: &ActRequest) -> 
                                 "outcome": "visual_drift",
                                 "tileHamming": dist,
                                 "error": msg,
+                                "recovery": build_recovery_hint("visual_drift", "paused", false, None),
                             }),
                         );
                     }
@@ -1538,7 +1604,8 @@ pub(crate) fn exec_act(state: &DaemonState, raw_sid: &str, req: &ActRequest) -> 
                         "outcome": "window_changed",
                         "executedSteps": step_idx,
                         "results": results,
-                        "error": "Active window changed mid-batch. Remaining steps aborted."
+                        "error": "Active window changed mid-batch. Remaining steps aborted.",
+                        "recovery": build_recovery_hint("window_changed", "paused", false, None),
                     }),
                 );
             }
@@ -1635,6 +1702,8 @@ pub(crate) fn exec_act(state: &DaemonState, raw_sid: &str, req: &ActRequest) -> 
                     } else {
                         type_text(text, epoch).map(|_| "typed".to_string())
                     }
+                } else if s.paste {
+                    paste_text_preserving_clipboard(text, epoch).map(|via| via.to_string())
                 } else {
                     type_text(text, epoch).map(|_| "typed".to_string())
                 }
@@ -1795,10 +1864,17 @@ pub(crate) fn exec_act(state: &DaemonState, raw_sid: &str, req: &ActRequest) -> 
     if let Some(url) = image_url_opt {
         resp["imageDataUrl"] = json!(url);
     }
+    let loop_kind_owned = loop_info
+        .as_ref()
+        .and_then(|v| v.get("kind").and_then(|k| k.as_str()))
+        .map(String::from);
     if is_looping {
         if let Some(li) = loop_info {
             resp["loopWarning"] = li;
         }
+    }
+    if let Some(rec) = build_recovery_hint(outcome_label, kind, is_looping, loop_kind_owned.as_deref()) {
+        resp["recovery"] = rec;
     }
     (200, resp)
 }
@@ -2355,6 +2431,7 @@ mod tests {
 
     #[test]
     fn daemon_enforces_auth_origin_sessions_dry_run_and_consent() {
+        let _epoch_guard = crate::input_native::epoch_test_lock();
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
         let port = listener.local_addr().unwrap().port();
         let token = generate_token_hex().expect("token");
@@ -2578,6 +2655,7 @@ mod tests {
 
     #[test]
     fn embedded_daemon_lifecycle_and_wait_for_endpoint() {
+        let _epoch_guard = crate::input_native::epoch_test_lock();
         let dir = std::env::temp_dir().join(format!("opendive-emb-{}", std::process::id()));
         let info_path = dir.join("native-daemon.json");
         let mut daemon = start_embedded_daemon_at(Some(info_path.clone())).expect("start embedded");
@@ -2666,6 +2744,26 @@ mod tests {
             r#"{"dryRun":true,"steps":[{"action":"focus_window","text":"   ","effect":"none"}]}"#,
         );
         assert_eq!(sf_empty, 400);
+
+        // dryRun preserves paste flag for CJK fast clipboard paste
+        let (sp, bp) = send_http(
+            port,
+            "POST",
+            "/act",
+            &[("Authorization", &auth)],
+            r#"{"dryRun":true,"steps":[{"action":"type","text":"你好","paste":true,"effect":"none"}]}"#,
+        );
+        assert_eq!(sp, 200);
+        assert_eq!(bp["steps"][0]["paste"], true);
+
+        // Recovery hint unit matrix
+        assert!(build_recovery_hint("confirmed", "done", false, None).is_none());
+        assert_eq!(build_recovery_hint("", "uipi_blocked", false, None).unwrap()["strategy"], "elevate_or_handoff");
+        assert_eq!(build_recovery_hint("visual_drift", "paused", false, None).unwrap()["strategy"], "reobserve_fresh");
+        assert_eq!(build_recovery_hint("window_changed", "paused", false, None).unwrap()["strategy"], "refocus_or_reobserve");
+        assert_eq!(build_recovery_hint("confirmed", "done", true, Some("cycle")).unwrap()["strategy"], "break_loop");
+        assert_eq!(build_recovery_hint("unverified", "notice", false, None).unwrap()["strategy"], "verify_or_fallback_uia");
+        assert_eq!(build_recovery_hint("", "stopped", false, None).unwrap()["strategy"], "wait_for_user");
 
         daemon.stop();
         assert!(!daemon.is_running());
