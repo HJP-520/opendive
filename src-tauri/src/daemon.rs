@@ -18,6 +18,7 @@ use crate::capture_native::{
 };
 use crate::notes_native;
 use crate::ocr_native;
+use crate::shortcuts_native;
 use crate::input_native::{
     bump_epoch, check_uipi_allowed, click_normalized_on, drag_normalized_on, epoch_seq,
     hold_input, list_displays, move_normalized_on, parse_chord_string, parse_vk, press_chord,
@@ -28,8 +29,9 @@ use crate::overlay_d2d;
 use crate::uia_native::{
     active_lease_session_count, clear_all_leases, diff_controls, format_compact_controls,
     front_app, headless_click, headless_set_value, invalidate_session_leases,
-    latest_controls_for_session, list_visible_windows, probe_controls, process_memory_mb,
-    resolve_lease_checked, snapshot_controls_for_session, HeadlessOutcome, LeasedControl,
+    focus_window_by_query, latest_controls_for_session, list_visible_windows,
+    match_visible_windows, probe_controls, process_memory_mb, resolve_lease_checked,
+    snapshot_controls_for_session, HeadlessOutcome, LeasedControl,
 };
 
 const MAX_BODY_BYTES: usize = 64 * 1024;
@@ -529,7 +531,7 @@ fn parse_query(query: &str) -> HashMap<String, String> {
         let key = parts.next().unwrap_or("").trim();
         let val = parts.next().unwrap_or("").trim();
         if !key.is_empty() {
-            out.insert(key.to_string(), val.to_string());
+            out.insert(key.to_string(), val.replace("%20", " ").replace("+", " "));
         }
     }
     out
@@ -976,8 +978,17 @@ fn validate_batch(
                 keys = parsed;
             }
             "type" => {
-                if s.text.is_none() {
+                let Some(ref txt) = s.text else {
                     return Err((400, "invalid", "type requires text.".to_string()));
+                };
+                if txt.chars().count() > 5000 {
+                    return Err((400, "invalid", "type text exceeds 5000 characters.".to_string()));
+                }
+            }
+            "focus_window" => {
+                let query = s.text.as_deref().unwrap_or("").trim();
+                if query.is_empty() || query.chars().count() > 200 {
+                    return Err((400, "invalid", "focus_window requires non-empty text up to 200 characters.".to_string()));
                 }
             }
             "hold" | "release" => {
@@ -1390,6 +1401,7 @@ pub(crate) fn exec_act(state: &DaemonState, raw_sid: &str, req: &ActRequest) -> 
                     "x": v.target_xy.map(|p| p.0),
                     "y": v.target_xy.map(|p| p.1),
                     "controlFound": v.leased.is_some(),
+                    "matchedWindowsCount": if v.raw.action == "focus_window" { json!(match_visible_windows(v.raw.text.as_deref().unwrap_or("")).len()) } else { Value::Null },
                     "keys": if v.keys.is_empty() { Value::Null } else { json!(v.keys) },
                 })
             })
@@ -1604,6 +1616,9 @@ pub(crate) fn exec_act(state: &DaemonState, raw_sid: &str, req: &ActRequest) -> 
                 .map(|_| "held".to_string()),
             "release" => release_input(s.text.as_deref().unwrap_or(""))
                 .map(|_| "released".to_string()),
+            "focus_window" => {
+                focus_window_by_query(s.text.as_deref().unwrap_or(""), epoch)
+            }
             "type" => {
                 let text = s.text.as_deref().unwrap_or("");
                 if s.headless {
@@ -2065,6 +2080,27 @@ fn handle_client(mut stream: TcpStream, state: Arc<DaemonState>) {
                 .unwrap_or("default");
             let (status, resp) = exec_wait_for(&state, raw_sid, &req);
             send_json(&mut stream, status, http_reason(status), &resp);
+        }
+        ("GET", "/shortcuts") => {
+            let app = query.get("app").map(|s| s.as_str()).unwrap_or("");
+            let q = query.get("query").map(|s| s.as_str()).unwrap_or("");
+            let shortcuts = shortcuts_native::list_shortcuts_for_app(app);
+            let matched = if q.is_empty() {
+                None
+            } else {
+                shortcuts_native::resolve_shortcut_for_app(q, app)
+            };
+            send_json(
+                &mut stream,
+                200,
+                "OK",
+                &json!({
+                    "ok": true,
+                    "app": app,
+                    "matched": matched,
+                    "shortcuts": shortcuts,
+                }),
+            );
         }
         ("GET", "/notes") => {
             let app_filter = query.get("app").map(|s| s.as_str());
@@ -2591,6 +2627,45 @@ mod tests {
             r#"{"waitFor":{"visualChange":true,"sourceFrameId":999999,"timeoutMs":120,"pollMs":50},"includeImage":false}"#,
         );
         assert_eq!(sc, 409);
+
+        // /shortcuts endpoint serves bilingual UFO2 adapters
+        let (ss, bs) = send_http(
+            port,
+            "GET",
+            "/shortcuts?app=vscode&query=command%20palette",
+            &[("Authorization", &auth)],
+            "",
+        );
+        assert_eq!(ss, 200);
+        assert_eq!(bs["matched"]["text"], "primary+shift+p");
+
+        // Adversarial validation: oversized type and focus_window dryRun
+        let big_text = "a".repeat(5001);
+        let (st_big, _) = send_http(
+            port,
+            "POST",
+            "/act",
+            &[("Authorization", &auth)],
+            &serde_json::to_string(&json!({"dryRun": true, "steps": [{"action": "type", "text": big_text, "effect": "none"}]})).unwrap(),
+        );
+        assert_eq!(st_big, 400);
+        let (sf_dry, bf_dry) = send_http(
+            port,
+            "POST",
+            "/act",
+            &[("Authorization", &auth)],
+            r#"{"dryRun":true,"steps":[{"action":"focus_window","text":"__missing_window_xyz__","effect":"none"}]}"#,
+        );
+        assert_eq!(sf_dry, 200);
+        assert_eq!(bf_dry["steps"][0]["matchedWindowsCount"], 0);
+        let (sf_empty, _) = send_http(
+            port,
+            "POST",
+            "/act",
+            &[("Authorization", &auth)],
+            r#"{"dryRun":true,"steps":[{"action":"focus_window","text":"   ","effect":"none"}]}"#,
+        );
+        assert_eq!(sf_empty, 400);
 
         daemon.stop();
         assert!(!daemon.is_running());

@@ -42,7 +42,14 @@ unsafe impl Send for DxgiState {}
 
 static DXGI_STATE: OnceLock<Mutex<Option<DxgiState>>> = OnceLock::new();
 static DXGI_COOLDOWN_UNTIL: OnceLock<Mutex<Option<std::time::Instant>>> = OnceLock::new();
-const DXGI_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(10);
+static DXGI_META_STREAK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+const DXGI_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(30);
+
+fn dxgi_disabled_by_env() -> bool {
+    std::env::var("OPENSKY_CAPTURE")
+        .map(|v| v.trim().eq_ignore_ascii_case("gdi"))
+        .unwrap_or(false)
+}
 
 fn dxgi_state() -> &'static Mutex<Option<DxgiState>> {
     DXGI_STATE.get_or_init(|| Mutex::new(None))
@@ -70,6 +77,7 @@ fn set_dxgi_cooldown() {
 }
 
 pub fn release_dxgi_surface() {
+    DXGI_META_STREAK.store(0, std::sync::atomic::Ordering::Release);
     if let Ok(mut guard) = dxgi_state().lock() {
         *guard = None;
     }
@@ -228,6 +236,9 @@ pub fn try_capture_dxgi(
     if monitor.2 <= 0 || monitor.3 <= 0 {
         return Err("Invalid monitor dimensions.".to_string());
     }
+    if dxgi_disabled_by_env() {
+        return Err("dxgi_disabled_env".to_string());
+    }
     if in_dxgi_cooldown() {
         return Err("dxgi_cooldown".to_string());
     }
@@ -280,8 +291,14 @@ pub fn try_capture_dxgi(
                         });
                     }
                 }
+                if DXGI_META_STREAK.fetch_add(1, std::sync::atomic::Ordering::AcqRel) >= 1 {
+                    DXGI_META_STREAK.store(0, std::sync::atomic::Ordering::Release);
+                    *guard = None;
+                    set_dxgi_cooldown();
+                }
                 return Err("dxgi_metadata_only".to_string());
             }
+            DXGI_META_STREAK.store(0, std::sync::atomic::Ordering::Release);
             let result = (|| -> Result<(Vec<u8>, u32, u32), String> {
                 let res = desktop_res.ok_or_else(|| "DXGI desktop resource null.".to_string())?;
                 let tex: ID3D11Texture2D = res

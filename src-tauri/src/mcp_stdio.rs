@@ -14,6 +14,7 @@ use crate::daemon::{
 use crate::input_native::start_raw_input_monitor;
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
+const MAX_RPC_LINE_BYTES: usize = 128 * 1024;
 
 fn tool_definitions() -> Value {
     json!([
@@ -375,6 +376,21 @@ pub(crate) fn handle_rpc_message(state: &DaemonState, msg: &Value) -> Option<Val
     }
 }
 
+pub(crate) fn handle_rpc_line(state: &DaemonState, line: &str) -> Option<Value> {
+    if line.len() > MAX_RPC_LINE_BYTES {
+        return Some(rpc_err(Value::Null, -32600, "Request too large"));
+    }
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed: Value = match serde_json::from_str(trimmed) {
+        Ok(v) => v,
+        Err(_) => return Some(rpc_err(Value::Null, -32700, "Parse error")),
+    };
+    handle_rpc_message(state, &parsed)
+}
+
 pub fn run_mcp_stdio() -> Result<(), String> {
     let _ = start_raw_input_monitor();
     let state = DaemonState::new(String::new(), 0);
@@ -387,20 +403,7 @@ pub fn run_mcp_stdio() -> Result<(), String> {
             Ok(l) => l,
             Err(_) => break,
         };
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let parsed: Value = match serde_json::from_str(trimmed) {
-            Ok(v) => v,
-            Err(_) => {
-                let err = rpc_err(Value::Null, -32700, "Parse error");
-                let _ = writeln!(out, "{}", serde_json::to_string(&err).unwrap_or_default());
-                let _ = out.flush();
-                continue;
-            }
-        };
-        if let Some(reply) = handle_rpc_message(&state, &parsed) {
+        if let Some(reply) = handle_rpc_line(&state, &line) {
             if let Ok(text) = serde_json::to_string(&reply) {
                 let _ = writeln!(out, "{text}");
                 let _ = out.flush();
@@ -537,5 +540,13 @@ mod tests {
         )
         .expect("stop reply");
         assert_eq!(stopped["result"]["isError"], false);
+
+        // Oversized and malformed lines handled safely without panic
+        let huge = "x".repeat(MAX_RPC_LINE_BYTES + 16);
+        let err_big = handle_rpc_line(&state, &huge).expect("oversized reply");
+        assert_eq!(err_big["error"]["code"], -32600);
+        let err_bad = handle_rpc_line(&state, "{not-json").expect("parse error reply");
+        assert_eq!(err_bad["error"]["code"], -32700);
+        assert!(handle_rpc_line(&state, "   ").is_none());
     }
 }

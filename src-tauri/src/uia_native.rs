@@ -39,9 +39,9 @@ use windows::Win32::UI::Accessibility::{
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowExW, GetAncestor, GetClassNameW, GetForegroundWindow,
     GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
-    IsWindowVisible, GA_ROOT,
+    IsWindowVisible, SetForegroundWindow, ShowWindow, GA_ROOT, SW_RESTORE,
 };
-use crate::input_native::monitor_bounds_for_window;
+use crate::input_native::{check_uipi_allowed, epoch_seq, monitor_bounds_for_window};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -566,6 +566,161 @@ pub fn list_visible_windows() -> (Vec<VisibleWindow>, f64) {
     }
     let ms = (start.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0;
     (ctx.rows, ms)
+}
+
+#[derive(Debug, Clone)]
+pub struct WindowCandidate {
+    pub hwnd: isize,
+    pub app: String,
+    pub title: String,
+    #[allow(dead_code)]
+    pub foreground: bool,
+    pub minimized: bool,
+}
+
+struct MatchCtx {
+    self_pid: u32,
+    fg: HWND,
+    query_lower: String,
+    rows: Vec<WindowCandidate>,
+    pid_cache: HashMap<u32, Option<String>>,
+}
+
+unsafe extern "system" fn match_enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let ctx = &mut *(lparam.0 as *mut MatchCtx);
+    if !IsWindowVisible(hwnd).as_bool() {
+        return BOOL(1);
+    }
+    let mut cloaked: u32 = 0;
+    if DwmGetWindowAttribute(
+        hwnd,
+        DWMWA_CLOAKED,
+        &mut cloaked as *mut u32 as *mut c_void,
+        std::mem::size_of::<u32>() as u32,
+    )
+    .is_ok()
+        && cloaked != 0
+    {
+        return BOOL(1);
+    }
+    let mut raw_pid = 0u32;
+    GetWindowThreadProcessId(hwnd, Some(&mut raw_pid));
+    if raw_pid == 0 || raw_pid == ctx.self_pid {
+        return BOOL(1);
+    }
+    let pid = resolve_real_pid(hwnd, raw_pid);
+    let app = match ctx.pid_cache.get(&pid) {
+        Some(cached) => cached.clone(),
+        None => {
+            let resolved = process_name_for_pid(pid);
+            ctx.pid_cache.insert(pid, resolved.clone());
+            resolved
+        }
+    };
+    let Some(app) = app else {
+        return BOOL(1);
+    };
+    let lower_app = app.to_ascii_lowercase();
+    let title = if ["1password", "bitwarden", "keepass", "lastpass"].contains(&lower_app.as_str()) {
+        String::new()
+    } else {
+        window_title(hwnd)
+    };
+    let title_lower = title.to_ascii_lowercase();
+    if lower_app.contains(&ctx.query_lower) || title_lower.contains(&ctx.query_lower) {
+        ctx.rows.push(WindowCandidate {
+            hwnd: hwnd.0 as isize,
+            app,
+            title,
+            foreground: hwnd == ctx.fg,
+            minimized: IsIconic(hwnd).as_bool(),
+        });
+        if ctx.rows.len() >= 16 {
+            return BOOL(0);
+        }
+    }
+    BOOL(1)
+}
+
+pub fn match_visible_windows(query: &str) -> Vec<WindowCandidate> {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let mut ctx = MatchCtx {
+        self_pid: unsafe { GetCurrentProcessId() },
+        fg: unsafe { GetForegroundWindow() },
+        query_lower: q,
+        rows: Vec::new(),
+        pid_cache: HashMap::new(),
+    };
+    unsafe {
+        let _ = EnumWindows(
+            Some(match_enum_proc),
+            LPARAM(&mut ctx as *mut MatchCtx as isize),
+        );
+    }
+    ctx.rows
+}
+
+pub fn select_unique_window<'a>(
+    candidates: &'a [WindowCandidate],
+    query: &str,
+) -> Result<&'a WindowCandidate, String> {
+    let q = query.trim().to_ascii_lowercase();
+    if candidates.is_empty() {
+        return Err(format!("No visible window matched '{query}'."));
+    }
+    if candidates.len() == 1 {
+        return Ok(&candidates[0]);
+    }
+    let exact: Vec<&WindowCandidate> = candidates
+        .iter()
+        .filter(|c| {
+            c.app.to_ascii_lowercase() == q
+                || (!c.title.is_empty() && c.title.to_ascii_lowercase() == q)
+        })
+        .collect();
+    if exact.len() == 1 {
+        return Ok(exact[0]);
+    }
+    let summary = candidates
+        .iter()
+        .take(4)
+        .map(|c| c.app.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    Err(format!(
+        "Ambiguous window match ({} candidates): {summary}",
+        candidates.len()
+    ))
+}
+
+pub fn focus_window_by_query(query: &str, expected_epoch: u64) -> Result<String, String> {
+    if epoch_seq() != expected_epoch {
+        return Err("Cancelled: epoch changed".to_string());
+    }
+    let candidates = match_visible_windows(query);
+    let chosen = select_unique_window(&candidates, query)?;
+    let hwnd = HWND(chosen.hwnd as *mut c_void);
+    if hwnd.0.is_null() || !unsafe { IsWindow(hwnd).as_bool() } {
+        return Err("Matched window is no longer valid.".to_string());
+    }
+    if !check_uipi_allowed(hwnd) {
+        return Err("Target window runs at a higher integrity level.".to_string());
+    }
+    if epoch_seq() != expected_epoch {
+        return Err("Cancelled: epoch changed".to_string());
+    }
+    unsafe {
+        if chosen.minimized {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+        if !SetForegroundWindow(hwnd).as_bool() {
+            return Err(format!("Failed to focus window '{}'.", chosen.app));
+        }
+    }
+    Ok(format!("focused:{}", chosen.app))
 }
 
 pub fn role_for_control_type_mode(
@@ -1373,5 +1528,34 @@ mod tests {
         assert_eq!(diff.added[0].name, "New");
         assert_eq!(diff.removed.len(), 1);
         assert_eq!(diff.removed[0].name, "Gone");
+    }
+
+    #[test]
+    fn select_unique_window_handles_empty_exact_and_ambiguous() {
+        let mk = |hwnd: isize, app: &str, title: &str| WindowCandidate {
+            hwnd,
+            app: app.to_string(),
+            title: title.to_string(),
+            foreground: false,
+            minimized: false,
+        };
+        assert!(select_unique_window(&[], "code").is_err());
+
+        let one = vec![mk(1, "Code", "main.rs")];
+        assert_eq!(select_unique_window(&one, "code").unwrap().hwnd, 1);
+
+        let two_exact = vec![
+            mk(1, "Code", "workspace"),
+            mk(2, "CodeHelper", "Code helper window"),
+        ];
+        assert_eq!(select_unique_window(&two_exact, "code").unwrap().hwnd, 1);
+
+        let two_ambig = vec![
+            mk(1, "Chrome", "Docs Tab 1"),
+            mk(2, "Chrome", "Docs Tab 2"),
+        ];
+        assert!(select_unique_window(&two_ambig, "chrome")
+            .unwrap_err()
+            .contains("Ambiguous"));
     }
 }

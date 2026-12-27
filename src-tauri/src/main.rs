@@ -10,6 +10,7 @@ mod notes_native;
 mod ocr_native;
 mod overlay_d2d;
 mod pill_d2d;
+mod shortcuts_native;
 mod uia_native;
 
 use serde::Serialize;
